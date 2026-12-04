@@ -1,0 +1,43 @@
+# Keeps this hub up to date with the public Claude Hub repository it was copied from.
+# Runs once a day, or when you click "Run workflow" in the Actions tab.
+# It only installs a release after its tests pass; otherwise it opens an issue and changes nothing.
+# Settings and details: docs/UPDATES.md. In the original repository it does nothing.
+name: Update Claude Hub
+
+on:
+  schedule:
+    - cron: '23 10 * * *'
+  workflow_dispatch:
+    inputs:
+      allow_major:
+        description: 'Also install a major version (may change how things work)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: claude-hub-update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check for a new release and install it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
+          ALLOW_MAJOR: ${{ inputs.allow_major == true }}
+          HUB_AUTO_UPDATE: ${{ vars.HUB_AUTO_UPDATE }}
+          HUB_PIN: ${{ vars.HUB_PIN }}
+          HUB_UPDATE_DELAY_DAYS: ${{ vars.HUB_UPDATE_DELAY_DAYS }}
+          HUB_ALLOW_MAJOR: ${{ vars.HUB_ALLOW_MAJOR }}
+        run: node scripts/update.mjs

@@ -1,5 +1,7 @@
 # Claude Hub
 
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/K-ennethA/claude-hub)
+
 Your personal data hub for Claude. Talk to Claude from your phone or any machine to log meals, workouts, shows, movies and restaurants, and to search them or get recommendations from your own history. It also keeps an index of your Claude Code sessions on every machine, so "let's keep working on X" finds the right one.
 
 ```
@@ -14,18 +16,31 @@ Your personal data hub for Claude. Talk to Claude from your phone or any machine
 - **One Cloudflare Worker** (free tier) serves the same tools two ways: MCP at `/mcp` for Claude, and plain HTTP at `/api/tools/<name>` for Shortcuts and hooks.
 - **One D1 table** (`records`): each row is one entity, and domain fields live in JSON. Adding a field or a domain needs no migration.
 - **Recommendations:** the `*_recommend` tools return your taste profile, favourites, wishlist and recent history as data, and Claude makes the picks. No extra API key or model calls.
-- **Sign-in:** the Claude connector uses OAuth with your owner passphrase. Shortcuts and the hook use an API key.
+- **Sign-in:** the Claude connector uses OAuth with your owner passphrase. Shortcuts and the hook use API keys made on the hub's settings page.
+- **Yours alone:** every person runs their own hub in their own Cloudflare account, so nobody else (including whoever wrote this code) can see the data.
+
+## Get your own
+
+Click **Deploy to Cloudflare** above. It copies this project to your GitHub, creates your database and deploys your hub, and asks you to make up a passphrase. Then open `https://<your hub>/setup`, sign in with the passphrase, and follow the steps there to connect Claude. No terminal needed.
+
+Your copy keeps itself up to date: it installs new releases after testing them, and never changes anything if a test fails or an update clashes with your own edits. See [docs/UPDATES.md](docs/UPDATES.md).
+
+For a guided version for friends and family, host the one-page guide in `site/` (`npm run site:deploy`) and send them its link.
 
 ## Layout
 
 | Path | What |
 |---|---|
 | `src/index.js` | Routes, OAuth consent page, API-key API |
+| `src/setup.js` | The owner's settings page: connect Claude, time zone, API keys |
 | `src/mcp.js` | Stateless MCP over HTTP (tools only) |
-| `src/core/` | Storage (`store.js`), search, tool definition and validation |
+| `src/core/` | Storage (`store.js`), search, tools, tables created on first use (`schema.js`), keys and settings (`hub.js`) |
 | `src/domains/<name>/` | One folder per domain: tools and tests |
 | `hooks/` | Claude Code session hook and its installer |
-| `docs/` | `DEPLOY.md` (setup), `DOMAINS.md` (adding a domain), one guide per domain |
+| `site/` | The static sign-up guide (no server, no data) |
+| `scripts/` | The updater each copy runs (`update.mjs`) and the release script |
+| `.github/workflows/update.yml` | Runs the updater daily in each owner's copy |
+| `docs/` | `DEPLOY.md` (setup), `UPDATES.md` (updates and releases), `DOMAINS.md` (adding a domain), one guide per domain |
 
 ## Quick start
 

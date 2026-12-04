@@ -1,86 +1,103 @@
 # Deploying Claude Hub
 
-Everything runs on Cloudflare's free tier: one Worker, one D1 database, one KV namespace.
-Commands are for PowerShell from the repo folder. They work the same in a Mac terminal.
+Each person runs their own hub in their own Cloudflare account: one Worker, one D1 database,
+one KV namespace. Personal use normally fits in Cloudflare's free plan.
 
-## 1. Cloudflare account and login (you)
+## The easy way: Deploy to Cloudflare button
 
-1. Create a free account at dash.cloudflare.com.
-2. Log wrangler in. This opens a browser to approve:
+1. Click **Deploy to Cloudflare** in the README (or on the sign-up guide in `site/`).
+2. Sign in to Cloudflare and GitHub when asked. The button copies the project to your GitHub,
+   creates the database and KV namespace, and deploys.
+3. When it asks for `OWNER_PASSPHRASE`, make up a passphrase of 12+ characters. You'll type it
+   when connecting Claude.
+4. Open `https://<your hub>.workers.dev/setup`, sign in with the passphrase, and:
+   - copy the connector address into Claude (Settings → Connectors → Add custom connector);
+   - save your time zone;
+   - make API keys for iPhone Shortcuts, Claude Code or the session hook if you want them.
+
+The hub creates its own tables the first time it runs, so there's nothing else to run.
+Updates install themselves from new releases, after their tests pass: see [UPDATES.md](UPDATES.md). Any push to your copy on GitHub redeploys the hub.
+
+If you skipped the passphrase, the hub shows how to add it: Cloudflare dashboard → Workers &
+Pages → your hub → Settings → Variables and Secrets → add a **Secret** named `OWNER_PASSPHRASE`.
+Until then the hub does nothing, and nobody can claim it from the web.
+
+## The manual way (command line)
+
+PowerShell from the repo folder; the same commands work in a Mac terminal.
+
+1. Log wrangler in (opens a browser):
 
    ```powershell
    npx wrangler login
    ```
 
-## 2. Create the database and KV namespace
+2. Create the database and KV namespace, and put the printed ids in `wrangler.jsonc`
+   (`database_id` and the KV `id`):
 
-```powershell
-npx wrangler d1 create claude-hub
-```
+   ```powershell
+   npx wrangler d1 create claude-hub
+   ```
 
-```powershell
-npx wrangler kv namespace create OAUTH_KV
-```
+   ```powershell
+   npx wrangler kv namespace create OAUTH_KV
+   ```
 
-Each prints an id. Put them in `wrangler.jsonc` (`database_id` and the KV `id`), then create the table:
+3. Set the passphrase:
 
-```powershell
-npm run db:migrate:remote
-```
+   ```powershell
+   npx wrangler secret put OWNER_PASSPHRASE
+   ```
 
-Also set `TIMEZONE` in `wrangler.jsonc` to your IANA zone (e.g. `America/Los_Angeles`). It decides what "today" means.
+4. Deploy:
 
-## 3. Secrets (you)
+   ```powershell
+   npm run deploy
+   ```
 
-- `OWNER_PASSPHRASE`: what you type once when connecting Claude to the hub. Use a long one.
-- `HUB_API_KEY`: used by iPhone Shortcuts, the session hook and scripts. Generate a random one:
+5. Open `https://claude-hub.<your-subdomain>.workers.dev/setup` and continue as in step 4 above.
 
-```powershell
--join ((1..40) | ForEach-Object { '{0:x}' -f (Get-Random -Maximum 16) })
-```
+Tables are created on first use. `npm run db:migrate:remote` also works and agrees with it
+(both record progress in the `d1_migrations` table).
 
-```powershell
-npx wrangler secret put OWNER_PASSPHRASE
-```
+`HUB_API_KEY` is optional: if you set it as a secret, it works as an extra API key alongside the
+keys made on `/setup`.
 
-```powershell
-npx wrangler secret put HUB_API_KEY
-```
+## Connecting things
 
-Keep the API key in your password manager. You'll paste it into Shortcuts and the hook installer.
-
-## 4. Deploy
-
-```powershell
-npm run deploy
-```
-
-It prints your URL, e.g. `https://claude-hub.<your-subdomain>.workers.dev`. Check it:
-
-```powershell
-curl.exe https://claude-hub.<your-subdomain>.workers.dev/health
-```
-
-## 5. Connect Claude
-
-- **Claude app (iPhone) and claude.ai.** Go to Settings → Connectors → Add custom connector, enter URL `https://claude-hub.<your-subdomain>.workers.dev/mcp`, and sign in with your passphrase when the consent page opens. Connectors added on claude.ai show up in the iPhone app too. Verify the exact menu names in your app version.
-- **Claude Code** (each machine):
+- **Claude app, claude.ai, Claude Desktop:** add a custom connector with `https://<your hub>/mcp`
+  and sign in with your passphrase on the consent page. Verify the exact menu names in your app
+  version.
+- **Claude Code** (each machine), either sign in through the browser:
 
   ```powershell
-  claude mcp add --transport http --scope user claude-hub https://claude-hub.<your-subdomain>.workers.dev/mcp
+  claude mcp add --transport http --scope user claude-hub https://<your hub>/mcp
   ```
 
-  Then run `/mcp` inside Claude Code to finish the sign-in.
+  then run `/mcp` inside Claude Code; or use a key from `/setup` (the page shows the full command).
 
-## 6. Session index hook (each machine with Claude Code)
+- **Session index hook** (each machine with Claude Code, Node 18+), with a key from `/setup`:
 
-Needs Node 18+ (`brew install node` on a Mac).
+  ```powershell
+  node hooks/install.mjs --url https://<your hub> --key <key> --device <machine name>
+  ```
+
+  It copies the hook to `~/.claude-hub/`, saves the URL and key in `~/.claude-hub/config.json`,
+  and adds 4 hooks to `~/.claude/settings.json` (a backup is kept next to it). Remove it with
+  `node hooks/install.mjs --uninstall`.
+
+## The sign-up guide (`site/`)
+
+A single static page that walks a non-technical person through the button, checks that their new
+hub is up (it calls the hub's public `/health` from their browser) and shows how to connect
+Claude. It has no server and stores nothing. Host it anywhere; on Cloudflare:
 
 ```powershell
-node hooks/install.mjs --url https://claude-hub.<your-subdomain>.workers.dev --key <HUB_API_KEY> --device leia
+npm run site:deploy
 ```
 
-This copies the hook to `~/.claude-hub/`, saves the URL and key in `~/.claude-hub/config.json`, and adds 4 hooks to `~/.claude/settings.json` (a backup is kept next to it). New sessions report automatically. Remove it with `node hooks/install.mjs --uninstall`.
+The repository it points the button at is set at the top of its script (`REPO`). The button only
+works for a **public** repository on GitHub or GitLab.
 
 ## Local development
 
@@ -88,16 +105,14 @@ This copies the hook to `~/.claude-hub/`, saves the URL and key in `~/.claude-hu
 npm test
 ```
 
-```powershell
-npm run db:migrate:local
-```
-
-Put `HUB_API_KEY=dev-key` and `OWNER_PASSPHRASE=dev` in `.dev.vars`, then run `npm run dev`. Locally (plain http) only the API-key routes work: `/api/tools/*`, and `/mcp` with `Authorization: Bearer dev-key`.
+Copy `.dev.vars.example` to `.dev.vars` and fill in a passphrase, then `npm run dev`. Locally
+(plain http) the setup page works at `http://localhost:8787/setup`, and so do `/api/tools/*` and
+`/mcp` with a key made there. OAuth sign-in needs https, so test it on a deployed hub.
 
 ## Backups
 
 D1 keeps 30 days of point-in-time history (Time Travel). For your own copy:
 
 ```powershell
-npx wrangler d1 export claude-hub --remote --output backup.sql
+npx wrangler d1 export DB --remote --output backup.sql
 ```

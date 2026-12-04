@@ -6,8 +6,9 @@
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "workers_dev": true,
   "vars": {
-    // The owner's time zone: decides what "today" means when a log has no date. Change to yours.
-    "TIMEZONE": "America/Los_Angeles"
+    // Fallback time zone (decides what "today" means when a log has no date). The owner normally
+    // picks theirs on the hub's /setup page, which overrides this.
+    "TIMEZONE": "UTC"
   },
   "d1_databases": [
     {

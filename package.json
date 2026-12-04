@@ -5,16 +5,37 @@
   "type": "module",
   "description": "Personal data hub for Claude: fitness, media, food and session tracking behind one MCP server on Cloudflare Workers + D1.",
   "scripts": {
-    "test": "node --no-warnings --test \"src/**/*.test.js\"",
+    "test": "node --no-warnings --test \"src/**/*.test.js\" \"scripts/*.test.mjs\"",
     "dev": "wrangler dev",
-    "db:migrate:local": "wrangler d1 migrations apply claude-hub --local",
-    "db:migrate:remote": "wrangler d1 migrations apply claude-hub --remote",
-    "deploy": "wrangler deploy"
+    "db:migrate:local": "wrangler d1 migrations apply DB --local",
+    "db:migrate:remote": "wrangler d1 migrations apply DB --remote",
+    "deploy": "wrangler deploy",
+    "site:deploy": "wrangler deploy --config site/wrangler.jsonc",
+    "release": "node scripts/release.mjs"
   },
   "dependencies": {
     "@cloudflare/workers-oauth-provider": "^1.4.0"
   },
   "devDependencies": {
     "wrangler": "^4.0.0"
+  },
+  "cloudflare": {
+    "bindings": {
+      "OWNER_PASSPHRASE": {
+        "description": "Make up a passphrase of **12 or more characters**. You type it when you connect Claude to your hub, so keep it somewhere safe. Only you should know it."
+      },
+      "TIMEZONE": {
+        "description": "Your time zone, e.g. `America/New_York` or `Europe/London`. You can change it later on your hub's settings page."
+      },
+      "DB": {
+        "description": "Your private database: meals, workouts, shows, places and sessions."
+      },
+      "OAUTH_KV": {
+        "description": "Sign-in tokens for the apps you connect, such as Claude."
+      }
+    }
+  },
+  "claudeHub": {
+    "upstream": "K-ennethA/claude-hub"
   }
 }

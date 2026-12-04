@@ -1,0 +1,8 @@
+{
+  // The sign-up guide: one static page, no server code, no data. Deploy from this folder:
+  //   cd site && npx wrangler deploy
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "claude-hub-start",
+  "compatibility_date": "2026-11-01",
+  "assets": { "directory": "./public" }
+}

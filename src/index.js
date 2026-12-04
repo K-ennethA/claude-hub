@@ -1,34 +1,38 @@
 // Worker entry.
 //
-//   /mcp             MCP endpoint. OAuth (Claude app / claude.ai custom connector) or the API key.
+//   /                Plain "hub is running" page.
+//   /setup           Owner settings: connect Claude, time zone, API keys (src/setup.js).
+//   /mcp             MCP endpoint. OAuth (Claude app / claude.ai custom connector) or an API key.
 //   /api/tools       GET: list tools.            (API key)
 //   /api/tools/:name POST JSON args: run a tool. (API key) For iPhone Shortcuts and hooks.
 //   /authorize       Owner sign-in + consent page for OAuth.
-//   /health          Liveness.
+//   /health          Liveness + whether setup is finished (readable by the sign-up site).
 //
-// Secrets (wrangler secret put): OWNER_PASSPHRASE (sign-in), HUB_API_KEY (Shortcuts, hooks, Claude Code).
-// Vars: TIMEZONE (owner's IANA zone).
+// Secrets: OWNER_PASSPHRASE (required; the Deploy button asks for it), HUB_API_KEY (optional;
+// keys are normally made on /setup). Vars: TIMEZONE (fallback; the owner can set it on /setup).
+// Tables are created on first use (src/core/schema.js), so a fresh deploy needs no commands.
 import { OAuthProvider, AuthorizationError, CimdFetchError } from '@cloudflare/workers-oauth-provider';
 import { Store } from './core/store.js';
 import { runTool, ToolError } from './core/tools.js';
+import { ensureSchema } from './core/schema.js';
+import { sameSecret, checkKey, getSettings, timeZoneOf } from './core/hub.js';
 import { handleMcpRequest } from './mcp.js';
 import { TOOLS, serverInstructions } from './registry.js';
+import { esc, page } from './html.js';
+import { handleSetup } from './setup.js';
+import { VERSION } from './version.js';
 
 const SCOPE = 'hub';
 
-function json(data, status = 200) {
-  return Response.json(data, { status });
+function json(data, status = 200, headers = {}) {
+  return Response.json(data, { status, headers });
 }
 
-async function sameSecret(a, b) {
-  if (!a || !b) return false;
-  const enc = new TextEncoder();
-  const [x, y] = await Promise.all([crypto.subtle.digest('SHA-256', enc.encode(a)), crypto.subtle.digest('SHA-256', enc.encode(b))]);
-  const ua = new Uint8Array(x);
-  const ub = new Uint8Array(y);
-  let diff = 0;
-  for (let i = 0; i < ua.length; i++) diff |= ua[i] ^ ub[i];
-  return diff === 0;
+// Once per Worker instance: create or update tables. Retried on the next request if it fails.
+let schemaReady = null;
+function ready(env) {
+  if (!schemaReady) schemaReady = ensureSchema(env.DB).catch((err) => { schemaReady = null; throw err; });
+  return schemaReady;
 }
 
 function bearer(request) {
@@ -36,25 +40,26 @@ function bearer(request) {
   return h.startsWith('Bearer ') ? h.slice(7).trim() : request.headers.get('X-Hub-Key') || '';
 }
 
-function toolContext(env, device) {
+async function toolContext(env, device) {
   const store = new Store(env.DB, { device });
-  return { store, device, timeZone: env.TIMEZONE || 'UTC', now: () => new Date() };
+  const timeZone = timeZoneOf(await getSettings(env.DB), env);
+  return { store, device, timeZone, now: () => new Date() };
 }
 
-function mcpServer(env, device) {
-  return { tools: TOOLS, ctx: toolContext(env, device), instructions: serverInstructions() };
+async function mcpServer(env, device) {
+  return { tools: TOOLS, ctx: await toolContext(env, device), instructions: serverInstructions() };
 }
 
 /** Requests that reached /mcp with a valid OAuth token. */
 const mcpApiHandler = {
   async fetch(request, env, ctx) {
     if (!ctx.auth?.scope?.includes(SCOPE)) return new Response('insufficient scope', { status: 403 });
-    return handleMcpRequest(request, mcpServer(env, 'claude'));
+    return handleMcpRequest(request, await mcpServer(env, 'claude'));
   },
 };
 
 async function handleApi(request, env, url) {
-  if (!(await sameSecret(bearer(request), env.HUB_API_KEY))) return json({ error: 'unauthorized' }, 401);
+  if (!(await checkKey(env, bearer(request)))) return json({ error: 'unauthorized' }, 401);
   const device = (request.headers.get('X-Hub-Device') || 'api').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').slice(0, 40);
   if (url.pathname === '/api/tools' && request.method === 'GET') {
     return json({ tools: [...TOOLS.values()].map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
@@ -73,7 +78,7 @@ async function handleApi(request, env, url) {
       }
     }
     try {
-      return json({ ok: true, result: await runTool(tool, args, toolContext(env, device)) });
+      return json({ ok: true, result: await runTool(tool, args, await toolContext(env, device)) });
     } catch (err) {
       const status = err instanceof ToolError ? 400 : 500;
       return json({ ok: false, error: err.message }, status);
@@ -83,21 +88,6 @@ async function handleApi(request, env, url) {
 }
 
 // ---------- owner sign-in + consent ----------
-
-const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-
-function page(title, body) {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${esc(title)}</title>
-<style>
-  :root { color-scheme: light dark; font-family: system-ui, -apple-system, sans-serif; }
-  body { max-width: 26rem; margin: 3rem auto; padding: 0 1.25rem; line-height: 1.5; }
-  h1 { font-size: 1.3rem; } .muted { opacity: .75; font-size: .92rem; }
-  .warn { border-left: 3px solid #d97706; padding-left: .75rem; }
-  input[type=password] { width: 100%; box-sizing: border-box; padding: .65rem; font-size: 1rem; margin: .25rem 0 1rem; }
-  button { padding: .6rem 1.1rem; font-size: 1rem; margin-right: .5rem; }
-</style></head><body>${body}</body></html>`;
-}
 
 function consentPage(details, handle, error) {
   const name = esc(details.clientName || 'An app');
@@ -170,14 +160,22 @@ async function authorize(request, env) {
   }
 }
 
+/** Public and harmless: lets the sign-up site check that a new hub is up and finished. */
+function health(env, url) {
+  return json(
+    { ok: true, app: 'claude-hub', version: VERSION, setup_needed: !env.OWNER_PASSPHRASE, connector: `${url.origin}/mcp` },
+    200,
+    { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' }
+  );
+}
+
 const defaultHandler = {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname === '/authorize') return authorize(request, env);
-    if (url.pathname === '/health') return json({ ok: true });
+    if (url.pathname === '/health') return health(env, url);
     if (url.pathname.startsWith('/api/')) return handleApi(request, env, url);
-    if (url.pathname === '/') return new Response('Claude Hub is running. Connect it in Claude as a custom connector at /mcp.');
-    return new Response('Not found', { status: 404 });
+    return (await handleSetup(request, env)) || new Response('Not found', { status: 404 });
   },
 };
 
@@ -207,15 +205,19 @@ function getProvider(origin) {
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    if (url.pathname !== '/health') await ready(env);
 
-    // Claude Code and scripts can use the API key on /mcp directly instead of OAuth.
-    if (url.pathname === '/mcp' && env.HUB_API_KEY && (await sameSecret(bearer(request), env.HUB_API_KEY))) {
-      return handleMcpRequest(request, mcpServer(env, 'claude-code'));
+    // Claude Code and scripts can use an API key on /mcp directly instead of OAuth.
+    if (url.pathname === '/mcp' && bearer(request).length && (await checkKey(env, bearer(request)))) {
+      return handleMcpRequest(request, await mcpServer(env, 'claude-code'));
     }
-    // OAuth needs https; plain-http local dev only serves the API-key routes.
+    // OAuth needs https. Plain-http local dev serves the API, health and setup pages only.
     if (url.protocol !== 'https:') {
-      if (url.pathname.startsWith('/api/') || url.pathname === '/health') return defaultHandler.fetch(request, env);
-      return json({ error: 'OAuth needs https; use the API key locally' }, 401);
+      const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+      if (url.pathname.startsWith('/api/') || url.pathname === '/health' || (local && ['/', '/setup'].includes(url.pathname))) {
+        return defaultHandler.fetch(request, env);
+      }
+      return json({ error: 'OAuth needs https; use an API key locally' }, 401);
     }
     return getProvider(url.origin).fetch(request, env, ctx);
   },

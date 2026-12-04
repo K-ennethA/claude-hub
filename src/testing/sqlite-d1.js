@@ -32,11 +32,10 @@ class Stmt {
 }
 
 export class SqliteD1 {
-  constructor() {
+  /** @param {{migrate?: boolean}} [opts] migrate=false gives an empty database */
+  constructor({ migrate = true } = {}) {
     this.db = new DatabaseSync(':memory:');
-    for (const f of fs.readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')).sort()) {
-      this.db.exec(fs.readFileSync(path.join(MIGRATIONS, f), 'utf8'));
-    }
+    if (migrate) for (const f of migrationFiles()) this.db.exec(readMigration(f));
   }
   prepare(sql) {
     return new Stmt(this.db, sql);
@@ -44,6 +43,27 @@ export class SqliteD1 {
   async exec(sql) {
     this.db.exec(sql);
   }
+  /** Like D1: all statements in one transaction. */
+  async batch(stmts) {
+    this.db.exec('BEGIN');
+    try {
+      const out = [];
+      for (const s of stmts) out.push(await s.run());
+      this.db.exec('COMMIT');
+      return out;
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+}
+
+export function migrationFiles() {
+  return fs.readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')).sort();
+}
+
+export function readMigration(name) {
+  return fs.readFileSync(path.join(MIGRATIONS, name), 'utf8');
 }
 
 /**
