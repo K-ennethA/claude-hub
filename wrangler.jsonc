@@ -1,0 +1,29 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "claude-hub",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "workers_dev": true,
+  "vars": {
+    // The owner's time zone: decides what "today" means when a log has no date. Change to yours.
+    "TIMEZONE": "America/Los_Angeles"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "claude-hub",
+      // Filled in by `wrangler d1 create claude-hub` (see docs/DEPLOY.md).
+      "database_id": "42254522-bdd2-4cd4-b0df-72c93dddc635",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "kv_namespaces": [
+    {
+      // OAuth grants and tokens (stored hashed by the provider library).
+      "binding": "OAUTH_KV",
+      // Filled in by `wrangler kv namespace create OAUTH_KV` (see docs/DEPLOY.md).
+      "id": "f3be6d8b4c5d41dc949c16393ecb8eb8"
+    }
+  ]
+}

@@ -1,0 +1,1198 @@
+// Food: a taste tracker and recommender for restaurants, dishes and home cooking.
+//
+// Record types (domain 'food'):
+//   place   { name, area?, city?, address?, cuisine[], price 1-4?, tags[], status, notes?, recommended_by?, url?,
+//             wishlist_added?, history[] }                       + summary: rating, avg_rating, visit_count, last_visited
+//   dish    { name, place_id? | source:'home', place_name, cuisine[], price?, tags[], notes?, history[] }
+//                                                              + summary: rating, avg_rating, would_order_again, times_had
+//   visit   { date, place_id, place_name, place_area?, dishes:[{dish_id,name,rating?,would_order_again?,notes?}],
+//             rating?, companions[], occasion?, how?, spend?, notes? }
+//   recipe  { name, cuisine[], ingredients[], steps[], time_min?, servings?, tags[], source_url?, notes?, last_tweaks?, history[] }
+//                                                              + summary: rating, avg_rating, would_make_again, times_cooked
+//   cook    { date, recipe_id, recipe_name, rating?, would_make_again?, tweaks?, notes?, companions[] }
+// Ratings are 0-10. See summarize() in lib.js for how history becomes rating/avg_rating.
+// Calories and macros are NOT tracked here; that's the fitness domain (fitness_log_meal).
+import { defineTool, ToolError, localDate } from '../../core/tools.js';
+import { search } from '../../core/search.js';
+import { newId } from '../../core/store.js';
+import {
+  DOMAIN, STATUSES, toList, union, parseRating, parsePrice, parseDate, daysBetween, addDays, isHome, tokens,
+  rankMatches, pickMatch, areaFits, areaMatches, termMatches, textHit, cleanQuery, placeLabel, dishLabel, mean,
+  summarize, correctLatest, placeView, dishView, recipeView, visitView, cookView, viewOf, clean,
+} from './lib.js';
+
+// ---------- storage helpers ----------
+
+async function world(ctx) {
+  const recs = await ctx.store.list(DOMAIN);
+  const w = { places: [], dishes: [], visits: [], recipes: [], cooks: [] };
+  for (const r of recs) {
+    if (r.type === 'place') w.places.push(r);
+    else if (r.type === 'dish') w.dishes.push(r);
+    else if (r.type === 'visit') w.visits.push(r);
+    else if (r.type === 'recipe') w.recipes.push(r);
+    else if (r.type === 'cook') w.cooks.push(r);
+  }
+  w.placeById = new Map(w.places.map((p) => [p.id, p]));
+  w.recipeById = new Map(w.recipes.map((r) => [r.id, r]));
+  w.dishesByPlace = new Map();
+  for (const d of w.dishes) {
+    const k = d.place_id || 'home';
+    if (!w.dishesByPlace.has(k)) w.dishesByPlace.set(k, []);
+    w.dishesByPlace.get(k).push(d);
+  }
+  w.visitsByPlace = new Map();
+  for (const v of w.visits) {
+    if (!w.visitsByPlace.has(v.place_id)) w.visitsByPlace.set(v.place_id, []);
+    w.visitsByPlace.get(v.place_id).push(v);
+  }
+  return w;
+}
+
+async function getById(ctx, s) {
+  const id = String(s ?? '').trim();
+  if (!id || /\s/.test(id)) return null;
+  return ctx.store.get(DOMAIN, id);
+}
+
+async function save(ctx, rec) {
+  const { created_at, updated_at, device, _score, ...r } = rec;
+  for (const k of Object.keys(r)) if (r[k] === undefined || r[k] === null) delete r[k];
+  return ctx.store.put(DOMAIN, r);
+}
+
+const placeExtra = (p) => [p.area, p.city].filter(Boolean).join(' ');
+
+/**
+ * Find a place by id or spoken name. create=true: used before creating one (fuzzy-only matches
+ * become a "did you mean" error unless newPlace). Returns { rec|null, level }.
+ */
+async function findPlace(ctx, query, { area, create = false, newPlace = false, places, allowFuzzy = !create } = {}) {
+  const byId = await getById(ctx, query);
+  if (byId?.type === 'place') return { rec: byId, level: 4 };
+  if (newPlace) return { rec: null };
+  places = places || (await ctx.store.list(DOMAIN, { type: 'place' }));
+  const matches = rankMatches(places, query, { area, extra: placeExtra });
+  const hint = create ? ` Or set new_place: true to add "${query}" as a new place.` : '';
+  return pickMatch(matches, query, { what: 'place', label: placeLabel, allowFuzzy, createHint: hint });
+}
+
+async function requirePlace(ctx, query, { area, places } = {}) {
+  const { rec } = await findPlace(ctx, query, { area, places });
+  if (rec) return rec;
+  places = places || (await ctx.store.list(DOMAIN, { type: 'place' }));
+  const elsewhere = area ? rankMatches(places, query, { extra: placeExtra }).slice(0, 5).map((m) => placeLabel(m.rec)) : [];
+  throw new ToolError(
+    `No place matching "${query}"${area ? ` in ${area}` : ''}.` +
+      (elsewhere.length ? ` Same name elsewhere: ${elsewhere.join('; ')}.` : ' Use food_search to look it up, or food_add_place to add it.')
+  );
+}
+
+/** Match a dish name among a place's dishes (no "contained in longer name" matches). */
+function findDish(dishes, name, { allowFuzzy = true, createHint = '' } = {}) {
+  const byId = dishes.find((d) => d.id === name);
+  if (byId) return byId;
+  const matches = rankMatches(dishes, name, { reverse: false });
+  return pickMatch(matches, name, { what: 'dish', label: dishLabel, allowFuzzy, createHint }).rec;
+}
+
+function newPlaceRecord(input, ctx, status) {
+  return {
+    id: newId('pl_'),
+    type: 'place',
+    name: input.name.trim(),
+    area: input.area || undefined,
+    city: input.city || undefined,
+    address: input.address || undefined,
+    cuisine: toList(input.cuisine, { lower: true }),
+    price: input.price,
+    tags: toList(input.tags, { lower: true }),
+    status,
+    notes: input.notes || undefined,
+    recommended_by: input.recommended_by || undefined,
+    url: input.url || undefined,
+    wishlist_added: status === 'want_to_try' ? localDate(ctx) : undefined,
+    history: [],
+  };
+}
+
+/** Fill in / update place fields from input. overwrite=false only fills blanks (visit logging). */
+function mergePlace(p, input, { overwrite }) {
+  const out = { ...p };
+  for (const k of ['area', 'city', 'address', 'url', 'recommended_by']) {
+    if (input[k] && (overwrite || !out[k])) out[k] = input[k];
+  }
+  if (input.price !== undefined && (overwrite || out.price === undefined)) out.price = input.price;
+  if (input.cuisine !== undefined) out.cuisine = union(out.cuisine, toList(input.cuisine, { lower: true }));
+  if (input.tags !== undefined) out.tags = union(out.tags, toList(input.tags, { lower: true }));
+  if (input.notes) {
+    if (!out.notes) out.notes = input.notes;
+    else if (!out.notes.includes(input.notes)) out.notes = `${out.notes}\n${input.notes}`;
+  }
+  return out;
+}
+
+function parseDishes(dishes) {
+  const arr = Array.isArray(dishes) ? dishes : toList(dishes);
+  return arr.map((d, i) => {
+    if (typeof d === 'string') {
+      if (!d.trim()) throw new ToolError(`dishes[${i}] is empty`);
+      return { name: d.trim() };
+    }
+    if (!d || typeof d !== 'object' || !String(d.name ?? '').trim()) throw new ToolError(`dishes[${i}] needs a name`);
+    const again = d.would_order_again;
+    if (again !== undefined && typeof again !== 'boolean') throw new ToolError(`dishes[${i}].would_order_again must be true or false`);
+    return clean({
+      name: String(d.name).trim(),
+      rating: parseRating(d.rating, `dishes[${i}].rating`),
+      would_order_again: again,
+      notes: d.notes ? String(d.notes) : undefined,
+      price: typeof d.price === 'number' ? d.price : undefined,
+      tags: toList(d.tags, { lower: true }),
+      new_dish: d.new_dish === true ? true : undefined,
+    });
+  });
+}
+
+/** Apply one occasion to a dish record (create if needed). */
+function dishWithEntry(d, entry, extra = {}) {
+  const out = { ...d, history: [...(d.history || []), clean(entry)] };
+  if (extra.price !== undefined) out.price = extra.price;
+  if (extra.tags?.length) out.tags = union(out.tags, extra.tags);
+  if (extra.notes) out.notes = extra.notes;
+  return summarize(out);
+}
+
+// ---------- schema fragments ----------
+
+const RATING = (d) => ({ type: ['number', 'string'], description: `${d} 0-10 (convert other scales: 4/5 stars = 8; "8/10" is accepted).` });
+const LIST = (d) => ({ type: ['array', 'string'], items: { type: 'string' }, description: `${d} (array, or a comma-separated string)` });
+const DATE = (d = 'Day it happened') => ({ type: 'string', description: `${d}: YYYY-MM-DD in the owner's time zone, or "today"/"yesterday". Default today.` });
+const PRICE = { type: ['integer', 'string'], description: 'Price level 1-4 ($ to $$$$); "$$" accepted.' };
+const KIND3 = { type: 'string', enum: ['place', 'dish', 'recipe'], description: 'What the name refers to (optional; helps when names collide)' };
+
+// ---------- tools ----------
+
+const logVisit = defineTool({
+  name: 'food_log_visit',
+  description:
+    'Log that the owner ate at a restaurant, café, food truck etc. (dine-in, takeout or delivery), with what they had and how it was. ' +
+    'Use for "the birria tacos at Tacos El Gordo were a 9, get them again" or "lunch at Pho Hoa, pho was a 6". ' +
+    'The place is created if new and de-duplicated by normalized name + area ("El Gordo" finds "Tacos El Gordo"; same name in a different area = a different branch). ' +
+    'A want_to_try place becomes visited. Ratings: place/dish `rating` = the latest rating, `avg_rating` = mean of all; with no overall rating the visit counts as the average of its dish ratings. ' +
+    'When the name is ambiguous the error lists candidate places with ids: ask the owner, then retry with the id. ' +
+    'Home cooking goes to food_log_cooked. Calories are not tracked here: if the owner wants them logged, also call fitness_log_meal. ' +
+    'Returns the visit, the place (with status change) and each dish with updated stats.',
+  input: {
+    place: { type: 'string', description: 'Place name as spoken (partial is fine), or a place id' },
+    area: { type: 'string', description: 'Neighborhood/area, e.g. "downtown", "North Park". Helps pick the right branch' },
+    city: { type: 'string' },
+    address: { type: 'string' },
+    cuisine: LIST('Cuisine(s), e.g. ["mexican"]'),
+    price: PRICE,
+    dishes: {
+      type: ['array', 'string'],
+      description:
+        'What they ate. Items are {name, rating?, would_order_again? (true for "get it again", false for "skip it"), notes?, price? (amount paid), new_dish? (true = new dish even if a similar name exists)} or plain dish names. A comma-separated string also works.',
+      items: {
+        type: ['object', 'string'],
+        properties: {
+          name: { type: 'string' },
+          rating: { type: ['number', 'string'] },
+          would_order_again: { type: 'boolean' },
+          notes: { type: 'string' },
+          price: { type: 'number' },
+          tags: { type: 'array', items: { type: 'string' } },
+          new_dish: { type: 'boolean' },
+        },
+      },
+    },
+    rating: RATING('Overall rating of the visit/place, only if they gave one:'),
+    date: DATE(),
+    companions: LIST('Who they ate with'),
+    occasion: { type: 'string', description: 'e.g. "date night", "birthday", "work lunch"' },
+    how: { type: 'string', enum: ['dine_in', 'takeout', 'delivery'] },
+    spend: { type: 'number', description: 'Total spent, in the owner\'s currency' },
+    notes: { type: 'string', description: 'Notes about this visit (service, vibe, wait...)' },
+    tags: LIST('Tags for the place, e.g. "date night", "quick lunch", "patio"'),
+    status: { type: 'string', enum: STATUSES, description: 'Override the place status, e.g. "avoid" for "never going back"' },
+    new_place: { type: 'boolean', description: 'true = create a new place even if a similar name exists' },
+  },
+  required: ['place'],
+  handler: async (args, ctx) => {
+    if (isHome(args.place)) throw new ToolError('That was home cooking: use food_log_cooked (with the recipe or dish name) instead.');
+    const day = parseDate(args.date, ctx);
+    const visitRating = parseRating(args.rating);
+    const price = parsePrice(args.price);
+    const dishIn = parseDishes(args.dishes);
+
+    // Resolve everything before writing, so an ambiguity error leaves no partial writes.
+    const found = await findPlace(ctx, args.place, { area: args.area, create: true, newPlace: args.new_place });
+    let place = found.rec;
+    const created = !place;
+    const input = { name: args.place, area: args.area, city: args.city, address: args.address, cuisine: args.cuisine, tags: args.tags, price };
+    place = created ? newPlaceRecord(input, ctx, 'visited') : mergePlace(place, input, { overwrite: false });
+    const prevStatus = created ? 'new' : found.rec.status;
+
+    const existingDishes = created ? [] : await placeDishes(ctx, place.id);
+    const pool = [...existingDishes];
+    const visitId = newId('vi_');
+    const resolved = dishIn.map((di) => {
+      let d = di.new_dish ? null : findDish(pool, di.name, { createHint: ` Or set new_dish: true on "${di.name}" to add it as a separate dish.` });
+      const matched = d && d.name !== di.name ? d.name : undefined;
+      if (!d) {
+        d = { id: newId('di_'), type: 'dish', name: di.name, place_id: place.id, place_name: place.name, source: 'place', cuisine: [], tags: [], history: [], first_visit_id: visitId };
+        pool.push(d);
+      }
+      return { di, d, matched };
+    });
+
+    // Writes.
+    const updatedDishes = new Map();
+    const visitDishes = [];
+    for (const { di, d, matched } of resolved) {
+      const base = updatedDishes.get(d.id) || d;
+      const next = dishWithEntry(base, { date: day, rating: di.rating, again: di.would_order_again, visit_id: visitId, via: 'visit', notes: di.notes }, di);
+      updatedDishes.set(d.id, next);
+      visitDishes.push(clean({ dish_id: d.id, name: d.name, said_as: matched ? di.name : undefined, rating: di.rating, would_order_again: di.would_order_again, notes: di.notes, price: di.price }));
+    }
+    const dishMean = mean(dishIn.map((d) => d.rating));
+    const effective = visitRating ?? dishMean;
+    place.history = [...(place.history || []), clean({ date: day, rating: effective, explicit: effective === undefined ? undefined : visitRating !== undefined, visit_id: visitId, via: 'visit' })];
+    if (args.status) place.status = args.status;
+    else if (place.status === 'want_to_try') place.status = 'visited';
+    if (place.status !== 'want_to_try') delete place.wishlist_added;
+    if (prevStatus === 'want_to_try' && place.status === 'visited') place.tried_from_wishlist = day;
+    place = await save(ctx, summarize(place));
+    const savedDishes = [];
+    for (const d of updatedDishes.values()) savedDishes.push(await save(ctx, d));
+    const visit = await save(ctx, {
+      id: visitId, type: 'visit', date: day, place_id: place.id, place_name: place.name, place_area: place.area,
+      dishes: visitDishes, rating: visitRating, companions: toList(args.companions), occasion: args.occasion,
+      how: args.how, spend: args.spend, notes: args.notes,
+    });
+
+    return clean({
+      visit: visitView(visit),
+      place: placeView(place),
+      place_created: created || undefined,
+      place_matched_from: !created && found.level < 3 ? args.place : undefined,
+      status_change: prevStatus !== place.status ? `${prevStatus} -> ${place.status}` : undefined,
+      dishes: savedDishes.map((d) => dishView(d, place)),
+    });
+  },
+});
+
+async function placeDishes(ctx, placeId) {
+  return (await ctx.store.list(DOMAIN, { type: 'dish' })).filter((d) => d.place_id === placeId);
+}
+
+const addPlace = defineTool({
+  name: 'food_add_place',
+  description:
+    'Add a restaurant/café/bar to the owner\'s list, or update one they already have (matched by name + area). ' +
+    'Use for wishlist entries: "I want to try that ramen place downtown" (status want_to_try; if they don\'t know the name, use a descriptive one like "ramen place downtown" and rename later with food_update). ' +
+    'Also for "add Tacos El Gordo, it\'s a 9" (rating given => visited) or "mark X as closed". New places default to want_to_try unless a rating is given. ' +
+    'To log an actual meal there, use food_log_visit instead. Returns the place and whether it was created.',
+  input: {
+    name: { type: 'string', description: 'Place name (or a place id to update)' },
+    area: { type: 'string', description: 'Neighborhood/area, e.g. "downtown"' },
+    city: { type: 'string' },
+    address: { type: 'string' },
+    cuisine: LIST('Cuisine(s), e.g. ["japanese", "ramen"]'),
+    price: PRICE,
+    tags: LIST('e.g. "date night", "quick lunch", "patio", "late night"'),
+    status: { type: 'string', enum: STATUSES, description: 'visited | want_to_try | closed | avoid' },
+    rating: RATING('Overall rating, if they have been there:'),
+    notes: { type: 'string', description: 'What to order, why it is on the list, etc.' },
+    recommended_by: { type: 'string', description: 'Who or what recommended it ("Sam", "Eater list", "TikTok")' },
+    url: { type: 'string' },
+    new_place: { type: 'boolean', description: 'true = create a new place even if a similar name exists' },
+  },
+  required: ['name'],
+  handler: async (args, ctx) => {
+    const rating = parseRating(args.rating);
+    const price = parsePrice(args.price);
+    const found = await findPlace(ctx, args.name, { area: args.area, create: true, newPlace: args.new_place });
+    const input = { ...args, price };
+    let place;
+    let created = false;
+    const prev = found.rec?.status;
+    if (found.rec) {
+      place = mergePlace(found.rec, input, { overwrite: true });
+      if (args.status) place.status = args.status;
+    } else {
+      created = true;
+      place = newPlaceRecord(input, ctx, args.status || (rating !== undefined ? 'visited' : 'want_to_try'));
+    }
+    if (place.status === 'want_to_try' && !place.wishlist_added) place.wishlist_added = localDate(ctx);
+    if (place.status !== 'want_to_try') delete place.wishlist_added;
+    if (rating !== undefined) place.history = [...(place.history || []), { date: localDate(ctx), rating, explicit: true, via: 'add' }];
+    place = await save(ctx, summarize(place));
+    return clean({
+      place: placeView(place),
+      created,
+      matched_from: !created && found.level < 3 ? args.name : undefined,
+      status_change: prev && prev !== place.status ? `${prev} -> ${place.status}` : undefined,
+      note: !created && !args.status && prev === 'visited' && rating === undefined ? 'Already on the list as visited; details were merged in.' : undefined,
+    });
+  },
+});
+
+const rateDish = defineTool({
+  name: 'food_rate_dish',
+  description:
+    'Rate (or re-rate) one dish without logging a whole visit: "the carnitas at El Gordo are a 9", "never order the pad see ew at Thai Basil again", "my mom\'s lasagna is a 10" (place "home"). ' +
+    'Creates the dish (and the place) if new. If the owner ate there today, prefer food_log_visit, which also records the visit. ' +
+    'Dish `rating` becomes this latest rating; `avg_rating` keeps the mean of all ratings. If no place is given and the dish name exists at several places, the error lists them. Returns the dish with updated stats.',
+  input: {
+    dish: { type: 'string', description: 'Dish name as spoken (partial is fine), or a dish id' },
+    place: { type: 'string', description: 'Place name/id, or "home" for home-made food that is not a saved recipe' },
+    area: { type: 'string', description: 'Area of the place, if several branches' },
+    rating: RATING('Dish rating:'),
+    would_order_again: { type: 'boolean', description: 'true = "get it again", false = "skip it next time"' },
+    notes: { type: 'string' },
+    price: { type: 'number', description: 'Price paid for the dish' },
+    tags: LIST('e.g. "spicy", "vegetarian", "shareable"'),
+    date: DATE('When they had it'),
+    new_dish: { type: 'boolean', description: 'true = create a separate dish even if a similar name exists at that place' },
+  },
+  required: ['dish'],
+  handler: async (args, ctx) => {
+    const rating = parseRating(args.rating);
+    if (rating === undefined && args.would_order_again === undefined && !args.notes) {
+      throw new ToolError('Give at least one of rating, would_order_again or notes.');
+    }
+    const day = parseDate(args.date, ctx);
+    let dish = await getById(ctx, args.dish);
+    if (dish && dish.type !== 'dish') dish = null;
+    let place = null;
+    let placeCreated = false;
+    const home = isHome(args.place);
+    if (!dish && args.place && !home) {
+      const found = await findPlace(ctx, args.place, { area: args.area, create: true });
+      place = found.rec || newPlaceRecord({ name: args.place, area: args.area }, ctx, 'visited');
+      placeCreated = !found.rec;
+    }
+    if (!dish) {
+      const all = await ctx.store.list(DOMAIN, { type: 'dish' });
+      const scope = home ? all.filter((d) => d.source === 'home') : place ? all.filter((d) => d.place_id === place.id) : all;
+      if (!args.new_dish) dish = findDish(scope, args.dish, { allowFuzzy: Boolean(place || home) });
+      if (!dish && !place && !home) {
+        throw new ToolError(`No dish named "${args.dish}" yet. Which place was it at? Call again with place (or place "home").`);
+      }
+      if (!dish) {
+        dish = home
+          ? { id: newId('di_'), type: 'dish', name: args.dish.trim(), source: 'home', place_name: 'home', cuisine: [], tags: [], history: [] }
+          : { id: newId('di_'), type: 'dish', name: args.dish.trim(), place_id: place.id, place_name: place.name, source: 'place', cuisine: [], tags: [], history: [] };
+      }
+    }
+    if (!place && dish.place_id) place = await ctx.store.get(DOMAIN, dish.place_id);
+    dish = dishWithEntry(dish, { date: day, rating, again: args.would_order_again, via: 'rate', notes: args.notes }, { price: args.price, tags: toList(args.tags, { lower: true }), notes: args.notes });
+    let statusChange;
+    if (place && (placeCreated || place.status === 'want_to_try')) {
+      if (place.status === 'want_to_try') statusChange = 'want_to_try -> visited';
+      place = await save(ctx, summarize({ ...place, status: 'visited', wishlist_added: null }));
+    }
+    dish = await save(ctx, dish);
+    return clean({ dish: dishView(dish, place), place: place ? placeView(place) : undefined, place_created: placeCreated || undefined, status_change: statusChange });
+  },
+});
+
+const saveRecipe = defineTool({
+  name: 'food_save_recipe',
+  description:
+    'Save a recipe (or update one with the same name): "save this recipe", a pasted recipe, or one from a URL Claude has read. ' +
+    'Ingredients/steps can be arrays or newline-separated text; giving them replaces the old lists. Tags/cuisine are merged. ' +
+    'To record cooking it, use food_log_cooked. Returns the full recipe.',
+  input: {
+    name: { type: 'string', description: 'Recipe name (or a recipe id to update)' },
+    cuisine: LIST('Cuisine(s)'),
+    ingredients: { type: ['array', 'string'], items: { type: 'string' }, description: 'One ingredient per item/line, with amounts' },
+    steps: { type: ['array', 'string'], items: { type: 'string' }, description: 'One step per item/line' },
+    time_min: { type: 'number', description: 'Total time in minutes' },
+    servings: { type: 'number' },
+    tags: LIST('e.g. "weeknight", "vegetarian", "meal prep", "date night"'),
+    source_url: { type: 'string' },
+    notes: { type: 'string' },
+    rating: RATING('Rating, if they have made it before:'),
+    new_recipe: { type: 'boolean', description: 'true = save as a new recipe even if one with the same name exists' },
+  },
+  required: ['name'],
+  handler: async (args, ctx) => {
+    const rating = parseRating(args.rating);
+    let rec = await getById(ctx, args.name);
+    if (rec && rec.type !== 'recipe') rec = null;
+    const all = await ctx.store.list(DOMAIN, { type: 'recipe' });
+    if (!rec && !args.new_recipe) rec = rankMatches(all, args.name).find((m) => m.level === 3)?.rec || null;
+    const created = !rec;
+    const similar = created ? rankMatches(all, args.name).slice(0, 5).map((m) => `${m.rec.name} id=${m.rec.id}`) : [];
+    rec = rec ? { ...rec } : { id: newId('rc_'), type: 'recipe', name: args.name.trim(), cuisine: [], tags: [], ingredients: [], steps: [], history: [] };
+    if (args.cuisine !== undefined) rec.cuisine = union(rec.cuisine, toList(args.cuisine, { lower: true }));
+    if (args.tags !== undefined) rec.tags = union(rec.tags, toList(args.tags, { lower: true }));
+    if (args.ingredients !== undefined) rec.ingredients = toList(args.ingredients, { sep: /\n/ });
+    if (args.steps !== undefined) rec.steps = toList(args.steps, { sep: /\n/ }).map((s) => s.replace(/^\d+[.)]\s*/, ''));
+    for (const k of ['time_min', 'servings', 'source_url', 'notes']) if (args[k] !== undefined && args[k] !== '') rec[k] = args[k];
+    if (rating !== undefined) rec.history = [...(rec.history || []), { date: localDate(ctx), rating, via: 'add' }];
+    rec = await save(ctx, summarize(rec));
+    return clean({ recipe: recipeView(rec, { full: true }), created, similar_existing: similar.length ? similar : undefined });
+  },
+});
+
+const logCooked = defineTool({
+  name: 'food_log_cooked',
+  description:
+    'Log that the owner cooked something at home: "made the chicken tikka tonight, an 8, used less cream". ' +
+    'Matches a saved recipe by name (partial ok) or id; if none matches, a minimal recipe is created so it shows up in history and recommendations (fill in details later with food_save_recipe). ' +
+    'Updates the recipe\'s times_cooked, last_cooked, rating (latest) and avg_rating. If the owner wants calories/macros logged too, also call fitness_log_meal. Returns the cook entry and the recipe.',
+  input: {
+    recipe: { type: 'string', description: 'Recipe or dish name as spoken, or a recipe id' },
+    date: DATE(),
+    rating: RATING('How it turned out:'),
+    would_make_again: { type: 'boolean' },
+    tweaks: { type: 'string', description: 'What they changed this time ("less cream, added spinach")' },
+    notes: { type: 'string' },
+    companions: LIST('Who they cooked/ate with'),
+    cuisine: LIST('Cuisine, used only when a new recipe is created'),
+    new_recipe: { type: 'boolean', description: 'true = create a new recipe even if a similar name exists' },
+  },
+  required: ['recipe'],
+  handler: async (args, ctx) => {
+    const day = parseDate(args.date, ctx);
+    const rating = parseRating(args.rating);
+    let rec = await getById(ctx, args.recipe);
+    if (rec && rec.type !== 'recipe') rec = null;
+    if (!rec && !args.new_recipe) {
+      const all = await ctx.store.list(DOMAIN, { type: 'recipe' });
+      rec = pickMatch(rankMatches(all, args.recipe, { reverse: false }), args.recipe, {
+        what: 'recipe', label: (r) => `${r.name} id=${r.id}`, allowFuzzy: true, createHint: ` Or set new_recipe: true to add "${args.recipe}" as a new recipe.`,
+      }).rec;
+    }
+    const created = !rec;
+    if (!rec) rec = { id: newId('rc_'), type: 'recipe', name: args.recipe.trim(), cuisine: toList(args.cuisine, { lower: true }), tags: [], ingredients: [], steps: [], history: [] };
+    const cookId = newId('ck_');
+    rec = { ...rec, history: [...(rec.history || []), clean({ date: day, rating, again: args.would_make_again, cook_id: cookId, via: 'cook', notes: args.tweaks })] };
+    if (args.tweaks) rec.last_tweaks = args.tweaks;
+    rec = await save(ctx, summarize(rec));
+    const cook = await save(ctx, {
+      id: cookId, type: 'cook', date: day, recipe_id: rec.id, recipe_name: rec.name, rating, would_make_again: args.would_make_again,
+      tweaks: args.tweaks, notes: args.notes, companions: toList(args.companions),
+    });
+    return clean({ cooked: cookView(cook), recipe: recipeView(rec), recipe_created: created || undefined });
+  },
+});
+
+// ---------- search / favorites / history / get ----------
+
+function inRange(date, since, until) {
+  if (!date) return false;
+  const d = String(date).slice(0, 10);
+  return (!since || d >= since) && (!until || d <= until);
+}
+
+function hadInRange(rec, since, until) {
+  return (rec.history || []).some((e) => (e.visit_id || e.cook_id || e.via === 'rate') && inRange(e.date, since, until));
+}
+
+function dateRange(args, ctx) {
+  const since = args.since ? parseDate(args.since, ctx, 'since') : undefined;
+  const until = args.until ? parseDate(args.until, ctx, 'until') : undefined;
+  if (since && until && since > until) throw new ToolError(`since (${since}) is after until (${until})`);
+  return { since, until };
+}
+
+const foodSearch = defineTool({
+  name: 'food_search',
+  description:
+    'Search the owner\'s food history: places, dishes, recipes, visits and home-cooked meals. ' +
+    'Use for "where did I have good pho", "that Thai place I liked", "recipes with chickpeas", "places on my want-to-try list downtown". ' +
+    'Text matches names, cuisines, tags, notes, dish names at a place and ingredients; filters narrow it down. Date range keeps items eaten/cooked in that period. ' +
+    'Results are compact and best-first (relevance, then rating); use food_get for full details (e.g. recipe steps).',
+  input: {
+    query: { type: 'string', description: 'Free text, e.g. "pho", "spicy noodles", "birthday"' },
+    kind: { type: 'string', enum: ['any', 'place', 'dish', 'recipe', 'visit', 'cooked'], description: 'Default any' },
+    cuisine: { type: 'string', description: 'e.g. "thai" (matches cuisine and tags)' },
+    area: { type: 'string', description: 'Neighborhood/city, e.g. "downtown"' },
+    status: { type: 'string', enum: STATUSES, description: 'Place status (limits results to places)' },
+    min_rating: { type: 'number', minimum: 0, maximum: 10 },
+    would_order_again: { type: 'boolean', description: 'Only dishes/recipes they would (true) or would not (false) have again' },
+    tags: LIST('Any of these tags'),
+    place: { type: 'string', description: 'Only dishes/visits at this place (name or id)' },
+    since: { type: 'string', description: 'YYYY-MM-DD, inclusive' },
+    until: { type: 'string', description: 'YYYY-MM-DD, inclusive' },
+    limit: { type: 'integer', minimum: 1, maximum: 100, description: 'Default 25' },
+  },
+  readOnly: true,
+  handler: async (args, ctx) => {
+    const w = await world(ctx);
+    const { since, until } = dateRange(args, ctx);
+    const limit = args.limit ?? 25;
+    let kinds = args.kind && args.kind !== 'any' ? [args.kind] : ['place', 'dish', 'recipe', 'visit', 'cooked'];
+    if (args.status) kinds = kinds.filter((k) => k === 'place');
+    if (args.area) kinds = kinds.filter((k) => k !== 'recipe' && k !== 'cooked');
+    if (args.place) kinds = kinds.filter((k) => k === 'dish' || k === 'visit' || k === 'place');
+    const placeId = args.place ? (await requirePlace(ctx, args.place, { area: args.area, places: w.places })).id : null;
+    const tags = toList(args.tags, { lower: true });
+    const hasTag = (vals) => !tags.length || tags.some((t) => termMatches(t, vals));
+    const minR = args.min_rating;
+    const range = since || until;
+
+    const docs = [];
+    const add = (rec, view, text, sortRating, sortDate) => docs.push({ id: rec.id, view, text: text.flat().filter(Boolean).join(' '), sortRating, date: sortDate || rec.date || rec.created_at });
+
+    if (kinds.includes('place')) {
+      for (const p of w.places) {
+        if (placeId && p.id !== placeId) continue;
+        if (args.status && p.status !== args.status) continue;
+        if (args.cuisine && !termMatches(args.cuisine, [p.cuisine, p.tags, p.name])) continue;
+        if (args.area && !areaMatches(args.area, p)) continue;
+        if (minR !== undefined && !(p.rating >= minR)) continue;
+        if (!hasTag([p.tags])) continue;
+        if (range && !hadInRange(p, since, until)) continue;
+        const dishes = (w.dishesByPlace.get(p.id) || []).map((d) => d.name);
+        add(p, placeView(p), [p.name, p.cuisine, p.area, p.city, p.tags, p.notes, p.recommended_by, dishes], p.rating, p.last_visited);
+      }
+    }
+    if (kinds.includes('dish')) {
+      for (const d of w.dishes) {
+        const p = w.placeById.get(d.place_id);
+        if (placeId && d.place_id !== placeId) continue;
+        if (args.cuisine && !termMatches(args.cuisine, [d.cuisine, d.tags, p?.cuisine, d.name])) continue;
+        if (args.area && !(p && areaMatches(args.area, p))) continue;
+        if (minR !== undefined && !(d.rating >= minR)) continue;
+        if (args.would_order_again !== undefined && d.would_order_again !== args.would_order_again) continue;
+        if (!hasTag([d.tags])) continue;
+        if (range && !hadInRange(d, since, until)) continue;
+        add(d, dishView(d, p), [d.name, d.place_name, p?.cuisine, d.cuisine, d.tags, d.notes], d.rating, d.last_had);
+      }
+    }
+    if (kinds.includes('recipe')) {
+      for (const r of w.recipes) {
+        if (args.cuisine && !termMatches(args.cuisine, [r.cuisine, r.tags, r.name])) continue;
+        if (minR !== undefined && !(r.rating >= minR)) continue;
+        if (args.would_order_again !== undefined && r.would_make_again !== args.would_order_again) continue;
+        if (!hasTag([r.tags])) continue;
+        if (range && !hadInRange(r, since, until)) continue;
+        add(r, recipeView(r), [r.name, r.cuisine, r.tags, r.ingredients, r.notes, r.last_tweaks], r.rating, r.last_cooked);
+      }
+    }
+    if (kinds.includes('visit')) {
+      for (const v of w.visits) {
+        const p = w.placeById.get(v.place_id);
+        if (placeId && v.place_id !== placeId) continue;
+        if (args.cuisine && !termMatches(args.cuisine, [p?.cuisine, p?.tags, v.place_name])) continue;
+        if (args.area && !areaMatches(args.area, p || { area: v.place_area })) continue;
+        const best = Math.max(v.rating ?? -1, ...(v.dishes || []).map((d) => d.rating ?? -1));
+        if (minR !== undefined && !(best >= minR)) continue;
+        if (!hasTag([p?.tags, v.occasion])) continue;
+        if (range && !inRange(v.date, since, until)) continue;
+        add(v, visitView(v), [v.place_name, p?.cuisine, (v.dishes || []).map((d) => [d.name, d.notes]), v.notes, v.occasion, v.companions], best >= 0 ? best : undefined);
+      }
+    }
+    if (kinds.includes('cooked')) {
+      for (const c of w.cooks) {
+        const r = w.recipeById.get(c.recipe_id);
+        if (args.cuisine && !termMatches(args.cuisine, [r?.cuisine, r?.tags, c.recipe_name])) continue;
+        if (minR !== undefined && !(c.rating >= minR)) continue;
+        if (!hasTag([r?.tags])) continue;
+        if (range && !inRange(c.date, since, until)) continue;
+        add(c, cookView(c), [c.recipe_name, r?.cuisine, c.tweaks, c.notes, c.companions], c.rating);
+      }
+    }
+
+    const q = cleanQuery(args.query);
+    let hits = q ? search(docs, { query: q, fields: ['text'], limit: 100000 }) : docs;
+    const onlyEvents = kinds.every((k) => k === 'visit' || k === 'cooked');
+    hits = [...hits].sort((a, b) => {
+      if (q && b._score !== a._score) return b._score - a._score;
+      if (!onlyEvents && (b.sortRating ?? -1) !== (a.sortRating ?? -1)) return (b.sortRating ?? -1) - (a.sortRating ?? -1);
+      return String(b.date || '').localeCompare(String(a.date || ''));
+    });
+    return {
+      count: hits.length,
+      results: hits.slice(0, limit).map((h) => (q ? { ...h.view, match: h._score } : h.view)),
+      ...(q !== String(args.query ?? '').trim() && args.query ? { searched_for: q || '(filters only)' } : {}),
+    };
+  },
+});
+
+const favScore = (rating, count) => rating + 0.5 * Math.log2(1 + (count || 0));
+
+function goToDishes(dishes) {
+  const goTo = [];
+  const skip = [];
+  const other = [];
+  for (const d of dishes) {
+    if (d.would_order_again === false || (d.rating !== undefined && d.rating < 5)) skip.push(d);
+    else if (d.would_order_again === true || d.rating >= 7 || (d.rating === undefined && (d.times_had || 0) >= 2)) goTo.push(d);
+    else other.push(d);
+  }
+  const order = (a, b) => (b.rating ?? 0) - (a.rating ?? 0) || (b.times_had || 0) - (a.times_had || 0);
+  return { goTo: goTo.sort(order), skip: skip.sort(order), other: other.sort(order) };
+}
+
+const favorites = defineTool({
+  name: 'food_favorites',
+  description:
+    'The owner\'s favorites: top places, dishes and recipes overall, or by cuisine/area. ' +
+    'With `place` it answers "what do I usually get at X?": go-to dishes (would order again / highly rated, most ordered first), dishes to skip, and the last few visits. ' +
+    'Ranking = rating, plus a small boost for how often they had it (rating + 0.5*log2(1+times)). Closed and avoided places are left out.',
+  input: {
+    place: { type: 'string', description: 'Name or id: switch to "what do I usually get here" mode' },
+    area: { type: 'string', description: 'Neighborhood/city filter, or to pick the right branch of `place`' },
+    kind: { type: 'string', enum: ['all', 'place', 'dish', 'recipe'], description: 'Default all' },
+    cuisine: { type: 'string' },
+    limit: { type: 'integer', minimum: 1, maximum: 50, description: 'Per kind, default 10' },
+  },
+  readOnly: true,
+  handler: async (args, ctx) => {
+    const w = await world(ctx);
+    const limit = args.limit ?? 10;
+    if (args.place) {
+      const p = await requirePlace(ctx, args.place, { area: args.area, places: w.places });
+      const { goTo, skip, other } = goToDishes(w.dishesByPlace.get(p.id) || []);
+      const visits = (w.visitsByPlace.get(p.id) || []).slice(0, 3);
+      return clean({
+        place: placeView(p),
+        go_to: goTo.slice(0, limit).map((d) => dishView(d, p)),
+        skip: skip.map((d) => dishView(d, p)),
+        also_had: other.slice(0, limit).map((d) => dishView(d, p)),
+        recent_visits: visits.map(visitView),
+        note: goTo.length || skip.length || other.length ? undefined : 'No dishes recorded here yet.',
+      });
+    }
+    const kind = args.kind || 'all';
+    const out = {};
+    if (kind === 'all' || kind === 'place') {
+      out.places = w.places
+        .filter((p) => p.status === 'visited' && p.rating !== undefined)
+        .filter((p) => !args.cuisine || termMatches(args.cuisine, [p.cuisine, p.tags, p.name]))
+        .filter((p) => !args.area || areaMatches(args.area, p))
+        .sort((a, b) => favScore(b.rating, b.visit_count) - favScore(a.rating, a.visit_count))
+        .slice(0, limit)
+        .map((p) => ({ ...placeView(p), go_to_dishes: goToDishes(w.dishesByPlace.get(p.id) || []).goTo.slice(0, 3).map((d) => d.name) }));
+    }
+    if (kind === 'all' || kind === 'dish') {
+      out.dishes = w.dishes
+        .filter((d) => d.rating !== undefined && d.would_order_again !== false)
+        .filter((d) => {
+          const p = w.placeById.get(d.place_id);
+          if (p && (p.status === 'closed' || p.status === 'avoid')) return false;
+          if (args.cuisine && !termMatches(args.cuisine, [d.cuisine, d.tags, d.name, p?.cuisine])) return false;
+          return !args.area || (p && areaMatches(args.area, p));
+        })
+        .sort((a, b) => favScore(b.rating, b.times_had) - favScore(a.rating, a.times_had))
+        .slice(0, limit)
+        .map((d) => dishView(d, w.placeById.get(d.place_id)));
+    }
+    if ((kind === 'all' && !args.area) || kind === 'recipe') {
+      out.recipes = w.recipes
+        .filter((r) => r.rating !== undefined && r.would_make_again !== false)
+        .filter((r) => !args.cuisine || termMatches(args.cuisine, [r.cuisine, r.tags, r.name]))
+        .sort((a, b) => favScore(b.rating, b.times_cooked) - favScore(a.rating, a.times_cooked))
+        .slice(0, limit)
+        .map((r) => recipeView(r));
+    }
+    return out;
+  },
+});
+
+const history = defineTool({
+  name: 'food_history',
+  description:
+    'What and where the owner ate in a period: restaurant visits and home-cooked meals, newest first, with a short summary (meals out vs home, places, top cuisines, average rating). ' +
+    'Use for "what did I eat this week", "where did we go out in October", "how often did I cook last month". Default: the last 30 days up to today (owner\'s time zone).',
+  input: {
+    since: { type: 'string', description: 'YYYY-MM-DD, inclusive' },
+    until: { type: 'string', description: 'YYYY-MM-DD, inclusive. Default today' },
+    days: { type: 'integer', minimum: 1, maximum: 3660, description: 'Instead of since: the last N days including today (default 30)' },
+    kind: { type: 'string', enum: ['all', 'out', 'home'], description: 'out = restaurant visits, home = cooked. Default all' },
+    place: { type: 'string', description: 'Only visits to this place (name or id)' },
+    limit: { type: 'integer', minimum: 1, maximum: 200, description: 'Default 50' },
+  },
+  readOnly: true,
+  handler: async (args, ctx) => {
+    const until = args.until ? parseDate(args.until, ctx, 'until') : localDate(ctx);
+    const since = args.since ? parseDate(args.since, ctx, 'since') : addDays(until, -((args.days ?? 30) - 1));
+    if (since > until) throw new ToolError(`since (${since}) is after until (${until})`);
+    const kind = args.kind || (args.place ? 'out' : 'all');
+    let visits = kind === 'home' ? [] : await ctx.store.list(DOMAIN, { type: 'visit', since, until });
+    const cooks = kind === 'out' || args.place ? [] : await ctx.store.list(DOMAIN, { type: 'cook', since, until });
+    let place = null;
+    if (args.place) {
+      place = await requirePlace(ctx, args.place);
+      visits = visits.filter((v) => v.place_id === place.id);
+    }
+    const places = await ctx.store.list(DOMAIN, { type: 'place' });
+    const recipes = cooks.length ? await ctx.store.list(DOMAIN, { type: 'recipe' }) : [];
+    const pById = new Map(places.map((p) => [p.id, p]));
+    const rById = new Map(recipes.map((r) => [r.id, r]));
+    const cuisineCount = new Map();
+    const bump = (list) => toList(list, { lower: true }).forEach((c) => cuisineCount.set(c, (cuisineCount.get(c) || 0) + 1));
+    visits.forEach((v) => bump(pById.get(v.place_id)?.cuisine));
+    cooks.forEach((c) => bump(rById.get(c.recipe_id)?.cuisine));
+    const ratings = [...visits.map((v) => v.rating ?? mean((v.dishes || []).map((d) => d.rating))), ...cooks.map((c) => c.rating)];
+    const entries = [...visits.map(visitView), ...cooks.map(cookView)].sort((a, b) => b.date.localeCompare(a.date));
+    return clean({
+      since,
+      until,
+      place: place ? placeView(place) : undefined,
+      summary: clean({
+        meals_out: visits.length,
+        meals_home: cooks.length,
+        places: new Set(visits.map((v) => v.place_id)).size,
+        top_cuisines: [...cuisineCount].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([cuisine, times]) => ({ cuisine, times })),
+        avg_rating: mean(ratings),
+      }),
+      count: entries.length,
+      entries: entries.slice(0, args.limit ?? 50),
+    });
+  },
+});
+
+/** Resolve id, or name (+kind/place/area), to one place/dish/recipe record. */
+async function resolveTarget(ctx, args, { allowFuzzy = true } = {}) {
+  if (args.id) {
+    const r = await getById(ctx, args.id);
+    if (!r) throw new ToolError(`No food record with id "${args.id}". Find ids with food_search or food_history.`);
+    return r;
+  }
+  if (!args.name) throw new ToolError('Pass id, or name (with kind if it could be a place, dish or recipe).');
+  if (args.kind === 'visit' || args.kind === 'cooked') throw new ToolError('Visits and cooked meals are found by id: look them up with food_history or food_search.');
+  const w = await world(ctx);
+  if (args.kind === 'place') {
+    const { rec } = await findPlace(ctx, args.name, { area: args.area, places: w.places, allowFuzzy });
+    if (!rec) return requirePlace(ctx, args.name, { area: args.area, places: w.places });
+    return rec;
+  }
+  let pool;
+  if (args.kind === 'dish' || (args.place && !args.kind)) {
+    pool = w.dishes;
+    if (args.place) {
+      if (isHome(args.place)) pool = pool.filter((d) => d.source === 'home');
+      else {
+        const p = await requirePlace(ctx, args.place, { area: args.area, places: w.places });
+        pool = pool.filter((d) => d.place_id === p.id);
+      }
+    }
+  } else if (args.kind === 'recipe') pool = w.recipes;
+  else pool = [...w.places, ...w.dishes, ...w.recipes];
+  const label = (r) => (r.type === 'dish' ? dishLabel(r) : r.type === 'place' ? placeLabel(r) : `${r.name} (recipe) id=${r.id}`);
+  const matches = rankMatches(pool, args.name, { extra: (r) => (r.type === 'place' ? placeExtra(r) : ''), area: args.kind === 'place' ? args.area : undefined });
+  const { rec } = pickMatch(matches, args.name, { what: args.kind || 'item', label, allowFuzzy });
+  if (!rec) throw new ToolError(`Nothing named "${args.name}"${args.kind ? ` (${args.kind})` : ''}. Try food_search.`);
+  return rec;
+}
+
+const TARGET = {
+  id: { type: 'string', description: 'Record id (from any food tool result). Preferred' },
+  name: { type: 'string', description: 'Or a name, when no id is at hand' },
+  kind: { type: 'string', enum: ['place', 'dish', 'recipe', 'visit', 'cooked'], description: 'What the name refers to' },
+  place: { type: 'string', description: 'For a dish name: the place it is at (name/id, or "home")' },
+  area: { type: 'string', description: 'For a place name: its area, to pick the right branch' },
+};
+
+const getTool = defineTool({
+  name: 'food_get',
+  description:
+    'Full details of one place, dish, recipe, visit or cooked meal by id or name. A recipe includes ingredients and steps (use for "how do I make my chili"); ' +
+    'a place includes all its dishes and recent visits; a dish/recipe includes its rating history.',
+  input: { ...TARGET, kind: KIND3 },
+  readOnly: true,
+  handler: async (args, ctx) => {
+    const rec = await resolveTarget(ctx, args);
+    if (rec.type === 'place') {
+      const w = await world(ctx);
+      const { goTo, skip, other } = goToDishes(w.dishesByPlace.get(rec.id) || []);
+      return clean({
+        place: placeView(rec),
+        dishes: [...goTo, ...other, ...skip].map((d) => dishView(d, rec)),
+        recent_visits: (w.visitsByPlace.get(rec.id) || []).slice(0, 5).map(visitView),
+      });
+    }
+    if (rec.type === 'dish') {
+      const place = rec.place_id ? await ctx.store.get(DOMAIN, rec.place_id) : null;
+      return { dish: dishView(rec, place), history: (rec.history || []).map(clean) };
+    }
+    if (rec.type === 'recipe') {
+      const cooks = (await ctx.store.list(DOMAIN, { type: 'cook' })).filter((c) => c.recipe_id === rec.id).slice(0, 5);
+      return clean({ recipe: recipeView(rec, { full: true }), recent_cooks: cooks.map(cookView) });
+    }
+    return { [rec.type === 'cook' ? 'cooked' : rec.type]: viewOf(rec) };
+  },
+});
+
+// Fields food_update accepts, per record type.
+const UPDATABLE = {
+  place: ['name', 'area', 'city', 'address', 'cuisine', 'price', 'tags', 'add_tags', 'remove_tags', 'status', 'rating', 'notes', 'recommended_by', 'url'],
+  dish: ['name', 'cuisine', 'price', 'tags', 'add_tags', 'remove_tags', 'rating', 'would_order_again', 'notes'],
+  recipe: ['name', 'cuisine', 'tags', 'add_tags', 'remove_tags', 'rating', 'would_make_again', 'would_order_again', 'notes', 'ingredients', 'steps', 'time_min', 'servings', 'source_url'],
+  visit: ['date', 'rating', 'companions', 'occasion', 'how', 'spend', 'notes'],
+  cook: ['date', 'rating', 'would_make_again', 'would_order_again', 'tweaks', 'notes', 'companions'],
+};
+const TARGET_KEYS = new Set(['id', 'name', 'kind', 'place', 'area']);
+
+const update = defineTool({
+  name: 'food_update',
+  description:
+    'Correct or change a place, dish, recipe, visit or cooked meal: rename, fix area/cuisine/price/tags, change status (e.g. "Thai Basil closed", "I tried it" -> visited, "never again" -> avoid), fix a rating or date. ' +
+    'Identify it by id (best) or name (+kind). For a place/dish/recipe: `new_name` renames; `rating` corrects the most recent rating (use food_rate_dish/food_log_visit to record a new opinion over time). ' +
+    'For a visit: date/rating changes also update the place and dish stats. To change the dishes of a visit, remove it and log it again. Returns the updated record.',
+  input: {
+    ...TARGET,
+    new_name: { type: 'string', description: 'Rename to this' },
+    new_area: { type: 'string', description: 'Set the place area (use instead of `area`, which identifies the place)' },
+    city: { type: 'string' },
+    address: { type: 'string' },
+    cuisine: LIST('Replace cuisines'),
+    price: { type: ['integer', 'number', 'string'], description: 'Place: level 1-4 / "$$". Dish: amount paid' },
+    tags: LIST('Replace tags'),
+    add_tags: LIST('Tags to add'),
+    remove_tags: LIST('Tags to remove'),
+    status: { type: 'string', enum: STATUSES },
+    rating: RATING('Corrected rating:'),
+    would_order_again: { type: 'boolean' },
+    would_make_again: { type: 'boolean' },
+    notes: { type: 'string', description: 'Replaces notes ("" clears)' },
+    recommended_by: { type: 'string' },
+    url: { type: 'string' },
+    ingredients: { type: ['array', 'string'], items: { type: 'string' } },
+    steps: { type: ['array', 'string'], items: { type: 'string' } },
+    time_min: { type: 'number' },
+    servings: { type: 'number' },
+    source_url: { type: 'string' },
+    date: { type: 'string', description: 'Visit/cook date YYYY-MM-DD' },
+    companions: LIST('Replace companions'),
+    occasion: { type: 'string' },
+    how: { type: 'string', enum: ['dine_in', 'takeout', 'delivery'] },
+    spend: { type: 'number' },
+    tweaks: { type: 'string' },
+  },
+  handler: async (args, ctx) => {
+    // id/name/kind/place/area identify the record; new_name/new_area change it.
+    const changes = {};
+    for (const [k, v] of Object.entries(args)) if (!TARGET_KEYS.has(k) && v !== undefined) changes[k] = v;
+    if (changes.new_name !== undefined) { changes.name = changes.new_name; delete changes.new_name; }
+    if (changes.new_area !== undefined) { changes.area = changes.new_area; delete changes.new_area; }
+    if (!Object.keys(changes).length) throw new ToolError('Nothing to change: pass the fields to update (e.g. status, rating, new_name).');
+
+    const rec = await resolveTarget(ctx, args, { allowFuzzy: false });
+    const allowed = UPDATABLE[rec.type] || [];
+    const bad = Object.keys(changes).filter((k) => !allowed.includes(k));
+    if (bad.length) throw new ToolError(`Can't set ${bad.join(', ')} on a ${rec.type}. Allowed: ${allowed.join(', ')}.`);
+    const today = localDate(ctx);
+    let next = { ...rec };
+    const setText = (k) => { if (changes[k] !== undefined) next[k] = changes[k] === '' ? undefined : String(changes[k]); };
+
+    if (rec.type === 'place' || rec.type === 'dish' || rec.type === 'recipe') {
+      if (changes.name !== undefined) {
+        if (!String(changes.name).trim()) throw new ToolError('new_name cannot be empty');
+        next.name = String(changes.name).trim();
+      }
+      ['area', 'city', 'address', 'notes', 'recommended_by', 'url', 'source_url'].forEach(setText);
+      if (changes.cuisine !== undefined) next.cuisine = toList(changes.cuisine, { lower: true });
+      if (changes.tags !== undefined) next.tags = toList(changes.tags, { lower: true });
+      if (changes.add_tags !== undefined) next.tags = union(next.tags, toList(changes.add_tags, { lower: true }));
+      if (changes.remove_tags !== undefined) {
+        const rm = new Set(toList(changes.remove_tags, { lower: true }));
+        next.tags = (next.tags || []).filter((t) => !rm.has(t));
+      }
+      if (changes.price !== undefined) {
+        if (rec.type === 'place') next.price = parsePrice(changes.price);
+        else if (typeof changes.price === 'number') next.price = changes.price;
+        else throw new ToolError('Dish price must be a number (amount paid)');
+      }
+      if (changes.status !== undefined) {
+        next.status = changes.status;
+        next.wishlist_added = changes.status === 'want_to_try' ? rec.wishlist_added || today : undefined;
+      }
+      if (changes.ingredients !== undefined) next.ingredients = toList(changes.ingredients, { sep: /\n/ });
+      if (changes.steps !== undefined) next.steps = toList(changes.steps, { sep: /\n/ });
+      if (changes.time_min !== undefined) next.time_min = changes.time_min;
+      if (changes.servings !== undefined) next.servings = changes.servings;
+      if (changes.rating !== undefined) next = correctLatest(next, 'rating', parseRating(changes.rating), today);
+      const again = changes.would_order_again ?? changes.would_make_again;
+      if (again !== undefined) next = correctLatest(next, 'again', again, today);
+      next = summarize(next);
+      const saved = await save(ctx, next);
+      if (rec.type === 'place' && (changes.name !== undefined || changes.area !== undefined)) await renamePlaceRefs(ctx, saved);
+      if (rec.type === 'recipe' && changes.name !== undefined) await renameRecipeRefs(ctx, saved);
+      return { updated: viewOf(saved), changed: Object.keys(changes) };
+    }
+
+    // visit / cook
+    const date = changes.date !== undefined ? parseDate(changes.date, ctx) : undefined;
+    const rating = parseRating(changes.rating);
+    if (date) next.date = date;
+    if (rating !== undefined) next.rating = rating;
+    if (changes.companions !== undefined) next.companions = toList(changes.companions);
+    ['occasion', 'how', 'notes', 'tweaks'].forEach(setText);
+    if (changes.spend !== undefined) next.spend = changes.spend;
+    const again = changes.would_make_again ?? changes.would_order_again;
+    if (again !== undefined) next.would_make_again = again;
+    const saved = await save(ctx, next);
+    const link = rec.type === 'visit' ? 'visit_id' : 'cook_id';
+    const parentIds = rec.type === 'visit' ? [rec.place_id, ...(rec.dishes || []).map((d) => d.dish_id)] : [rec.recipe_id];
+    for (const pid of new Set(parentIds.filter(Boolean))) {
+      const parent = await ctx.store.get(DOMAIN, pid);
+      if (!parent) continue;
+      const h = (parent.history || []).map((e) => {
+        if (e[link] !== rec.id) return e;
+        const out = { ...e };
+        if (date) out.date = date;
+        // A visit's rating is the place's overall rating, so only the place entry takes it.
+        if (parent.type === 'place' && rating !== undefined) Object.assign(out, { rating, explicit: true });
+        if (parent.type === 'recipe') {
+          if (rating !== undefined) out.rating = rating;
+          if (again !== undefined) out.again = again;
+          if (changes.tweaks !== undefined) out.notes = changes.tweaks || undefined;
+        }
+        return out;
+      });
+      await save(ctx, summarize({ ...parent, history: h }));
+    }
+    return { updated: viewOf(saved), changed: Object.keys(changes) };
+  },
+});
+
+async function renamePlaceRefs(ctx, place) {
+  const recs = await ctx.store.list(DOMAIN, { type: ['dish', 'visit'] });
+  for (const r of recs) {
+    if (r.place_id !== place.id) continue;
+    if (r.type === 'dish' && r.place_name !== place.name) await save(ctx, { ...r, place_name: place.name });
+    if (r.type === 'visit' && (r.place_name !== place.name || r.place_area !== place.area)) await save(ctx, { ...r, place_name: place.name, place_area: place.area });
+  }
+}
+
+async function renameRecipeRefs(ctx, recipe) {
+  for (const c of await ctx.store.list(DOMAIN, { type: 'cook' })) {
+    if (c.recipe_id === recipe.id && c.recipe_name !== recipe.name) await save(ctx, { ...c, recipe_name: recipe.name });
+  }
+}
+
+const remove = defineTool({
+  name: 'food_remove',
+  description:
+    'Delete a place, dish, recipe, visit or cooked meal (by id, or name + kind). Removing a visit or cooked meal also takes its ratings out of the place/dish/recipe stats. ' +
+    'A place with dishes/visits, or a recipe with cook logs, needs cascade: true (deletes those too); for a place that just shut down, prefer food_update status "closed". ' +
+    'Confirm with the owner before deleting anything with history. Returns what was removed.',
+  input: { ...TARGET, cascade: { type: 'boolean', description: 'Also delete the dishes/visits of a place, or the cook logs of a recipe' } },
+  handler: async (args, ctx) => {
+    const rec = await resolveTarget(ctx, args, { allowFuzzy: false });
+    const removed = { kind: rec.type === 'cook' ? 'cooked' : rec.type, id: rec.id, name: rec.name || rec.place_name || rec.recipe_name, date: rec.date };
+    const also = {};
+    if (rec.type === 'place' || rec.type === 'recipe') {
+      const childTypes = rec.type === 'place' ? ['dish', 'visit'] : ['cook'];
+      const key = rec.type === 'place' ? 'place_id' : 'recipe_id';
+      const kids = (await ctx.store.list(DOMAIN, { type: childTypes })).filter((r) => r[key] === rec.id);
+      if (kids.length && !args.cascade) {
+        const counts = childTypes.map((t) => `${kids.filter((k) => k.type === t).length} ${t === 'cook' ? 'cook log' : t}(s)`).join(' and ');
+        throw new ToolError(
+          `${rec.name} has ${counts}. Call again with cascade: true to delete them too${rec.type === 'place' ? ', or use food_update with status "closed" or "avoid" to keep the history' : ''}.`
+        );
+      }
+      for (const k of kids) {
+        await ctx.store.remove(DOMAIN, k.id);
+        const t = { dish: 'dishes', visit: 'visits', cook: 'cooked' }[k.type];
+        also[t] = (also[t] || 0) + 1;
+      }
+    }
+    if (rec.type === 'visit' || rec.type === 'cook') {
+      const link = rec.type === 'visit' ? 'visit_id' : 'cook_id';
+      const parentIds = rec.type === 'visit' ? [rec.place_id, ...(rec.dishes || []).map((d) => d.dish_id)] : [rec.recipe_id];
+      for (const pid of new Set(parentIds.filter(Boolean))) {
+        const parent = await ctx.store.get(DOMAIN, pid);
+        if (!parent) continue;
+        const h = (parent.history || []).filter((e) => e[link] !== rec.id);
+        if (parent.type === 'dish' && !h.length && parent.first_visit_id === rec.id) {
+          await ctx.store.remove(DOMAIN, parent.id); // the dish only existed because of this visit
+          also.dishes = (also.dishes || 0) + 1;
+        } else {
+          await save(ctx, summarize({ ...parent, history: h }));
+        }
+      }
+    }
+    await ctx.store.remove(DOMAIN, rec.id);
+    return clean({ removed: clean(removed), also_removed: Object.keys(also).length ? also : undefined });
+  },
+});
+
+// ---------- recommend ----------
+
+function tasteProfile(w) {
+  const cuisines = new Map();
+  const addC = (list, times, rating) => {
+    for (const c of toList(list, { lower: true })) {
+      const e = cuisines.get(c) || { cuisine: c, times: 0, rsum: 0, rn: 0 };
+      e.times += times;
+      if (rating !== undefined) {
+        e.rsum += rating * times;
+        e.rn += times;
+      }
+      cuisines.set(c, e);
+    }
+  };
+  for (const p of w.places) if (p.status !== 'want_to_try' && (p.visit_count || p.rating !== undefined)) addC(p.cuisine, p.visit_count || 1, p.rating);
+  for (const r of w.recipes) if (r.times_cooked) addC(r.cuisine, r.times_cooked, r.rating);
+  const ranked = [...cuisines.values()].map((e) => {
+    const avg = e.rn ? Math.round((e.rsum / e.rn) * 10) / 10 : undefined;
+    return clean({ cuisine: e.cuisine, times: e.times, avg_rating: avg, score: Math.round((avg ?? 6) * Math.log2(1 + e.times) * 10) / 10 });
+  });
+  const top = ranked.filter((c) => c.avg_rating === undefined || c.avg_rating >= 5).sort((a, b) => b.score - a.score).slice(0, 8);
+  const placeName = (d) => w.placeById.get(d.place_id)?.name || d.place_name || 'home';
+  const loved = w.dishes
+    .filter((d) => d.rating >= 8 || (d.would_order_again === true && d.rating >= 7))
+    .sort((a, b) => favScore(b.rating, b.times_had) - favScore(a.rating, a.times_had))
+    .slice(0, 10)
+    .map((d) => clean({ name: d.name, place: placeName(d), rating: d.rating, times_had: d.times_had }));
+  const lovedRecipes = w.recipes.filter((r) => r.rating >= 8).sort((a, b) => b.rating - a.rating).slice(0, 5).map((r) => ({ name: r.name, rating: r.rating, times_cooked: r.times_cooked }));
+  const avoid = clean({
+    places: w.places.filter((p) => p.status === 'avoid' || p.rating <= 4).map((p) => p.name),
+    dishes: w.dishes.filter((d) => d.would_order_again === false || d.rating <= 4).map((d) => `${d.name} @ ${placeName(d)}`),
+    recipes: w.recipes.filter((r) => r.would_make_again === false || r.rating <= 4).map((r) => r.name),
+    cuisines: ranked.filter((c) => c.avg_rating !== undefined && c.avg_rating < 5 && c.times >= 2).map((c) => c.cuisine),
+  });
+  return clean({ top_cuisines: top, loved_dishes: loved, loved_recipes: lovedRecipes, avoid });
+}
+
+const recommend = defineTool({
+  name: 'food_recommend',
+  description:
+    'Gather what Claude needs to suggest where to eat or what to cook ("where should we eat tonight?", "I\'m craving noodles", "something quick to cook", "date night spot downtown under $$$"). ' +
+    'Returns the owner\'s taste profile (top cuisines weighted by rating, loved dishes, things to avoid), matching places (trusted favorites with their go-to dishes, and want-to-try wishlist), ' +
+    'what they ate recently (to avoid repeats), matching recipes when cooking is an option, and `guidance`. YOU make the picks: give 3 options (a trusted favorite, something from their wishlist or an untried recipe, and a new idea from your own knowledge) with one-line reasons. ' +
+    'Hard filters: cuisine, area, price_max, time_available_min (recipes). Soft boosts: craving, occasion, with_whom.',
+  input: {
+    craving: { type: 'string', description: 'What they feel like, e.g. "noodles", "something spicy", "pho"' },
+    cuisine: { type: 'string', description: 'Restrict to a cuisine, e.g. "thai"' },
+    area: { type: 'string', description: 'Where, e.g. "downtown"' },
+    price_max: PRICE,
+    mode: { type: 'string', enum: ['eat_out', 'cook', 'either'], description: 'Default either' },
+    time_available_min: { type: 'number', description: 'Minutes available to cook (filters recipes)' },
+    occasion: { type: 'string', description: 'e.g. "date night", "quick lunch", "birthday"' },
+    with_whom: { type: 'string', description: 'Who is coming (matches past companions)' },
+    avoid_recent_days: { type: 'integer', minimum: 0, maximum: 60, description: 'Treat things eaten in the last N days as repeats. Default 7' },
+    limit: { type: 'integer', minimum: 1, maximum: 25, description: 'Max candidates per list, default 8' },
+  },
+  readOnly: true,
+  handler: async (args, ctx) => {
+    const w = await world(ctx);
+    const today = localDate(ctx);
+    const mode = args.mode || 'either';
+    const limit = args.limit ?? 8;
+    const priceMax = parsePrice(args.price_max, 'price_max');
+    const recentDays = args.avoid_recent_days ?? 7;
+    const recentSince = addDays(today, -recentDays);
+    const isRecent = (d) => Boolean(d) && d >= recentSince && d <= today;
+
+    const recently = [
+      ...w.visits.filter((v) => isRecent(v.date)).map((v) => clean({ date: v.date, where: v.place_name, cuisine: w.placeById.get(v.place_id)?.cuisine, dishes: (v.dishes || []).map((d) => d.name) })),
+      ...w.cooks.filter((c) => isRecent(c.date)).map((c) => clean({ date: c.date, where: 'home', cooked: c.recipe_name, cuisine: w.recipeById.get(c.recipe_id)?.cuisine })),
+    ].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 15);
+
+    const out = { request: clean({ ...args, mode }), taste_profile: tasteProfile(w), recently_eaten: recently };
+
+    if (mode !== 'cook') {
+      const companionsAt = new Map();
+      const occasionsAt = new Map();
+      for (const v of w.visits) {
+        companionsAt.set(v.place_id, [...(companionsAt.get(v.place_id) || []), ...(v.companions || [])]);
+        if (v.occasion) occasionsAt.set(v.place_id, [...(occasionsAt.get(v.place_id) || []), v.occasion]);
+      }
+      const cands = [];
+      for (const p of w.places) {
+        if (p.status === 'closed' || p.status === 'avoid') continue;
+        if (p.status === 'visited' && p.rating !== undefined && p.rating < 6) continue;
+        const dishes = w.dishesByPlace.get(p.id) || [];
+        const dishNames = dishes.map((d) => d.name);
+        if (args.cuisine && !termMatches(args.cuisine, [p.cuisine, p.tags, p.name, dishNames])) continue;
+        if (args.area && !(areaMatches(args.area, p) || termMatches(args.area, [p.name]))) continue;
+        if (priceMax && p.price && p.price > priceMax) continue;
+        const matches = [];
+        const craving = args.craving ? textHit(args.craving, [p.name, p.cuisine, p.tags, p.notes, dishNames]) : 0;
+        if (craving >= 0.5) matches.push('craving');
+        const occ = args.occasion && termMatches(args.occasion, [p.tags, occasionsAt.get(p.id), p.notes]);
+        if (occ) matches.push('occasion');
+        const withWhom = args.with_whom && (companionsAt.get(p.id) || []).some((c) => termMatches(args.with_whom, [c]) || termMatches(c, [args.with_whom]));
+        if (withWhom) matches.push('with_whom');
+        const recent = isRecent(p.last_visited);
+        const boost = 3 * craving + (occ ? 1 : 0) + (withWhom ? 1 : 0) - (recent ? 3 : 0);
+        const { goTo, skip } = goToDishes(dishes);
+        cands.push({
+          p,
+          score: (p.status === 'visited' ? favScore(p.rating ?? 6, p.visit_count) : 0) + boost,
+          boost,
+          view: clean({
+            id: p.id, name: p.name, area: p.area, city: p.city, cuisine: p.cuisine, price: p.price, rating: p.rating, visit_count: p.visit_count,
+            last_visited: p.last_visited, days_since: p.last_visited ? daysBetween(p.last_visited, today) : undefined,
+            go_to_dishes: goTo.slice(0, 3).map((d) => clean({ name: d.name, rating: d.rating, times_had: d.times_had })),
+            skip_dishes: skip.slice(0, 3).map((d) => d.name),
+            tags: p.tags, notes: p.notes, recommended_by: p.recommended_by,
+            wishlist_added: p.status === 'want_to_try' ? p.wishlist_added : undefined,
+            matches, recent: recent || undefined,
+          }),
+        });
+      }
+      out.places = {
+        favorites: cands.filter((c) => c.p.status === 'visited').sort((a, b) => b.score - a.score).slice(0, limit).map((c) => c.view),
+        wishlist: cands
+          .filter((c) => c.p.status === 'want_to_try')
+          .sort((a, b) => b.boost - a.boost || String(a.p.wishlist_added || '').localeCompare(String(b.p.wishlist_added || '')))
+          .slice(0, limit)
+          .map((c) => c.view),
+      };
+    }
+
+    if (mode !== 'eat_out') {
+      const cands = [];
+      for (const r of w.recipes) {
+        if (r.would_make_again === false || r.rating <= 4) continue;
+        if (args.cuisine && !termMatches(args.cuisine, [r.cuisine, r.tags, r.name])) continue;
+        if (args.time_available_min && r.time_min && r.time_min > args.time_available_min) continue;
+        const matches = [];
+        const craving = args.craving ? textHit(args.craving, [r.name, r.cuisine, r.tags, r.ingredients]) : 0;
+        if (craving >= 0.5) matches.push('craving');
+        const occ = args.occasion && termMatches(args.occasion, [r.tags]);
+        if (occ) matches.push('occasion');
+        const recent = isRecent(r.last_cooked);
+        cands.push({
+          r,
+          score: (r.times_cooked ? favScore(r.rating ?? 6, r.times_cooked) : 0) + 3 * craving + (occ ? 1 : 0) - (recent ? 3 : 0),
+          view: clean({
+            ...recipeView(r), ingredient_count: undefined, ingredients: r.ingredients,
+            time_unknown: args.time_available_min && !r.time_min ? true : undefined, matches, recent: recent || undefined,
+          }),
+        });
+      }
+      out.recipes = {
+        favorites: cands.filter((c) => c.r.times_cooked > 0).sort((a, b) => b.score - a.score).slice(0, limit).map((c) => c.view),
+        untried: cands.filter((c) => !c.r.times_cooked).sort((a, b) => b.score - a.score).slice(0, limit).map((c) => c.view),
+      };
+    }
+
+    const n = (x) => x?.length || 0;
+    const haveHistory = w.places.length + w.recipes.length > 0;
+    const cravingFound = !args.craving || [...(out.places?.favorites || []), ...(out.places?.wishlist || []), ...(out.recipes?.favorites || []), ...(out.recipes?.untried || [])].some((c) => c.matches?.includes('craving'));
+    out.guidance = [
+      'Make 3 picks for the owner, each with a one-line reason tied to their data:',
+      mode === 'cook'
+        ? '(1) a trusted recipe they rate highly, (2) an untried saved recipe, (3) a new dish idea from your own knowledge that fits their top cuisines and loved dishes.'
+        : mode === 'eat_out'
+          ? '(1) a trusted favorite place (name the go-to dish and their rating), (2) a wishlist place, (3) a new place or dish idea from your own knowledge that fits their taste (say it is not from their history; do not invent specific restaurant details you are unsure of).'
+          : '(1) a trusted favorite (place with its go-to dish, or a top recipe), (2) something new to them from their wishlist or untried recipes, (3) a fresh idea from your own knowledge that fits their taste (say it is not from their history).',
+      'Skip anything in taste_profile.avoid, and avoid repeating recently_eaten (items flagged recent) unless they asked for it.',
+      args.craving && !cravingFound ? `Nothing in their history matched the craving "${args.craving}": lean on your own knowledge for it.` : '',
+      !haveHistory ? 'They have little food history yet: rely on your own knowledge and ask one quick question about preferences.' : '',
+      out.places && !n(out.places.favorites) && !n(out.places.wishlist) && haveHistory ? 'No saved places fit the filters.' : '',
+      'If they choose one, offer to log it afterwards with food_log_visit or food_log_cooked.',
+    ].filter(Boolean).join(' ');
+    return out;
+  },
+});
+
+export default {
+  name: 'food',
+  description:
+    'Taste tracker for restaurants (visited + want-to-try), dishes and ratings, home recipes and cooking; search, favorites ("what do I usually get at X") and "where/what should we eat" recommendations. Ratings are 0-10. Calories live in fitness (fitness_log_meal).',
+  tools: [logVisit, addPlace, rateDish, saveRecipe, logCooked, foodSearch, favorites, history, getTool, update, remove, recommend],
+};

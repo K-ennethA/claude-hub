@@ -1,0 +1,89 @@
+// A stateless MCP server over Streamable HTTP: each POST carries one JSON-RPC message (or a
+// batch) and gets a plain JSON response. No sessions or server-initiated streams are needed
+// for a tools-only server, so GET returns 405 as the spec allows.
+import { runTool, ToolError } from './core/tools.js';
+
+const SUPPORTED_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
+const SERVER_INFO = { name: 'claude-hub', version: '0.1.0' };
+
+function rpcError(id, code, message) {
+  return { jsonrpc: '2.0', id: id ?? null, error: { code, message } };
+}
+
+/**
+ * Handle one JSON-RPC message. Returns a response object, or null for notifications.
+ * @param {object} msg
+ * @param {{ tools: Map<string, object>, ctx: object, instructions: string }} server
+ */
+export async function handleMessage(msg, { tools, ctx, instructions }) {
+  if (!msg || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') {
+    return rpcError(msg?.id, -32600, 'Invalid Request');
+  }
+  const isNotification = msg.id === undefined || msg.id === null;
+  if (isNotification) return null;
+  const { id, method, params = {} } = msg;
+
+  switch (method) {
+    case 'initialize': {
+      const asked = params.protocolVersion;
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          protocolVersion: SUPPORTED_VERSIONS.includes(asked) ? asked : SUPPORTED_VERSIONS[0],
+          capabilities: { tools: { listChanged: false } },
+          serverInfo: SERVER_INFO,
+          instructions,
+        },
+      };
+    }
+    case 'ping':
+      return { jsonrpc: '2.0', id, result: {} };
+    case 'tools/list':
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          tools: [...tools.values()].map(({ name, description, inputSchema, annotations }) => ({ name, description, inputSchema, annotations })),
+        },
+      };
+    case 'tools/call': {
+      const tool = tools.get(params.name);
+      if (!tool) return rpcError(id, -32602, `Unknown tool: ${params.name}`);
+      try {
+        const result = await runTool(tool, params.arguments ?? {}, ctx);
+        const structured = result !== null && typeof result === 'object' && !Array.isArray(result) ? result : { result };
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: { content: [{ type: 'text', text: JSON.stringify(result, null, 1) }], structuredContent: structured },
+        };
+      } catch (err) {
+        // Tool failures go back to the model as results it can read and correct, not protocol errors.
+        const message = err instanceof ToolError ? err.message : `Tool failed: ${err?.message ?? err}`;
+        return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: message }], isError: true } };
+      }
+    }
+    default:
+      return rpcError(id, -32601, `Method not found: ${method}`);
+  }
+}
+
+/** HTTP entry for /mcp. */
+export async function handleMcpRequest(request, server) {
+  if (request.method !== 'POST') {
+    return new Response('Method Not Allowed', { status: 405, headers: { Allow: 'POST' } });
+  }
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return Response.json(rpcError(null, -32700, 'Parse error'), { status: 400 });
+  }
+  if (Array.isArray(body)) {
+    const out = (await Promise.all(body.map((m) => handleMessage(m, server)))).filter(Boolean);
+    return out.length ? Response.json(out) : new Response(null, { status: 202 });
+  }
+  const res = await handleMessage(body, server);
+  return res ? Response.json(res) : new Response(null, { status: 202 });
+}

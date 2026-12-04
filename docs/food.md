@@ -1,0 +1,116 @@
+# Food
+
+A taste tracker and recommender: restaurants you've been to or want to try, the dishes you had there and how good they were, recipes you cook at home, and "where/what should we eat?" suggestions based on all of it.
+
+Calories and macros are **not** tracked here; that's the fitness domain. If you say "log the calories too", Claude also calls `fitness_log_meal`.
+
+## Things you can say
+
+Logging
+- "The birria tacos at Tacos El Gordo were a 9, get them again."
+- "Lunch at Phở Hòa downtown with Sam. Pho was a 7, spring rolls were bad, skip them."
+- "We got delivery from Lotus Thai last night. Khao soi, 8."
+- "I want to try that ramen place downtown. Sam recommended it."
+- "Add Hodad's, it's an 8, good for a quick lunch."
+- "Never going back to Bad Burger." (status `avoid`)
+- "Thai Basil closed." (status `closed`)
+- "Save this recipe" (pasted text or a URL Claude has read).
+- "Made the chicken tikka tonight, an 8. Used less cream."
+
+Asking
+- "Where did I have good pho?" / "What was that Thai place I liked?"
+- "What do I usually get at El Gordo?"
+- "What are my favorite Mexican places?" / "My top recipes?"
+- "What did I eat this week?" / "Where did we go out in October?"
+- "How do I make my chili?"
+
+Recommendations
+- "Where should we eat tonight?"
+- "I'm craving noodles, something cheap near downtown."
+- "Date night with Sam, somewhere we haven't been in a while."
+- "Something I can cook in 30 minutes."
+
+## How it works
+
+- **Ratings are 0-10.** Claude converts other scales (4/5 stars = 8). `"8/10"` is accepted.
+- **Rating aggregation.** Every place, dish and recipe keeps a history of occasions.
+  - `rating` = the **latest** rating by date (kitchens and tastes change). A backdated visit doesn't override a newer one.
+  - `avg_rating` = the mean of all ratings; `ratings_count` = how many.
+  - Places: an overall rating you actually gave wins over one derived from dish ratings. A visit with only dish ratings counts as the average of those dishes.
+  - `would_order_again` (dishes) and `would_make_again` (recipes) = the latest value you stated.
+  - `food_update` with `rating` *corrects* the latest rating. Logging another visit or calling `food_rate_dish` adds a new one.
+- **Name matching for voice.** Case, punctuation, accents and plurals are ignored ("Phở Hòa's" = "pho hoa", "birria taco" = "Birria Tacos"). Partial names work ("El Gordo" finds "Tacos El Gordo").
+  - The same name in a different area is treated as a different branch.
+  - If a name is ambiguous, or only a near-miss typo matches ("Sushi Ray" vs "Sushi Ran"), the tool returns an error listing the candidates with their ids. Claude asks you, then retries with the id (or `new_place: true`). Nothing is written when this happens.
+- **Wishlist.** `food_add_place` without a rating adds a place as `want_to_try`. Your first logged visit flips it to `visited`.
+- **Dates** default to today in your time zone (`TIMEZONE`). "today" and "yesterday" are accepted.
+
+## Tools
+
+| Tool | What it does |
+|---|---|
+| `food_log_visit` | Log a meal at a place (dine-in, takeout or delivery) with dishes, ratings and would-order-again. Creates or dedupes the place and its dishes, and updates the stats. |
+| `food_add_place` | Add or update a place, including want-to-try wishlist entries, status, tags, price level and who recommended it. |
+| `food_rate_dish` | Rate or re-rate one dish without logging a visit. Use place `"home"` for home food that isn't a saved recipe. |
+| `food_save_recipe` | Save or update a recipe: ingredients, steps, time, servings, tags and source URL. |
+| `food_log_cooked` | Log cooking a recipe at home, with a rating and tweaks. Creates a minimal recipe if it's new. |
+| `food_search` | Text plus filters (kind, cuisine, area, status, min_rating, would_order_again, tags, place) and a date range. |
+| `food_favorites` | Your top places, dishes and recipes, optionally by cuisine or area. With `place`, it answers "what do I usually get there?" |
+| `food_history` | Visits and home-cooked meals in a period, with a summary. Defaults to the last 30 days. |
+| `food_get` | Full details of one record: a recipe's steps, all dishes at a place, a dish's rating history. |
+| `food_update` | Rename, or fix the area, cuisine, price, tags, status, a rating, or a visit's date. |
+| `food_remove` | Delete a record. A place with history, or a recipe with cook logs, needs `cascade: true`. |
+| `food_recommend` | Gathers your taste profile, matching favorites with their go-to dishes, your wishlist, recent meals (to avoid repeats) and matching recipes. Claude then makes 3 picks with reasons. |
+
+`food_recommend` inputs: `craving`, `cuisine`, `area`, `price_max` (1-4 or `"$$"`), `mode` (`eat_out` / `cook` / `either`), `time_available_min`, `occasion`, `with_whom`, `avoid_recent_days` (default 7).
+- Hard filters: cuisine, area, price, cooking time.
+- Soft boosts: craving, occasion, and with_whom (places you've been with that person).
+
+## iPhone Shortcuts
+
+Every tool is also an HTTP endpoint:
+
+```
+POST https://<worker>/api/tools/<tool_name>
+Authorization: Bearer <HUB_API_KEY>
+X-Hub-Device: iphone
+Content-Type: application/json
+{ ...arguments }
+→ { "ok": true, "result": … }      (errors: { "ok": false, "error": "…" } with HTTP 400)
+```
+
+In Shortcuts this is the **Get Contents of URL** action:
+- Method `POST`.
+- Headers: `Authorization` = `Bearer <key>` and `X-Hub-Device` = `iphone`.
+- Request Body `JSON`, with one field per argument. Use the Number type for ratings and prices, and Boolean for `would_order_again`.
+
+Keep the API key in the Shortcut itself, or in a Text action at the top of the Shortcut. Don't share the Shortcut with the key inside it.
+
+### "Where should we eat?"
+
+1. **Choose from Menu** (or **Ask for Input**): "Craving?" Keep the answer in a variable `Craving` (it can be empty).
+2. **Get Contents of URL**: `POST https://<worker>/api/tools/food_recommend` with a JSON body:
+   - `craving`: `Craving`
+   - `mode`: `eat_out`
+   - optionally `area`, and `price_max` as a Number.
+3. **Get Dictionary Value**: key `result` from the response. Optionally pass it through **Get Text from Input**.
+4. Hand it to Claude. Use the Claude app's Shortcuts action (for example "Ask Claude"; **verify the action name and its parameters in your Shortcuts app**, since they depend on the Claude app version). Use a prompt like:
+   > Here is my food history and what I'm in the mood for. Following the `guidance` field, pick 3 places for tonight with one-line reasons: `<result>`
+5. **Show Result** or **Speak Text** with Claude's answer.
+
+If the Claude app is connected to this hub as a connector, the simpler route is to just ask Claude "where should we eat?". It calls `food_recommend` itself. The Shortcut is useful as a one-tap home-screen button, or when you don't want to open a chat.
+
+### Quick "rate what I'm eating" (no Claude involved)
+
+1. **Ask for Input**: "Place?". **Ask for Input**: "Dish?". **Ask for Input** (Number): "Rating 0-10?".
+2. **Get Contents of URL**: `POST /api/tools/food_log_visit` with this body:
+   ```json
+   { "place": "<Place>", "dishes": [{ "name": "<Dish>", "rating": <Rating> }] }
+   ```
+   Building a list of dictionaries in Shortcuts is fiddly. `"dishes": "<Dish>"` (plain text) also works, and you can rate it later. Alternatively, call `food_rate_dish` with `{ "dish": "<Dish>", "place": "<Place>", "rating": <Rating> }`.
+3. If the response has `"ok": false`, show `error` with **Show Result**. That happens, for example, when the place name matched several places; the error lists them with ids.
+
+### Wishlist from the share sheet
+
+A Shortcut that accepts URLs or text from the share sheet (for example a restaurant link from Maps or Instagram) can call `food_add_place` with `{ "name": "<name>", "url": "<Shortcut Input>", "notes": "from share sheet" }`.
+- Getting the place name out of a Maps link depends on the source. Asking for the name with **Ask for Input** is the reliable option; verify what your share source provides.
