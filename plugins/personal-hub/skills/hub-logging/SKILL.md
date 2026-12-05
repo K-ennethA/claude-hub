@@ -1,0 +1,70 @@
+---
+name: hub-logging
+description: Fast, consistent logging to the user's Claude Hub - meals with calorie estimates, workouts, weight, shows and places. Use when they say they ate, trained, weighed in, watched or visited something.
+---
+
+# Logging to the user's hub
+
+The goal is one sentence from the user and one tool call from you. Log first, then confirm
+briefly. Don't interview them.
+
+## Pick the tool
+
+| They say | Tool |
+|---|---|
+| Ate or drank something | `fitness_log_meal` |
+| Ate at a named restaurant | `fitness_log_meal` **and** `food_log_visit` (calories for one, the place and its dishes for the other) |
+| Cooked a recipe at home | `fitness_log_meal`, plus `food_log_cooked` if they mention the recipe or rate it |
+| Trained | `fitness_log_workout` |
+| Weighed in | `fitness_log_weight` |
+| Watched something | `media_log_watch` (`media_add_title` for "add to my watchlist") |
+| Rated a dish, place, show or movie | `food_rate_dish`, `food_update`, `media_rate` |
+| Wants to try a place | `food_add_place` (no rating, so it becomes `want_to_try`) |
+
+## Meals
+
+- **Split meals into items with portions.** Estimate `calories`, `protein_g`, `carbs_g` and `fat_g`
+  per item from typical values, and set `estimated: true` on items you estimated. If they gave a
+  number ("650 cal"), use it and don't mark it estimated.
+- **Ask only when a guess could be badly wrong.** For example, "a plate of pasta" at home vs a
+  restaurant can differ by 2x. Otherwise assume a normal portion and log it. One question at most.
+- **`meal`:** use the word they used. Otherwise pick by time of day: breakfast before 11:00,
+  lunch until 15:00, dinner from 17:00, and snack otherwise.
+- Restaurant chains and packaged foods: use the published numbers you know.
+
+## Dates and times
+
+"Yesterday", "last night", "this morning" and "Sunday" mean dates in the user's own time zone.
+Send `date` (YYYY-MM-DD) and, if known, `time` (HH:MM, local). Leave them out for right now: the
+hub fills in today in the user's time zone. Never convert to UTC.
+
+## Workouts
+
+`exercises` can be plain strings in the user's words ("bench 3x8 at 185") or objects
+`{name, sets, reps, weight, unit}`. Include `duration_min` and `kind` (strength, run, walk, cycle,
+swim, hiit, yoga, sport...). Mention any new personal records the tool returns.
+
+## Ratings
+
+Every rating is 0-10. Convert other scales: 4/5 stars is 8, "thumbs up" is about 8, and
+"meh" is about 5. Ask only if they clearly meant to give a number but didn't.
+
+## Confirming
+
+Reply in one or two lines, using the tool's `message` when it has one. For example: *"Logged
+lunch: burrito bowl, about 850 kcal and 45 g protein. 1,640 of 2,200 kcal today."* Point out PRs,
+a logging streak or a goal reached, briefly. No advice unless asked.
+
+## Fixing mistakes
+
+"Change that", "it was two eggs" or "delete the last one":
+- Fitness: `fitness_update_entry` or `fitness_delete_entry` with `id: "last"` (add `type` if
+  needed). For meals, pass the full corrected `items` list.
+- Food: `food_update`, `food_remove`. Media: `media_update_title`, `media_remove`.
+- Older entries: find the id with `fitness_search`, `food_search` or `media_search` first.
+
+## Don't
+
+- Don't log the same thing twice. If you're unsure whether it's already logged (for example,
+  they repeat themselves), check with a search first.
+- Don't log guesses about things they didn't say they did.

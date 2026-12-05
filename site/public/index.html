@@ -69,6 +69,13 @@
   <p class="muted">For your time zone and for keys for iPhone Shortcuts or Claude Code, open <a id="settings" href="#">your hub's settings</a>.</p>
 </div>
 
+<div class="step" id="step4">
+  <h2><span class="num">4</span>Add the skills (optional)</h2>
+  <p>Skills teach Claude to chart your data, write a weekly review and recommend what to watch or eat from your own taste. In Claude, open <b>Customize</b>, then <b>Plugins</b>, then <b>Add marketplace</b>. Paste this address, then install <b>personal-hub</b>.</p>
+  <div class="row"><code class="addr" id="market"></code><button type="button" id="copymarket">Copy</button></div>
+  <p class="muted">In Claude Code: <code>/plugin marketplace add K-ennethA/claude-hub</code>, then <code>/plugin install personal-hub@personal-hub</code>. Skills never carry your data, so they're safe to share.</p>
+</div>
+
 <footer class="muted">
   <p>This page has no server and stores nothing. It checks your hub from your own browser and remembers its address on this device only.</p>
   <p><a id="source" href="#" rel="noopener">Source code</a></p>
@@ -79,6 +86,7 @@
 const REPO = 'https://github.com/K-ennethA/claude-hub';
 document.getElementById('deploy').href = 'https://deploy.workers.cloudflare.com/?url=' + encodeURIComponent(REPO);
 document.getElementById('source').href = REPO;
+document.getElementById('market').textContent = REPO;
 
 const $ = (id) => document.getElementById(id);
 const input = $('hub');
@@ -133,6 +141,11 @@ async function check(e) {
 }
 
 $('check').addEventListener('submit', check);
+$('copymarket').addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText(REPO); $('copymarket').textContent = 'Copied'; }
+  catch { $('copymarket').textContent = 'Select and copy'; }
+  setTimeout(() => { $('copymarket').textContent = 'Copy'; }, 1500);
+});
 $('copy').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText($('connector').textContent); $('copy').textContent = 'Copied'; }
   catch { $('copy').textContent = 'Select and copy'; }

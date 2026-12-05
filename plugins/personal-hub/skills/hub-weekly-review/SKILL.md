@@ -1,0 +1,53 @@
+---
+name: hub-weekly-review
+description: A weekly recap from the user's Claude Hub - eating, training, weight, what they watched and where they ate, with one chart. Use for "how was my week", a weekly review or a check-in.
+---
+
+# Weekly review
+
+A short, honest recap of the user's week, built from their own data, with one chart and a few
+ideas for next week.
+
+## Period
+
+The last 7 days ending today, unless they say "this week" (Monday to today) or "last week"
+(the previous Monday to Sunday). Use their dates as they are; the hub uses their time zone.
+
+## Gather (in parallel where you can)
+
+| For | Tool calls |
+|---|---|
+| Food and training totals | `fitness_stats {period:"custom", since, until}` (or `period:"week"` for the last 7 days) |
+| Calories per day, for the chart | `fitness_search {type:"meal", since, until, limit:500}`, summing `totals.calories` per date |
+| Watching | `media_history {since, until}` |
+| Eating out and cooking | `food_history {since, until}` |
+| Ideas for next week | `media_watchlist {limit:5}`, `food_search {status:"want_to_try", limit:5}`, `fitness_suggest_workout {}` |
+
+Skip any area that has no data at all. Don't mention it, and don't scold.
+
+## Write it
+
+1. **Headline:** one sentence that captures the week, with a number. For example, *"Solid week:
+   4 workouts (goal 4) and calories within 150 of your goal on 5 of 7 days."*
+2. **Food and training:**
+   - average calories and protein against the goals;
+   - days logged;
+   - workouts and minutes against the weekly goal;
+   - personal records;
+   - weight change, if there are at least two weigh-ins.
+3. **Watching:** what they watched or finished, and the highest-rated thing.
+4. **Eating:** places visited and the best dish or rating; meals cooked.
+5. **One chart:** calories per day against the goal, as in the `hub-charts` skill (bars, a dashed
+   goal line, and `null` for days not logged). If there's no nutrition data, chart workouts per
+   day instead.
+6. **Next week:** two or three concrete, optional ideas drawn from their own data. For example,
+   a workout that hits muscle groups they haven't trained lately, a high-priority watchlist item,
+   or a wishlist place.
+
+Keep the text under about 200 words, plus the chart. Report numbers plainly. Celebrate real
+wins in one phrase, and don't moralise about misses.
+
+## Optional
+
+If they want to keep the review, offer to save it to a file in Claude Code, or as an artifact in
+the Claude apps. Don't log the review to the hub.

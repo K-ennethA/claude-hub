@@ -25,6 +25,15 @@ Click **Deploy to Cloudflare** above. It copies this project to your GitHub, cre
 
 Your copy keeps itself up to date: it installs new releases after testing them, and never changes anything if a test fails or an update clashes with your own edits. See [docs/UPDATES.md](docs/UPDATES.md).
 
+## Add the skills
+
+Skills teach Claude to chart your data, write a weekly review, log in one sentence and recommend from your own taste. See [plugins/personal-hub](plugins/personal-hub/README.md) for the full list and example phrases.
+
+- **Claude apps:** go to **Customize**, then **Plugins**, then **Add marketplace**. Paste `https://github.com/K-ennethA/claude-hub` and install **personal-hub**.
+- **Claude Code:** `/plugin marketplace add K-ennethA/claude-hub`, then `/plugin install personal-hub@personal-hub`.
+
+To share them, send someone this repository's address. Skills never carry your data. To write your own, see [docs/SKILLS.md](docs/SKILLS.md).
+
 For a guided version for friends and family, host the one-page guide in `site/` (`npm run site:deploy`) and send them its link.
 
 ## Layout
@@ -38,9 +47,10 @@ For a guided version for friends and family, host the one-page guide in `site/` 
 | `src/domains/<name>/` | One folder per domain: tools and tests |
 | `hooks/` | Claude Code session hook and its installer |
 | `site/` | The static sign-up guide (no server, no data) |
+| `plugins/personal-hub/` | Skills (charts, weekly review, logging, recommendations), listed in `.claude-plugin/marketplace.json` |
 | `scripts/` | The updater each copy runs (`update.mjs`) and the release script |
 | `.github/workflows/update.yml` | Runs the updater daily in each owner's copy |
-| `docs/` | `DEPLOY.md` (setup), `UPDATES.md` (updates and releases), `DOMAINS.md` (adding a domain), one guide per domain |
+| `docs/` | `DEPLOY.md` (setup), `UPDATES.md` (updates and releases), `SKILLS.md` (writing skills), `DOMAINS.md` (adding a domain), one guide per domain |
 
 ## Quick start
 

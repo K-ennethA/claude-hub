@@ -1,0 +1,40 @@
+---
+name: hub-recommend
+description: Picks what to watch, where to eat or what to cook from the user's own history and taste in their Claude Hub. Use for "what should I watch, eat or cook" and similar requests.
+---
+
+# Recommendations from the user's own taste
+
+The hub doesn't pick for you. Its `*_recommend` tools return the user's taste profile,
+candidates, what to avoid, and a `guidance` field. You make the picks. Follow `guidance` when
+it's present.
+
+## Steps
+
+1. **Call the right tool with what they asked for:**
+   - Watching: `media_recommend` with `mood`, `kind` (movie or tv), `genre`, `platform`,
+     `max_runtime_min` ("something short" means about 100 minutes), `with_whom`, and
+     `include_rewatch` if they want comfort rewatches.
+   - Eating out or cooking: `food_recommend` with `craving`, `cuisine`, `area`, `price_max`,
+     `mode` (eat_out, cook or either), `time_available_min`, `occasion`, `with_whom`.
+   - For workouts, use `fitness_suggest_workout` with `focus`. It works the same way.
+2. **Pick three at most**, varied on purpose:
+   - a **safe bet**: something from their watchlist, wishlist or favourites that fits right now;
+   - a **good fit**: something matched to the mood or craving and to what they rate highly;
+   - optionally **something new** that isn't in their library, only if `guidance` allows it and
+     it clearly fits their taste. Mark it as new.
+3. **Give one line per pick, tied to their own data.** For example, *"You rated Arrival and
+   Interstellar 9, and this is the same slow, big-idea sci-fi"*, or *"Your al pastor at Tacos El
+   Gordo got a 9, and this place is known for it, 10 minutes closer."* Don't write generic blurbs.
+4. **Offer one next step:** add the new one to the watchlist (`media_add_title` with
+   `status:"watchlist"`) or the wishlist (`food_add_place`). Or, once they've chosen, offer to log
+   it afterwards.
+
+## Avoid
+
+- Anything they watched or ate very recently (the tool lists it), unless they ask for a repeat.
+- Things they rated 4 or lower, or dropped, and anything marked `avoid` or `closed`.
+- Suggesting a title or place that's already in their library as if it were new. The tool
+  returns their library: check it.
+- Asking a string of questions first. If the request is vague, pick for the most likely case and
+  mention one way to adjust ("want something shorter?").

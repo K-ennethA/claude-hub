@@ -21,6 +21,7 @@ import {
   SESSION_COOKIE,
 } from './core/hub.js';
 import { updateStatus, normalizeRepoUrl } from './core/updates.js';
+import { UPSTREAM } from './version.js';
 
 const MIN_PASSPHRASE = 12;
 
@@ -124,6 +125,9 @@ ${weak ? `<p class="warn">Your passphrase is shorter than ${MIN_PASSPHRASE} char
 <p>In Claude, open <b>Settings</b>, then <b>Connectors</b>, then <b>Add custom connector</b>. Paste this address, then sign in with your passphrase when it asks.</p>
 ${copyField('mcp', `${origin}/mcp`)}
 <p class="muted">Then try: "log 2 eggs and toast for breakfast" or "add Dune to my watchlist".</p>
+<p><b>Optional: add the skills</b> for charts, weekly reviews and recommendations. In Claude, open <b>Customize</b>, then <b>Plugins</b>, then <b>Add marketplace</b>. Paste this, then install <b>personal-hub</b>:</p>
+${copyField('skills', `https://github.com/${UPSTREAM}`)}
+<p class="muted">In Claude Code: <code>/plugin marketplace add ${esc(UPSTREAM)}</code>, then <code>/plugin install personal-hub@personal-hub</code>.</p>
 
 <h2>2. Your time zone</h2>
 <p>Decides what "today" means when you log something. Now: <b>${esc(tz)}</b> <span class="muted">(${tzSource})</span>.</p>

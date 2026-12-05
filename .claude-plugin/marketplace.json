@@ -1,0 +1,16 @@
+{
+  "name": "personal-hub",
+  "owner": {
+    "name": "K-ennethA"
+  },
+  "metadata": {
+    "description": "Skills for your own Claude Hub: charts, weekly reviews, quick logging and recommendations from your own data."
+  },
+  "plugins": [
+    {
+      "name": "personal-hub",
+      "source": "./plugins/personal-hub",
+      "description": "Charts, weekly reviews, fast logging and recommendations for your Claude Hub (fitness, food, shows and movies)."
+    }
+  ]
+}

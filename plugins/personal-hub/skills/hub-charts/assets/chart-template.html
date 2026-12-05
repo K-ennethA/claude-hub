@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hub chart</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<style>
+  :root { color-scheme: light dark; font-family: system-ui, -apple-system, sans-serif; }
+  body { margin: 0; padding: 1.25rem; max-width: 56rem; }
+  h1 { font-size: 1.2rem; font-weight: 600; margin: 0 0 .15rem; }
+  .sub { opacity: .7; font-size: .9rem; margin: 0 0 1rem; }
+  .wrap { position: relative; height: 22rem; }
+  .note { opacity: .75; font-size: .85rem; margin-top: .75rem; }
+</style>
+</head>
+<body>
+<h1 id="title"></h1>
+<p class="sub" id="subtitle"></p>
+<div class="wrap"><canvas id="chart" aria-label="Chart"></canvas></div>
+<p class="note" id="note"></p>
+<script>
+// ===== Fill in only this object =====
+const DATA = {
+  title: 'Calories vs goal',
+  subtitle: 'Last 7 days',
+  // 'bar' (amounts per period), 'line' (a measurement over time) or 'hbar' (rankings)
+  type: 'bar',
+  stacked: false,
+  labels: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
+  // Each series: name (with unit), values (null = nothing logged), optional
+  // as: 'line' to draw over bars, dashed: true for goals and averages.
+  series: [
+    { name: 'Calories (kcal)', values: [2100, 1850, null, 2400, 2250, 2900, 1950] },
+    { name: 'Goal (kcal)', values: [2200, 2200, 2200, 2200, 2200, 2200, 2200], as: 'line', dashed: true },
+  ],
+  note: 'Calories are estimates for most meals.',
+};
+// =====================================
+
+const dark = matchMedia('(prefers-color-scheme: dark)').matches;
+const ink = dark ? '#e5e5e5' : '#262626';
+const grid = dark ? 'rgba(255,255,255,.12)' : 'rgba(0,0,0,.08)';
+// Colour-blind friendly palette (Okabe-Ito).
+const palette = ['#0072B2', '#E69F00', '#009E73', '#CC79A7', '#56B4E9', '#D55E00', '#F0E442', '#999999'];
+
+document.getElementById('title').textContent = DATA.title;
+document.getElementById('subtitle').textContent = DATA.subtitle || '';
+document.getElementById('note').textContent = DATA.note || '';
+
+const horizontal = DATA.type === 'hbar';
+const base = horizontal ? 'bar' : DATA.type;
+new Chart(document.getElementById('chart'), {
+  type: base,
+  data: {
+    labels: DATA.labels,
+    datasets: DATA.series.map((s, i) => {
+      const color = s.color || palette[i % palette.length];
+      const kind = s.as || base;
+      return {
+        type: kind,
+        label: s.name,
+        data: s.values,
+        backgroundColor: kind === 'line' ? color : color + 'cc',
+        borderColor: color,
+        borderWidth: kind === 'line' ? 2 : 0,
+        borderDash: s.dashed ? [6, 4] : [],
+        pointRadius: kind === 'line' && !s.dashed ? 3 : 0,
+        spanGaps: false,
+        tension: 0.25,
+        order: kind === 'line' ? 0 : 1,
+      };
+    }),
+  },
+  options: {
+    maintainAspectRatio: false,
+    indexAxis: horizontal ? 'y' : 'x',
+    plugins: {
+      legend: { display: DATA.series.length > 1, labels: { color: ink } },
+      tooltip: { mode: 'index', intersect: false },
+    },
+    scales: {
+      x: { stacked: DATA.stacked, ticks: { color: ink }, grid: { color: grid } },
+      y: { stacked: DATA.stacked, ticks: { color: ink }, grid: { color: grid }, beginAtZero: DATA.type !== 'line' },
+    },
+  },
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,30 @@
+# Attaches one ZIP per skill to each release, for people who upload skills one by one in the
+# Claude apps (Customize → Skills → Upload a skill). Runs only in the original repository.
+name: Attach skill ZIPs to release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  zips:
+    if: github.repository == 'K-ennethA/claude-hub'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Zip each skill and upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          cd plugins/personal-hub/skills
+          for d in */; do
+            name="${d%/}"
+            # The ZIP must contain the folder itself, not just its contents.
+            zip -qr "$RUNNER_TEMP/$name.zip" "$name"
+          done
+          gh release upload "$TAG" "$RUNNER_TEMP"/*.zip --clobber
