@@ -1,0 +1,52 @@
+---
+name: hub-deals
+description: Reads grocery stores' weekly ads in a browser, saves the deals to the user's Claude Hub and suggests meals around them. Use for "check this week's deals" or "what's on sale?"
+---
+
+# Store deals into the hub
+
+The hub matches saved deals to the user's recipes, grocery list and cooking suggestions. It
+can't fetch ads itself: most weekly ads are interactive flyers that only load in a browser. So
+this needs a browser tool (the built-in browser in the Claude desktop app, or Claude in
+Chrome). **If you have no browser tool, say so in one line** and work from the deals already
+saved (`kitchen_deals`). Don't guess prices.
+
+## Steps
+
+1. **Ask which stores only if you don't know.** The user's usual stores and ZIP may already be
+   in the conversation. Use their ZIP only on the store's own site, never in a web search.
+2. **Open the store's weekly ad page and choose their store.** The ad is for one store at a
+   time. Look for "Change store", "Store Location" or a ZIP box. If a store picker needs a wide
+   window, resize the browser to about 1280x800.
+3. **Read the items with the page's script tool, not screenshots.** Many chains (Albertsons,
+   Safeway, Vons, Superior Grocers and others) use Flipp flyers: the items sit in a same-origin
+   iframe, each with an `aria-label` like `Chicken Thighs, , $1.99 LB . Select for details.`.
+   This returns `Item | deal` lines:
+
+   ```js
+   const docs = [document, ...[...document.querySelectorAll('iframe')].map((f) => { try { return f.contentDocument; } catch { return null; } })].filter(Boolean);
+   const labels = docs.flatMap((d) => [...d.querySelectorAll('[aria-label*="Select for details"]')].map((e) => e.getAttribute('aria-label')));
+   [...new Set(labels)].map((l) => {
+     const s = l.replace(/\s*\.?\s*Select for details\.?\s*$/i, '');
+     const i = s.indexOf(',');
+     return i < 0 ? s : `${s.slice(0, i).trim()} | ${s.slice(i + 1).replace(/^[\s,]+/, '').trim()}`;
+   });
+   ```
+
+   If it returns few items, scroll the flyer and run it again. If the page isn't a Flipp flyer,
+   read the page text and build the same `Item | deal` lines.
+4. **Keep food and kitchen staples.** Drop household goods, alcohol and anything without a
+   price. Note the ad's dates if the page shows them.
+5. **Save each store:** `kitchen_save_deals` with `store`, `deals`, and `valid_from` /
+   `valid_until` when known. It replaces that store's earlier deals.
+6. **Report briefly:** how many deals per store, then `kitchen_deals` for the best matches.
+   Suggest 2-3 meals from their own recipes that use the most sale items and **share
+   ingredients** (one pack of chicken thighs for two dinners), naming the store and price for
+   each. Offer to plan them (`kitchen_plan_meals`) and add them to the list.
+
+## Be careful
+
+- Matches are by words: "rice" can match "Rice Krispies". Check the item text before calling
+  something a deal for a recipe.
+- Member prices often need the store's free card. Say "member price" when the ad does.
+- Don't sign in, clip coupons or add anything to a cart on the store's site.

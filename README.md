@@ -9,7 +9,7 @@ Your personal data hub for Claude. Talk to Claude from your phone or any machine
  claude.ai / Claude Desktop ─┼─ MCP (OAuth) ─┐      ├─ media    (TV & movies: watchlist, ratings, recommend)
  Claude Code (each machine) ─┘               │      ├─ books    (reading list, page progress, ratings, recommend)
  iPhone Shortcuts ─────────── HTTP (API key) ┼─ Worker ─┼─ food     (restaurants, dishes, recipes, recommend)
- Claude Code session hook ─── HTTP (API key) ┘      ├─ kitchen  (meal plan, grocery list, pantry)
+ Claude Code session hook ─── HTTP (API key) ┘      ├─ kitchen  (meal plan, groceries, pantry, deals)
  Your browser: /media /books /kitchen (passphrase) ─┘ └─ sessions (Claude Code sessions across machines)
                                                       D1 (SQLite)
 ```
@@ -18,6 +18,8 @@ Your personal data hub for Claude. Talk to Claude from your phone or any machine
 - **One D1 table** (`records`): each row is one entity, and domain fields live in JSON. Adding a field or a domain needs no migration.
 - **Recommendations:** the `*_recommend` tools return your taste profile, favourites, wishlist and recent history as data, and Claude makes the picks. No extra API key or model calls.
 - **Pages for adding by hand:** `/media`, `/books` and `/kitchen` on your hub (signed in with your passphrase) let you add shows and books, track progress, plan meals and tick off groceries from any browser, including your phone. They use the same tools as Claude, so both always see the same data.
+- **Store deals:** Claude reads your grocery stores' weekly ads in a browser and saves them to the hub. Sale items then show on the grocery list and in cooking suggestions, which also point out meals that share ingredients.
+- **Sharing the kitchen:** from `/kitchen` you can make a private link (`/s/...`) for someone in your household. It shows the meal plan and grocery list, can let them tick off and add items, and lets them send you requests. Nothing else in the hub is visible through it, only a hash of the link is stored, and you can revoke it any time.
 - **Sign-in:** the Claude connector uses OAuth with your owner passphrase. Shortcuts and the hook use API keys made on the hub's settings page.
 - **Yours alone:** every person runs their own hub in their own Cloudflare account, so nobody else (including whoever wrote this code) can see the data.
 
@@ -44,7 +46,7 @@ For a guided version for friends and family, host the one-page guide in `site/` 
 |---|---|
 | `src/index.js` | Routes, OAuth consent page, API-key API |
 | `src/setup.js` | The owner's settings page: connect Claude, time zone, API keys |
-| `src/app/` | The owner's pages: shows and movies, books, kitchen (meal plan, groceries, recipes, pantry) |
+| `src/app/` | The owner's pages: shows and movies, books, kitchen (meal plan, groceries, deals, recipes, pantry, requests, sharing), and the shared page at `/s/<link>` |
 | `src/mcp.js` | Stateless MCP over HTTP (tools only) |
 | `src/core/` | Storage (`store.js`), search, tools, tables created on first use (`schema.js`), keys and settings (`hub.js`) |
 | `src/domains/<name>/` | One folder per domain: tools and tests |

@@ -1,9 +1,13 @@
-// /kitchen: plan the week's meals, build the grocery list from it, keep recipes and log what you cooked.
-import { esc } from '../html.js';
+// /kitchen: plan the week's meals, build the grocery list from it, keep recipes and log what you cooked,
+// see store deals, answer requests, and share the plan and list with a private link.
+import { esc, copyField, COPY_SCRIPT } from '../html.js';
 import { localDate } from '../core/tools.js';
 import { recipeView, cookView } from '../domains/food/lib.js';
 import { MEALS } from '../domains/kitchen/lib.js';
 import { call, text, num, ratingSelect, hidden, fmtDay, meta } from './shell.js';
+import { createShare, listShares, revokeShare } from './shares.js';
+
+const saleTags = (list) => (list?.length ? `<br>${list.map((x) => `<span class="sale">${esc(x)}</span>`).join('')}` : '');
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const addDays = (day, n) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
@@ -50,7 +54,7 @@ ${planned ? `<form method="post" style="margin-top:.9rem">${hidden({ action: 'gr
 function grocerySection(g, back) {
   const row = (item, done) => `<li class="${done ? 'done' : ''}">
 <form method="post" class="what">${hidden({ action: done ? 'grocery_uncheck' : 'grocery_check', id: item.id, back })}
-<button class="check" aria-label="${done ? 'Put back' : 'Picked up'}: ${esc(item.name)}"><span class="box"></span><span><b>${esc(item.name)}</b>${item.quantity ? ` <span class="meta">${esc(item.quantity)}</span>` : ''}${item.for?.length ? `<br><span class="meta">for ${esc(item.for.join(', '))}</span>` : ''}</span></button></form>
+<button class="check" aria-label="${done ? 'Put back' : 'Picked up'}: ${esc(item.name)}"><span class="box"></span><span><b>${esc(item.name)}</b>${item.quantity ? ` <span class="meta">${esc(item.quantity)}</span>` : ''}${item.for?.length || item.added_by ? `<br><span class="meta">${meta(item.for?.length && `for ${item.for.join(', ')}`, item.added_by && `added by ${item.added_by}`)}</span>` : ''}${saleTags(item.on_sale)}</span></button></form>
 <div class="acts">${act('grocery_remove', { id: item.id, back }, '✕', { cls: 'ghost', label: `Remove ${item.name}` })}</div></li>`;
   const toBuy = g.to_buy || [];
   const inCart = g.in_cart || [];
@@ -100,6 +104,56 @@ ${cooks.length ? `<h3 style="margin-top:1.25rem">Recently cooked</h3><ul class="
 </section>`;
 }
 
+function dealsSection(d) {
+  if (!d.stores?.length) {
+    return `<section class="card" id="deals"><h2>Deals</h2>
+<p class="empty">No store deals saved. In Claude (the desktop app, or Chrome with Claude, since the weekly ads need a browser), ask: "check this week's deals at Albertsons and Superior and save them". Items on sale then show on the grocery list and in cooking suggestions.</p></section>`;
+  }
+  const recipes = d.recipes_on_sale || [];
+  return `<section class="card" id="deals">
+<h2>Deals <span class="count">${d.stores.map((s) => `${esc(s.store)} ${s.deals}`).join(' · ')}</span></h2>
+<p class="muted">${d.stores.map((s) => `${esc(s.store)} until ${fmtDay(s.valid_until)}`).join(' · ')}. Matched by name, so check the item before you buy.</p>
+${recipes.length
+    ? `<h3>Your recipes with ingredients on sale</h3><ul class="rows">${recipes.map((r) => `<li><div class="what"><b>${esc(r.name)}</b>${saleTags(r.on_sale)}</div></li>`).join('')}</ul>`
+    : "<p class=\"empty\">None of your recipes' ingredients are on sale.</p>"}
+${d.shared_ingredients?.length ? `<p class="muted" style="margin-top:.75rem">Shared between them: ${d.shared_ingredients.map(esc).join(' · ')}</p>` : ''}
+</section>`;
+}
+
+function requestsSection(r, back) {
+  const open = r.open || [];
+  const done = r.recently_resolved || [];
+  if (!open.length && !done.length) return '';
+  const status = { done: 'Done', dismissed: 'Dismissed' };
+  const openRow = (q) => `<li><div class="what"><b>${esc(q.text)}</b><div class="meta">${meta(q.from, fmtDay(q.date))}</div>
+<form class="inline" method="post" style="margin-top:.4rem;width:100%">${hidden({ action: 'request_resolve', id: q.id, back })}
+<input name="reply" maxlength="500" placeholder="Reply (optional)" aria-label="Reply to ${esc(q.from)}" style="flex:1;min-width:9rem">
+<button name="status" value="done" class="primary">Done</button><button name="status" value="dismissed">Dismiss</button></form></div></li>`;
+  const doneRow = (q) => `<li><div class="what">${esc(q.text)}<div class="meta">${meta(q.from, status[q.status], q.reply && `replied: ${q.reply}`)}</div></div></li>`;
+  return `<section class="card" id="requests">
+<h2>Requests <span class="count">${open.length} open</span></h2>
+${open.length ? `<ul class="rows">${open.map(openRow).join('')}</ul>` : '<p class="empty">No open requests.</p>'}
+${done.length ? `<h3 style="margin-top:1rem">Recently answered</h3><ul class="rows">${done.map(doneRow).join('')}</ul>` : ''}
+</section>`;
+}
+
+function sharingSection(links, back) {
+  const row = (l) => `<li><div class="what"><b>${esc(l.name)}</b><div class="meta">${meta(
+    l.can_edit ? 'can tick off and add items' : 'view and requests only',
+    l.last_used ? `last opened ${fmtDay(l.last_used.slice(0, 10))}` : 'not opened yet'
+  )}</div></div>
+<div class="acts">${act('share_revoke', { id: l.id, back }, 'Revoke', { confirm: `Revoke the link for ${l.name}? It stops working right away.` })}</div></li>`;
+  return `<section class="card" id="sharing">
+<h2>Sharing <span class="count">${links.length}</span></h2>
+<p class="muted">A private link shows this week's meal plan and the grocery list and lets them send you requests. Nothing else in your hub is visible through it. Anyone who has the link can open it, so send it privately and revoke it when it's no longer needed.</p>
+${links.length ? `<ul class="rows">${links.map(row).join('')}</ul>` : ''}
+<form method="post" class="grid" style="margin-top:.75rem">${hidden({ action: 'share_create', back })}
+<div><label for="sh-name">Who it's for</label><input id="sh-name" name="name" maxlength="40" required placeholder="Mom"></div>
+<div class="choice"><label><input type="checkbox" name="can_edit" value="1" checked> Can tick off and add items</label></div>
+<div><button class="primary">Make a link</button></div></form>
+</section>`;
+}
+
 function pantrySection(pantry, back) {
   return `<section class="card" id="pantry">
 <h2>Pantry staples <span class="count">${pantry.length}</span></h2>
@@ -116,20 +170,28 @@ export default {
     const today = localDate(ctx);
     const from = weekStart(url, ctx);
     const back = from !== today ? `?from=${from}` : '';
-    const [plan, groceries, recipes, cooks] = await Promise.all([
+    const [plan, groceries, recipes, cooks, deals, requests, links] = await Promise.all([
       call(ctx, 'kitchen_meal_plan', { since: from }),
       call(ctx, 'kitchen_groceries', {}),
       ctx.store.list('food', { type: 'recipe' }),
       ctx.store.list('food', { type: 'cook', since: addDays(today, -30), limit: 10 }),
+      call(ctx, 'kitchen_deals', { limit: 8 }),
+      call(ctx, 'kitchen_requests', {}),
+      listShares(ctx),
     ]);
     const recipesById = new Map(recipes.map((r) => [r.id, r]));
+    const openCount = requests.open?.length || 0;
     return `<h1>Kitchen</h1>
-<nav class="jump"><a href="#plan">Meal plan</a><a href="#groceries">Groceries</a><a href="#recipes">Recipes</a><a href="#pantry">Pantry</a></nav>
+<nav class="jump">${openCount ? `<a href="#requests">Requests (${openCount})</a>` : ''}<a href="#plan">Meal plan</a><a href="#groceries">Groceries</a><a href="#deals">Deals</a><a href="#recipes">Recipes</a><a href="#pantry">Pantry</a><a href="#sharing">Sharing</a></nav>
 <datalist id="recipe-names">${recipes.map((r) => `<option value="${esc(r.name)}">`).join('')}</datalist>
+${requestsSection(requests, back)}
 ${planSection(plan, back, today, recipesById)}
 ${grocerySection(groceries, back)}
+${dealsSection(deals)}
 ${recipesSection(recipes, cooks.map(cookView), today, back)}
-${pantrySection((groceries.pantry || []).map((name) => ({ name, id: name })), back)}`;
+${pantrySection((groceries.pantry || []).map((name) => ({ name, id: name })), back)}
+${sharingSection(links, back)}
+${COPY_SCRIPT}`;
   },
   actions: {
     async plan_add(form, ctx) {
@@ -178,6 +240,20 @@ ${pantrySection((groceries.pantry || []).map((name) => ({ name, id: name })), ba
         servings: num(form, 'servings'), cuisine: text(form, 'cuisine'), tags: text(form, 'tags'),
       });
       return 'recipes';
+    },
+    async request_resolve(form, ctx) {
+      await call(ctx, 'kitchen_requests', { resolve: [{ id: text(form, 'id'), status: text(form, 'status') || 'done', reply: text(form, 'reply') }] });
+      return 'requests';
+    },
+    async share_create(form, ctx, url) {
+      const { link, token } = await createShare(ctx, { name: text(form, 'name'), canEdit: form.get('can_edit') === '1' });
+      return {
+        flash: `<b>Link for ${esc(link.name)}</b>${copyField('share-url', `${url.origin}/s/${token}`)}<span class="muted">Copy it now: it is shown only once. Send it by text or email, and revoke it under Sharing any time.</span>`,
+      };
+    },
+    async share_revoke(form, ctx) {
+      await revokeShare(ctx, text(form, 'id'));
+      return 'sharing';
     },
     async cooked(form, ctx) {
       await call(ctx, 'food_log_cooked', { recipe: text(form, 'recipe'), date: text(form, 'date'), rating: num(form, 'rating') });

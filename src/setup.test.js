@@ -3,6 +3,13 @@ import assert from 'node:assert/strict';
 import { SqliteD1 } from './testing/sqlite-d1.js';
 import { handleSetup } from './setup.js';
 import { checkKey, getSettings } from './core/hub.js';
+import { VERSION } from './version.js';
+
+// Release tags relative to this build, so the test keeps working after each release.
+const [MAJ, MIN] = VERSION.split('.').map(Number);
+const CURRENT = `v${VERSION}`;
+const MINOR_UP = `v${MAJ}.${MIN + 1}.0`;
+const MAJOR_UP = `v${MAJ + 1}.0.0`;
 
 const ORIGIN = 'https://hub.example.workers.dev';
 const PASS = 'a long enough passphrase';
@@ -18,7 +25,7 @@ function post(fields, { cookie = '', origin = ORIGIN } = {}) {
   return new Request(`${ORIGIN}/setup`, { method: 'POST', headers, body: new URLSearchParams(fields) });
 }
 
-let latestTag = 'v0.1.0';
+let latestTag = CURRENT;
 const fakeFetch = async () => Response.json({ tag_name: latestTag, html_url: 'https://github.com/o/r/releases/x', published_at: '2026-12-01T00:00:00Z' });
 const run = (req, e) => handleSetup(req, e, { wrongPassDelayMs: 0, fetchImpl: fakeFetch });
 
@@ -113,13 +120,13 @@ test('updates: shows the version, a newer release, and saves the GitHub copy', a
   const cookie = await signIn(e);
   const get = async () => (await run(new Request(`${ORIGIN}/setup`, { headers: { Cookie: cookie } }), e)).text();
 
-  latestTag = 'v0.1.0';
+  latestTag = CURRENT;
   assert.match(await get(), /up to date/);
 
-  latestTag = 'v0.2.0';
+  latestTag = MINOR_UP;
   await e.DB.prepare("DELETE FROM hub_settings WHERE key = 'update_check'").run();
   let html = await get();
-  assert.ok(html.includes('<b>v0.2.0</b> is available'));
+  assert.ok(html.includes(`<b>${MINOR_UP}</b> is available`));
   assert.match(html, /add your GitHub copy below/);
 
   assert.equal((await run(post({ action: 'repo', repo: 'https://github.com/sam/claude-hub.git' }, { cookie }), e)).status, 303);
@@ -127,8 +134,8 @@ test('updates: shows the version, a newer release, and saves the GitHub copy', a
   assert.ok(html.includes('href="https://github.com/sam/claude-hub/actions/workflows/update.yml"'));
   assert.equal((await run(post({ action: 'repo', repo: 'https://evil.example/x/y' }, { cookie }), e)).status, 400);
 
-  latestTag = 'v1.0.0';
+  latestTag = MAJOR_UP;
   await e.DB.prepare("DELETE FROM hub_settings WHERE key = 'update_check'").run();
   assert.match(await get(), /major update/);
-  latestTag = 'v0.1.0';
+  latestTag = CURRENT;
 });

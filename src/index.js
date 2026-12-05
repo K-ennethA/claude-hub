@@ -210,7 +210,7 @@ export default {
     // OAuth needs https. Plain-http local dev serves the API, health and setup pages only.
     if (url.protocol !== 'https:') {
       const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-      if (url.pathname.startsWith('/api/') || url.pathname === '/health' || (local && (['/', '/setup'].includes(url.pathname) || url.pathname in PAGES))) {
+      if (url.pathname.startsWith('/api/') || url.pathname === '/health' || (local && (['/', '/setup'].includes(url.pathname) || url.pathname in PAGES || url.pathname.startsWith('/s/')))) {
         return defaultHandler.fetch(request, env);
       }
       return json({ error: 'OAuth needs https; use an API key locally' }, 401);

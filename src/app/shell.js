@@ -83,7 +83,14 @@ details[open] > summary { margin-bottom: .5rem; }
 .sub { margin: .5rem 0 0; padding-left: 1.2rem; }
 .empty { color: var(--muted); font-size: .92rem; margin: .25rem 0; }
 .weeknav { display: flex; gap: .5rem; align-items: center; justify-content: space-between; margin-bottom: .75rem; flex-wrap: wrap; }
+.sale { display: inline-block; font-size: .78rem; color: var(--good); border: 1px solid currentColor; border-radius: 4px; padding: 0 .3rem; margin: .15rem .3rem 0 0; }
+.flash { border-left: 3px solid var(--good); background: var(--card); padding: .75rem .9rem; border-radius: 6px; margin: 0 0 1rem; }
+.copy { display: flex; gap: .4rem; align-items: center; margin: .4rem 0; }
+.copy code { flex: 1; min-width: 0; overflow-wrap: anywhere; background: var(--soft); border-radius: 6px; padding: .4rem .55rem; font-size: .88rem; }
+.reply { border-left: 2px solid var(--line); padding-left: .6rem; margin-top: .25rem; }
 `;
+
+const HEADERS = { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'same-origin', 'X-Frame-Options': 'DENY' };
 
 /** A full page with the nav bar. */
 export function appPage(title, active, body, status = 200) {
@@ -91,7 +98,15 @@ export function appPage(title, active, body, status = 200) {
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex"><title>${esc(title)} · Claude Hub</title><style>${CSS}</style></head>
 <body><header><nav><a class="brand" href="/setup">Claude Hub</a>${nav}</nav></header><main>${body}</main></body></html>`;
-  return new Response(html, { status, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
+  return new Response(html, { status, headers: HEADERS });
+}
+
+/** A page for someone the owner shared something with: no owner nav, no links into the hub. */
+export function sharedShell(title, body, status = 200) {
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex"><title>${esc(title)}</title><style>${CSS}</style></head>
+<body><header><nav><span class="brand">${esc(title)}</span></nav></header><main>${body}</main></body></html>`;
+  return new Response(html, { status, headers: HEADERS });
 }
 
 /** Run one of the hub's tools, exactly as Claude would. */

@@ -4,13 +4,13 @@
     "name": "K-ennethA"
   },
   "metadata": {
-    "description": "Skills for your own Claude Hub: charts, weekly reviews, quick logging and recommendations from your own data."
+    "description": "Skills for your own Claude Hub: charts, weekly reviews, quick logging, recommendations and store deals from your own data."
   },
   "plugins": [
     {
       "name": "personal-hub",
       "source": "./plugins/personal-hub",
-      "description": "Charts, weekly reviews, fast logging and recommendations for your Claude Hub (fitness, food, shows and movies)."
+      "description": "Charts, weekly reviews, fast logging, recommendations and store deals for your Claude Hub (fitness, food, kitchen, shows, movies and books)."
     }
   ]
 }

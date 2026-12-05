@@ -20,6 +20,8 @@ import {
   rankMatches, pickMatch, areaFits, areaMatches, termMatches, textHit, cleanQuery, placeLabel, dishLabel, mean,
   summarize, correctLatest, placeView, dishView, recipeView, visitView, cookView, viewOf, clean,
 } from './lib.js';
+import { currentDeals, recipeOnSale, sharedIngredients, recipeKeys } from '../kitchen/deals.js';
+import { ingredientKey } from '../kitchen/lib.js';
 
 // ---------- storage helpers ----------
 
@@ -1144,6 +1146,19 @@ const recommend = defineTool({
     }
 
     if (mode !== 'eat_out') {
+      // What is on sale, and what the week already needs, so suggestions can share a shop.
+      const [deals, pantry, plans, groceries] = await Promise.all([
+        currentDeals(ctx, today),
+        ctx.store.list('kitchen', { type: 'pantry' }),
+        ctx.store.list('kitchen', { type: 'plan', since: today, until: addDays(today, 6) }),
+        ctx.store.list('kitchen', { type: 'grocery' }),
+      ]);
+      const staples = pantry.map((p) => p.key);
+      const plannedIds = new Set(plans.map((p) => p.recipe_id).filter(Boolean));
+      const weekKeys = [
+        ...w.recipes.filter((r) => plannedIds.has(r.id)).flatMap((r) => recipeKeys(r, staples)),
+        ...groceries.filter((g) => !g.checked).map((g) => g.key || ingredientKey(g.name)),
+      ];
       const cands = [];
       for (const r of w.recipes) {
         if (r.would_make_again === false || r.rating <= 4) continue;
@@ -1155,12 +1170,20 @@ const recommend = defineTool({
         const occ = args.occasion && termMatches(args.occasion, [r.tags]);
         if (occ) matches.push('occasion');
         const recent = isRecent(r.last_cooked);
+        const onSale = recipeOnSale(r, deals, staples);
+        const shares = plannedIds.has(r.id) ? [] : sharedIngredients(r, weekKeys, staples);
+        if (onSale.length) matches.push('on_sale');
+        if (shares.length) matches.push('shares_ingredients');
         cands.push({
           r,
-          score: (r.times_cooked ? favScore(r.rating ?? 6, r.times_cooked) : 0) + 3 * craving + (occ ? 1 : 0) - (recent ? 3 : 0),
+          score: (r.times_cooked ? favScore(r.rating ?? 6, r.times_cooked) : 0) + 3 * craving + (occ ? 1 : 0) - (recent ? 3 : 0)
+            + Math.min(onSale.length, 3) * 0.5 + Math.min(shares.length, 3) * 0.4,
           view: clean({
             ...recipeView(r), ingredient_count: undefined, ingredients: r.ingredients,
             time_unknown: args.time_available_min && !r.time_min ? true : undefined, matches, recent: recent || undefined,
+            on_sale: onSale.map((x) => `${x.ingredient} (${x.deal}, ${x.item})`),
+            shares_with_this_week: shares,
+            planned_this_week: plannedIds.has(r.id) || undefined,
           }),
         });
       }
@@ -1180,6 +1203,9 @@ const recommend = defineTool({
         : mode === 'eat_out'
           ? '(1) a trusted favorite place (name the go-to dish and their rating), (2) a wishlist place, (3) a new place or dish idea from your own knowledge that fits their taste (say it is not from their history; do not invent specific restaurant details you are unsure of).'
           : '(1) a trusted favorite (place with its go-to dish, or a top recipe), (2) something new to them from their wishlist or untried recipes, (3) a fresh idea from your own knowledge that fits their taste (say it is not from their history).',
+      out.recipes && [...out.recipes.favorites, ...out.recipes.untried].some((c) => c.on_sale || c.shares_with_this_week)
+        ? 'For cooking picks, say which ingredients are on sale (on_sale, with the store) and which are shared with meals already planned or on the grocery list (shares_with_this_week), since one shop can cover several meals.'
+        : '',
       'Skip anything in taste_profile.avoid, and avoid repeating recently_eaten (items flagged recent) unless they asked for it.',
       args.craving && !cravingFound ? `Nothing in their history matched the craving "${args.craving}": lean on your own knowledge for it.` : '',
       !haveHistory ? 'They have little food history yet: rely on your own knowledge and ask one quick question about preferences.' : '',

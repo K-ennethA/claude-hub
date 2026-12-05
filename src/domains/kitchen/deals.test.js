@@ -1,0 +1,101 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { testContext } from '../../testing/sqlite-d1.js';
+import { runTool } from '../../core/tools.js';
+import kitchen from './index.js';
+import food from '../food/index.js';
+import { parsePrice, parseDealLine, dealsFor, dealWords, sameIngredient } from './deals.js';
+
+const tools = new Map([...kitchen.tools, ...food.tools].map((t) => [t.name, t]));
+const call = (ctx, n, args = {}) => runTool(tools.get(n), args, ctx);
+
+test('deal lines and prices', () => {
+  assert.deepEqual(parsePrice('$3.99 lb Member Price'), { price: 3.99, unit: 'lb' });
+  assert.deepEqual(parsePrice('2 for $5'), { price: 2.5, unit: 'ea' });
+  assert.deepEqual(parsePrice('2 lbs $1.00'), { price: 0.5, unit: 'lb' });
+  assert.deepEqual(parsePrice('$1.29'), { price: 1.29, unit: 'ea' });
+  assert.deepEqual(parsePrice('Buy one get one free'), {});
+  assert.deepEqual(parseDealLine('Fresh Lean Ground Beef | $3.99 lb'), { item: 'Fresh Lean Ground Beef', deal: '$3.99 lb' });
+  assert.deepEqual(parseDealLine('Guerrero Tortillas, $2.99'), { item: 'Guerrero Tortillas', deal: '$2.99' });
+  assert.deepEqual(parseDealLine({ item: 'Avocados', deal: '$0.99 ea' }), { item: 'Avocados', deal: '$0.99 ea' });
+  assert.equal(dealWords('Hass Avocados, Jalapeño'), 'hass avocado jalapeno');
+});
+
+test('deals match whole words, cheapest first, ignoring words like "white"', () => {
+  const deal = (item, deal, store = 'A') => ({ store, item, deal, ...parsePrice(deal), words: dealWords(item) });
+  const deals = [deal('Long Grain Rice 2 lb', '2 lbs $1.00'), deal('Low Price Cereal', '$2.99'), deal('Chicken Thighs', '$2.99 lb', 'S'), deal('Chicken Thighs Value Pack', '$1.99 lb')];
+  assert.deepEqual(dealsFor('rice', deals).map((d) => d.item), ['Long Grain Rice 2 lb'], '"rice" is not "Price"');
+  assert.deepEqual(dealsFor('white rice', deals).map((d) => d.item), ['Long Grain Rice 2 lb']);
+  assert.deepEqual(dealsFor('boneless chicken thigh', deals).map((d) => d.price), [1.99, 2.99]);
+  assert.deepEqual(dealsFor('saffron', deals), []);
+  assert.ok(sameIngredient('onion', 'yellow onion'));
+  assert.ok(!sameIngredient('onion', 'green onion powder'));
+});
+
+test('saved deals reach recipes, the grocery list and cooking suggestions', async () => {
+  const ctx = testContext(); // 2026-12-01
+  await call(ctx, 'food_save_recipe', { name: 'Sopes', ingredients: ['1 lb ground beef', '2 cups masa harina', '1 onion', 'queso fresco'] });
+  await call(ctx, 'food_save_recipe', { name: 'Tortas', ingredients: ['4 bolillo rolls', '1 lb carne asada', '1 onion', '1 avocado'] });
+  await call(ctx, 'food_save_recipe', { name: 'Pad thai', ingredients: ['rice noodles', 'shrimp', 'peanuts'] });
+  await call(ctx, 'kitchen_groceries', { pantry_add: ['salt'] });
+
+  const saved = await call(ctx, 'kitchen_save_deals', {
+    store: 'Superior', valid_from: '2026-11-30', valid_until: '2026-12-06',
+    deals: ['Queso Fresco | 2 for $5', 'Hass Avocados | $0.99 ea', 'Yellow Onions | $0.69 lb', { item: 'Tide Pods', deal: '$9.99' }],
+  });
+  assert.equal(saved.saved, 4);
+  assert.deepEqual(saved.recipes_on_sale.map((r) => r.name).sort(), ['Sopes', 'Tortas'], 'not Pad thai');
+  await call(ctx, 'kitchen_save_deals', { store: 'Albertsons', deals: ['Ground Beef 80% Lean | $3.99 lb'] });
+
+  // Saving a store again replaces its deals; an old ad is ignored.
+  const again = await call(ctx, 'kitchen_save_deals', { store: 'superior', deals: ['Queso Fresco | 2 for $5', 'Hass Avocados | $0.99 ea', 'Yellow Onions | $0.69 lb'] });
+  assert.equal(again.replaced, 4);
+  await call(ctx, 'kitchen_save_deals', { store: 'Old Mart', valid_from: '2026-11-01', valid_until: '2026-11-07', deals: ['Shrimp | $1.00 lb'] });
+
+  const d = await call(ctx, 'kitchen_deals');
+  assert.deepEqual(d.stores.map((s) => s.store).sort(), ['Albertsons', 'superior']);
+  assert.equal(d.recipes_on_sale[0].name, 'Sopes');
+  assert.ok(d.recipes_on_sale[0].on_sale.some((x) => x.includes('Albertsons')));
+  assert.ok(!d.recipes_on_sale.some((r) => r.name === 'Pad thai'), 'expired deals are left out');
+  assert.ok(d.shared_ingredients.some((x) => x.startsWith('onion')));
+  const q = await call(ctx, 'kitchen_deals', { query: 'avocados' });
+  assert.equal(q.query_deals[0].item, 'Hass Avocados');
+
+  const list = await call(ctx, 'kitchen_groceries', { add: ['2 avocados', 'milk'] });
+  assert.match(list.to_buy.find((g) => g.name === 'avocados').on_sale[0], /superior: \$0\.99 ea/);
+  assert.equal(list.to_buy.find((g) => g.name === 'milk').on_sale, undefined);
+
+  // Plan Tortas: Sopes shares the onion with it, and has deals of its own.
+  await call(ctx, 'kitchen_plan_meals', { add: [{ date: 'today', recipe: 'tortas' }, { date: 'tomorrow', recipe: 'sopes' }] });
+  const plan = await call(ctx, 'kitchen_meal_plan');
+  assert.ok(plan.shared_ingredients.some((x) => /onion: (Tortas, Sopes|Sopes, Tortas)/.test(x)));
+  assert.ok(Object.values(plan.recipes).some((r) => r.on_sale?.length));
+
+  await call(ctx, 'kitchen_plan_meals', { remove: [plan.days[1].meals[0].id] });
+  const rec = await call(ctx, 'food_recommend', { mode: 'cook' });
+  const sopes = rec.recipes.untried.find((r) => r.name === 'Sopes');
+  assert.ok(sopes.on_sale.length >= 2);
+  assert.ok(sopes.shares_with_this_week.includes('onion'));
+  assert.ok(sopes.matches.includes('on_sale'));
+  assert.equal(rec.recipes.untried.find((r) => r.name === 'Tortas').planned_this_week, true);
+  assert.match(rec.guidance, /on sale/);
+});
+
+test('requests: listed, answered, and shown in the meal plan while open', async () => {
+  const { addRequest } = await import('./index.js');
+  const ctx = testContext();
+  const link = { id: 'sh_1', name: 'Mom' };
+  const r = await addRequest(ctx, 'Tacos on Friday?', link);
+  await assert.rejects(addRequest(ctx, '   ', link), /Write what/);
+  let plan = await call(ctx, 'kitchen_meal_plan');
+  assert.equal(plan.open_requests[0].text, 'Tacos on Friday?');
+  assert.equal(plan.open_requests[0].from, 'Mom');
+
+  const out = await call(ctx, 'kitchen_requests', { resolve: [{ id: r.id, reply: 'Yes, planned!' }] });
+  assert.equal(out.resolved[0].status, 'done');
+  assert.equal(out.recently_resolved[0].reply, 'Yes, planned!');
+  assert.equal(out.open, undefined);
+  plan = await call(ctx, 'kitchen_meal_plan');
+  assert.equal(plan.open_requests, undefined);
+  await assert.rejects(call(ctx, 'kitchen_requests', { resolve: [{ id: 'nope' }] }), /no request/);
+});

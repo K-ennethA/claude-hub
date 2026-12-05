@@ -3,6 +3,10 @@
 // tools Claude uses, so the pages and Claude always see the same data.
 //
 // A page module is { title, render(ctx, url, { error }) -> html, actions: { name: (form, ctx) -> anchor? } }.
+// An action may instead return { flash }: HTML shown once on the page instead of redirecting, for
+// things that must not end up in a URL or the browser history (a new share link).
+//
+// /s/<token> is the page for someone the owner shared the kitchen with (see shared.js).
 import { ToolError } from '../core/tools.js';
 import { checkSession, readCookie, SESSION_COOKIE } from '../core/hub.js';
 import { toolContext } from '../core/context.js';
@@ -12,12 +16,13 @@ import { esc } from '../html.js';
 import media from './media.js';
 import books from './books.js';
 import kitchen from './kitchen.js';
+import { handleShared } from './shared.js';
 
 export const PAGES = { '/media': media, '/books': books, '/kitchen': kitchen };
 
-async function render(page, ctx, url, error, status = 200) {
+async function render(page, ctx, url, error, status = 200, flash = '') {
   const body = await page.render(ctx, url, { error });
-  return appPage(page.title, url.pathname, (error ? `<p class="error" role="alert">${esc(error)}</p>` : '') + body, status);
+  return appPage(page.title, url.pathname, (error ? `<p class="error" role="alert">${esc(error)}</p>` : '') + (flash ? `<div class="flash" role="status">${flash}</div>` : '') + body, status);
 }
 
 /** Where to go after a form: the same page, keeping its query (e.g. which week) and jumping to a section. */
@@ -34,6 +39,8 @@ function backTo(url, form, anchor) {
  */
 export async function handleApp(request, env) {
   const url = new URL(request.url);
+  const shared = url.pathname.startsWith('/s/') ? url.pathname.slice(3) : null;
+  if (shared !== null) return handleShared(request, env, url, shared);
   const page = PAGES[url.pathname];
   if (!page) return null;
   if (!env.OWNER_PASSPHRASE) return setupNeeded();
@@ -50,8 +57,9 @@ export async function handleApp(request, env) {
   const action = page.actions[String(form.get('action') || '')];
   if (!action) return new Response('Unknown action', { status: 400 });
   try {
-    const anchor = await action(form, ctx);
-    return redirect(backTo(url, form, anchor));
+    const out = await action(form, ctx, url);
+    if (out && typeof out === 'object' && out.flash) return render(page, ctx, url, undefined, 200, out.flash);
+    return redirect(backTo(url, form, out));
   } catch (err) {
     if (err instanceof ToolError) return render(page, ctx, url, err.message, 400);
     throw err;

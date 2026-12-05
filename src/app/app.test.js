@@ -135,3 +135,73 @@ test('kitchen: recipe, plan, grocery list, pantry, cooked', async () => {
   res = await post(e, '/kitchen', { action: 'grocery_add', item: 'jam', back: '//evil.example' }, cookie);
   assert.equal(res.headers.get('Location'), '/kitchen#groceries');
 });
+
+test('sharing: a private link shows the plan and list, takes requests, and can be revoked', async () => {
+  const e = env();
+  const { cookie } = await signIn(e);
+  await post(e, '/kitchen', { action: 'recipe_add', name: 'Sopes', ingredients: '1 lb ground beef\n1 onion' }, cookie);
+  await post(e, '/kitchen', { action: 'plan_add', date: '2030-01-01', recipe: 'Sopes' }, cookie);
+  await post(e, '/kitchen', { action: 'grocery_add', item: 'milk' }, cookie);
+
+  // Making a link shows it once, on the page itself (no redirect, so it is not in a URL).
+  let res = await post(e, '/kitchen', { action: 'share_create', name: 'Mom <3', can_edit: '1' }, cookie);
+  assert.equal(res.status, 200);
+  let html = await res.text();
+  const href = /<code id="share-url">([^<]+)<\/code>/.exec(html)[1];
+  assert.ok(href.startsWith(`${ORIGIN}/s/`));
+  const path = new URL(href).pathname;
+  const token = path.slice(3);
+  assert.ok(html.includes('Link for Mom &#60;3'));
+  const rows = (await e.DB.prepare("SELECT data FROM records WHERE domain = 'shares'").all()).results;
+  assert.equal(rows.length, 1);
+  assert.ok(!rows[0].data.includes(token), 'only a hash of the token is stored');
+
+  // Without the owner's cookie, the link opens the shared page and nothing else.
+  res = await get(e, path);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('Referrer-Policy'), 'same-origin', 'the link never leaks to other sites, and forms keep their Origin');
+  html = await res.text();
+  assert.match(html, /Shared with Mom &#60;3/);
+  assert.match(html, /<b>milk<\/b>/);
+  assert.ok(!html.includes('href="/setup"') && !html.includes('href="/kitchen"'), 'no way into the owner pages');
+  assert.equal((await get(e, '/s/' + 'x'.repeat(32))).status, 404);
+  assert.equal((await get(e, '/s/short')).status, 404);
+  assert.match(await (await get(e, '/kitchen')).text(), /Owner passphrase/, 'the link is not a sign-in');
+
+  // They tick off milk, add eggs, and ask for something.
+  const milk = /name="id" value="(gr_[^"]+)"/.exec(html)[1];
+  res = await post(e, path, { action: 'check', id: milk });
+  assert.equal(res.status, 303);
+  assert.equal(res.headers.get('Location'), `${path}#groceries`);
+  await post(e, path, { action: 'add', item: 'eggs' });
+  await post(e, path, { action: 'request', text: 'Tacos on Friday?' });
+  assert.equal((await post(e, path, { action: 'request', text: 'x' }, undefined, 'https://evil.example')).status, 403);
+  assert.equal((await post(e, path, { action: 'request', text: '  ' })).status, 400);
+
+  // The owner sees it all, and answers.
+  html = await (await get(e, '/kitchen', cookie)).text();
+  assert.match(html, /Requests \(1\)/);
+  assert.match(html, /<b>Tacos on Friday\?<\/b>/);
+  assert.match(html, /added by Mom &#60;3/);
+  const rq = /name="action" value="request_resolve"><input type="hidden" name="id" value="(rq_[^"]+)"/.exec(html)[1];
+  await post(e, '/kitchen', { action: 'request_resolve', id: rq, status: 'done', reply: 'Yes!' }, cookie);
+  html = await (await get(e, path)).text();
+  assert.match(html, /Tacos on Friday\?/);
+  assert.match(html, /class="reply">Yes!/);
+
+  // A view-only link cannot change the list.
+  res = await post(e, '/kitchen', { action: 'share_create', name: 'Sam' }, cookie);
+  const viewPath = new URL(/<code id="share-url">([^<]+)<\/code>/.exec(await res.text())[1]).pathname;
+  html = await (await get(e, viewPath)).text();
+  assert.ok(!html.includes('value="check"'));
+  assert.equal((await post(e, viewPath, { action: 'add', item: 'cake' })).status, 403);
+  assert.equal((await post(e, viewPath, { action: 'request', text: 'More veggies' })).status, 303);
+
+  // Revoked links stop working.
+  html = await (await get(e, '/kitchen', cookie)).text();
+  for (const id of html.matchAll(/name="action" value="share_revoke"><input type="hidden" name="id" value="(sh_[^"]+)"/g)) {
+    await post(e, '/kitchen', { action: 'share_revoke', id: id[1] }, cookie);
+  }
+  assert.equal((await get(e, path)).status, 404);
+  assert.equal((await post(e, path, { action: 'add', item: 'x' })).status, 404);
+});

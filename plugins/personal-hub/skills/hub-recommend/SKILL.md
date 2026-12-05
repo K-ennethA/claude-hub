@@ -31,6 +31,14 @@ it's present.
    `status:"watchlist"`) or the wishlist (`food_add_place`). Or, once they've chosen, offer to log
    it afterwards.
 
+## Cooking picks
+
+`food_recommend` marks recipes with `on_sale` (ingredients in this week's saved store deals) and
+`shares_with_this_week` (ingredients already needed for planned meals or on the grocery list).
+When they're there, say so in the pick's line, with the store and price: *"Chicken thighs are
+$1.99/lb at Albertsons, and you already need the onions and rice for Tuesday."* Leftover
+ingredients from one meal are a good reason to suggest another.
+
 ## Avoid
 
 - Anything they watched or ate very recently (the tool lists it), unless they ask for a repeat.

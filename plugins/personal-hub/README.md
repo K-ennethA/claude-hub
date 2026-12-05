@@ -1,7 +1,7 @@
 # personal-hub skills
 
 Skills that teach Claude to get the most out of your own [Claude Hub](../../README.md): charts of
-your data, weekly reviews, fast logging and recommendations based on your own taste.
+your data, weekly reviews, fast logging, recommendations based on your own taste, and store deals.
 
 They work with your hub's tools, so connect your hub first. Its `/setup` page has the address.
 
@@ -13,6 +13,7 @@ They work with your hub's tools, so connect your hub first. Its `/setup` page ha
 | **hub-weekly-review** | "How was my week?" · "Weekly check-in" · "Review last week" |
 | **hub-logging** | "Had a burrito bowl and an iced latte for lunch" · "Bench 3x8 at 185, then a 20 min run" · "Finished Severance season 2, 9/10" · "Tacos El Gordo, the al pastor was a 9" |
 | **hub-recommend** | "What should I watch tonight, something short?" · "Where should we eat, we're craving noodles?" · "What can I cook in 30 minutes?" |
+| **hub-deals** | "Check this week's deals at my grocery store" · "What's on sale that I could cook with?" (reading the ads needs a browser, such as the Claude desktop app's or Claude in Chrome) |
 
 Claude picks the right skill from what you say. You don't need to name it.
 

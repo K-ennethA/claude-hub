@@ -1,11 +1,11 @@
 {
   "name": "personal-hub",
-  "version": "0.2.0",
-  "description": "Charts, weekly reviews, fast logging and recommendations for your Claude Hub (fitness, food, shows, movies and books).",
+  "version": "0.3.0",
+  "description": "Charts, weekly reviews, fast logging, recommendations and store deals for your Claude Hub (fitness, food, kitchen, shows, movies and books).",
   "author": {
     "name": "K-ennethA"
   },
   "homepage": "https://github.com/K-ennethA/claude-hub/tree/main/plugins/personal-hub",
   "repository": "https://github.com/K-ennethA/claude-hub",
-  "keywords": ["personal-data", "fitness", "calories", "movies", "restaurants", "charts", "mcp"]
+  "keywords": ["personal-data", "fitness", "calories", "movies", "restaurants", "meal-planning", "grocery-deals", "charts", "mcp"]
 }

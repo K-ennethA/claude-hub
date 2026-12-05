@@ -4,12 +4,15 @@
 //
 // Records (domain 'kitchen'):
 //   plan     { date, meal: breakfast|lunch|dinner|snack, name, recipe_id?, servings?, notes? }
-//   grocery  { name, key, quantity?, checked?, for[] (recipe names it is needed for) }
+//   grocery  { name, key, quantity?, checked?, for[] (recipe names it is needed for), added_by? (a share link's name) }
 //   pantry   { name, key }
+//   deal     { date (first day), valid_until, store, item, deal, price?, unit?, words } from a store's weekly ad
+//   request  { date, text, from (a share link's name), link_id, status: open|done|dismissed, reply? }
 import { defineTool, ToolError, localDate } from '../../core/tools.js';
 import { newId } from '../../core/store.js';
 import { rankMatches } from '../food/lib.js';
 import { parseIngredient, ingredientKey, pantryCovers, addQuantity, MEALS, weekday } from './lib.js';
+import { dealWords, parsePrice, parseDealLine, dealsFor, dealLabel, currentDeals, recipeKeys, recipeOnSale, sharedIngredients, sameIngredient } from './deals.js';
 
 const D = 'kitchen';
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -49,6 +52,25 @@ function range(args, ctx) {
 }
 
 const recipesOf = (ctx) => ctx.store.list('food', { type: 'recipe' });
+const pantryKeys = async (ctx) => (await ctx.store.list(D, { type: 'pantry' })).map((p) => p.key);
+
+/** Ingredients that appear in two or more of these recipes: "onion: Tortas, Sopes". */
+function sharedAcross(recipes, staples) {
+  const uses = [];
+  for (const r of recipes) {
+    for (const key of recipeKeys(r, staples)) {
+      const u = uses.find((x) => sameIngredient(x.key, key));
+      if (u) u.recipes.includes(r.name) || u.recipes.push(r.name);
+      else uses.push({ key, recipes: [r.name] });
+    }
+  }
+  const out = uses.filter((u) => u.recipes.length > 1).map((u) => `${u.key}: ${u.recipes.join(', ')}`);
+  return out.length ? out : undefined;
+}
+
+function requestView(r) {
+  return clean({ id: r.id, date: r.date, from: r.from, text: r.text, status: r.status, reply: r.reply });
+}
 
 function findRecipe(recipes, text) {
   const t = String(text ?? '').trim();
@@ -161,25 +183,40 @@ const mealPlan = defineTool({
     const { days, plans } = await weekPlan(ctx, since, until);
     const ids = new Set(plans.map((p) => p.recipe_id).filter(Boolean));
     const recipes = {};
+    let shared;
     if (ids.size) {
-      for (const r of await recipesOf(ctx)) {
-        if (ids.has(r.id)) recipes[r.id] = clean({ name: r.name, time_min: r.time_min, servings: r.servings, rating: r.rating, ingredients: r.ingredients });
+      const [all, deals, staples] = await Promise.all([recipesOf(ctx), currentDeals(ctx, localDate(ctx)), pantryKeys(ctx)]);
+      const planned = all.filter((r) => ids.has(r.id));
+      for (const r of planned) {
+        const onSale = recipeOnSale(r, deals, staples);
+        recipes[r.id] = clean({
+          name: r.name, time_min: r.time_min, servings: r.servings, rating: r.rating, ingredients: r.ingredients,
+          on_sale: onSale.map((s) => `${s.ingredient} (${s.deal}, ${s.item})`),
+        });
       }
+      shared = sharedAcross(planned, staples);
     }
+    const requests = (await ctx.store.list(D, { type: 'request' })).filter((r) => r.status === 'open').map(requestView);
     return clean({
       since,
       until,
       days,
       open_dinners: days.filter((d) => !d.meals.some((m) => m.meal === 'dinner')).map((d) => `${d.weekday} ${d.date}`),
       recipes,
+      shared_ingredients: shared,
+      open_requests: requests,
+      note: requests.length ? 'open_requests come from people the owner shared the plan with: mention them, and resolve them with kitchen_requests once handled.' : undefined,
     });
   },
 });
 
 // ---------------------------------------------------------------- kitchen_groceries
 
-function groceryView(g) {
-  return clean({ id: g.id, name: g.name, quantity: g.quantity, checked: g.checked || undefined, for: g.for });
+function groceryView(g, deals = []) {
+  return clean({
+    id: g.id, name: g.name, quantity: g.quantity, checked: g.checked || undefined, for: g.for, added_by: g.added_by,
+    on_sale: g.checked ? undefined : dealsFor(g.key, deals).slice(0, 2).map((d) => `${dealLabel(d)} (${d.item})`),
+  });
 }
 
 function findItem(items, text) {
@@ -189,12 +226,12 @@ function findItem(items, text) {
 }
 
 export async function groceryState(ctx) {
-  const [items, pantry] = await Promise.all([ctx.store.list(D, { type: 'grocery' }), ctx.store.list(D, { type: 'pantry' })]);
+  const [items, pantry, deals] = await Promise.all([ctx.store.list(D, { type: 'grocery' }), ctx.store.list(D, { type: 'pantry' }), currentDeals(ctx, localDate(ctx))]);
   const byName = (a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase());
   return {
     items,
-    to_buy: items.filter((g) => !g.checked).sort(byName).map(groceryView),
-    in_cart: items.filter((g) => g.checked).sort(byName).map(groceryView),
+    to_buy: items.filter((g) => !g.checked).sort(byName).map((g) => groceryView(g, deals)),
+    in_cart: items.filter((g) => g.checked).sort(byName).map((g) => groceryView(g)),
     pantry: pantry.sort(byName).map((p) => ({ id: p.id, name: p.name })),
     pantryRecs: pantry,
   };
@@ -247,7 +284,7 @@ const groceries = defineTool({
         state.items[state.items.indexOf(existing)] = saved;
         return 'merged';
       }
-      const saved = await ctx.store.put(D, clean({ id: newId('gr_'), type: 'grocery', name: parsed.name, key: parsed.key, quantity: parsed.quantity, for: forRecipe ? [forRecipe] : undefined }));
+      const saved = await ctx.store.put(D, clean({ id: newId('gr_'), type: 'grocery', name: parsed.name, key: parsed.key, quantity: parsed.quantity, for: forRecipe ? [forRecipe] : undefined, added_by: ctx.actor }));
       state.items.push(saved);
       return 'added';
     };
@@ -328,9 +365,156 @@ const groceries = defineTool({
   },
 });
 
+// ---------------------------------------------------------------- deals
+
+const storeKey = (s) => String(s ?? '').trim().toLowerCase();
+
+const saveDeals = defineTool({
+  name: 'kitchen_save_deals',
+  description:
+    'Save one store\'s weekly-ad deals so meal plans, grocery lists and cooking suggestions can use them. ' +
+    'deals: lines like "Fresh Lean Ground Beef | $3.99 lb" or { item, deal }. Read them from the store\'s weekly ad page (it needs a browser: the ads are interactive flyers), food and household staples only. ' +
+    'By default this replaces the store\'s earlier deals. valid_until defaults to 6 days after valid_from (today). Returns how many were saved and which saved recipes now have ingredients on sale.',
+  input: {
+    store: { type: 'string', description: 'Store name, e.g. "Albertsons"' },
+    deals: { type: 'array', items: { type: ['string', 'object'] }, description: 'Deal lines "Item | price text", or { item, deal }' },
+    valid_from: { type: 'string', description: 'First day of the ad, YYYY-MM-DD. Default today.' },
+    valid_until: { type: 'string', description: 'Last day of the ad, YYYY-MM-DD. Default 6 days after valid_from.' },
+    replace: { type: 'boolean', description: 'Remove this store\'s earlier deals first. Default true.' },
+  },
+  handler: async (args, ctx) => {
+    const store = String(args.store ?? '').trim().slice(0, 60);
+    if (!store) throw new ToolError('store is required, e.g. "Albertsons".');
+    const lines = (args.deals || []).map(parseDealLine).filter((d) => d.item);
+    if (!lines.length) throw new ToolError('deals is empty: pass lines like "Ground beef | $3.99 lb".');
+    if (lines.length > 500) throw new ToolError('At most 500 deals per store.');
+    const from = planDate(args.valid_from, ctx, 'valid_from');
+    const until = args.valid_until ? planDate(args.valid_until, ctx, 'valid_until') : addDays(from, 6);
+    if (until < from) throw new ToolError(`valid_until (${until}) is before valid_from (${from})`);
+
+    let replaced = 0;
+    if (args.replace !== false) {
+      for (const d of await ctx.store.list(D, { type: 'deal' })) {
+        if (storeKey(d.store) === storeKey(store) && (await ctx.store.remove(D, d.id))) replaced++;
+      }
+    }
+    for (const { item, deal } of lines) {
+      await ctx.store.put(D, clean({
+        id: newId('dl_'), type: 'deal', date: from, valid_until: until, store, item: item.slice(0, 160), deal: deal.slice(0, 120),
+        ...parsePrice(deal), words: dealWords(item),
+      }));
+    }
+    const today = localDate(ctx);
+    const deals = await currentDeals(ctx, today);
+    const [recipes, staples] = await Promise.all([recipesOf(ctx), pantryKeys(ctx)]);
+    const onSale = recipes
+      .map((r) => ({ name: r.name, on_sale: recipeOnSale(r, deals.filter((d) => storeKey(d.store) === storeKey(store)), staples) }))
+      .filter((r) => r.on_sale.length)
+      .sort((a, b) => b.on_sale.length - a.on_sale.length)
+      .slice(0, 10)
+      .map((r) => ({ name: r.name, on_sale: r.on_sale.map((s) => `${s.ingredient} (${s.deal})`) }));
+    return clean({ store, saved: lines.length, replaced, valid_from: from, valid_until: until, recipes_on_sale: onSale });
+  },
+});
+
+const dealsTool = defineTool({
+  name: 'kitchen_deals',
+  description:
+    'This week\'s saved store deals, matched to the owner\'s recipes and grocery list ("what\'s on sale?", "what should we cook with this week\'s deals?", "where is chicken cheapest?"). ' +
+    'Returns which stores have deals and until when, saved recipes ranked by how many ingredients are on sale, grocery items on sale, and, with query or store, the matching deals. ' +
+    'Matching is by words, so check the deal text before calling something a match. Deals are saved with kitchen_save_deals. When suggesting meals, also say which ingredients they share with each other so one shop covers several meals.',
+  input: {
+    query: { type: 'string', description: 'An ingredient or item to look up, e.g. "chicken thighs"' },
+    store: { type: 'string', description: 'Only this store' },
+    limit: { type: 'integer', minimum: 1, maximum: 60, description: 'Max deals and recipes listed. Default 15' },
+  },
+  readOnly: true,
+  handler: async (args, ctx) => {
+    const today = localDate(ctx);
+    const limit = args.limit ?? 15;
+    let deals = await currentDeals(ctx, today);
+    if (args.store) deals = deals.filter((d) => storeKey(d.store).includes(storeKey(args.store)));
+    const stores = [];
+    for (const d of deals) {
+      const s = stores.find((x) => storeKey(x.store) === storeKey(d.store));
+      if (s) s.deals++;
+      else stores.push({ store: d.store, deals: 1, valid_until: d.valid_until });
+    }
+    if (!deals.length) {
+      return { stores: [], note: args.store ? `No current deals saved for ${args.store}.` : 'No current deals saved. Read a store\'s weekly ad (in a browser) and save it with kitchen_save_deals.' };
+    }
+    const [recipes, staples, state] = await Promise.all([recipesOf(ctx), pantryKeys(ctx), groceryState(ctx)]);
+    const recipesOnSale = recipes
+      .map((r) => ({ r, on_sale: recipeOnSale(r, deals, staples) }))
+      .filter((x) => x.on_sale.length)
+      .sort((a, b) => b.on_sale.length - a.on_sale.length || (b.r.rating ?? 0) - (a.r.rating ?? 0))
+      .slice(0, limit)
+      .map((x) => clean({ name: x.r.name, rating: x.r.rating, on_sale: x.on_sale.map((s) => `${s.ingredient} (${s.deal}, ${s.item})`) }));
+    const view = (d) => clean({ store: d.store, item: d.item, deal: d.deal, valid_until: d.valid_until });
+    let matching;
+    if (args.query) matching = dealsFor(ingredientKey(args.query) || args.query, deals).slice(0, limit).map(view);
+    else if (args.store) matching = deals.slice(0, limit).map(view);
+    return clean({
+      stores,
+      query_deals: matching,
+      recipes_on_sale: recipesOnSale,
+      shared_ingredients: sharedAcross(recipesOnSale.map((x) => recipes.find((r) => r.name === x.name)).slice(0, 6), staples),
+      groceries_on_sale: state.to_buy.filter((g) => g.on_sale).map((g) => ({ name: g.name, on_sale: g.on_sale })),
+    });
+  },
+});
+
+// ---------------------------------------------------------------- requests
+
+/** A request from someone the owner shared the plan with. Used by the shared page. */
+export async function addRequest(ctx, text, link) {
+  const t = String(text ?? '').trim().slice(0, 500);
+  if (!t) throw new ToolError('Write what you would like changed.');
+  const open = (await ctx.store.list(D, { type: 'request' })).filter((r) => r.status === 'open' && r.link_id === link.id);
+  if (open.length >= 30) throw new ToolError('There are already 30 open requests from this link. Wait for some to be answered.');
+  return ctx.store.put(D, { id: newId('rq_'), type: 'request', date: localDate(ctx), text: t, from: link.name, link_id: link.id, status: 'open' });
+}
+
+/** Requests sent through one share link, newest first. */
+export async function requestsFrom(ctx, linkId) {
+  return (await ctx.store.list(D, { type: 'request' })).filter((r) => r.link_id === linkId).slice(0, 10).map(requestView);
+}
+
+const requestsTool = defineTool({
+  name: 'kitchen_requests',
+  description:
+    'Requests from people the owner shared the meal plan and grocery list with ("can we do tacos Friday?", "we\'re out of eggs"). ' +
+    'With no arguments, returns open requests and the last few resolved. resolve: [{ id, status: done|dismissed (default done), reply? }] closes them; the reply is shown on the shared page. ' +
+    'Do what a request asks (kitchen_plan_meals, kitchen_groceries) only when the owner says so.',
+  input: {
+    resolve: {
+      type: 'array',
+      items: { type: 'object', properties: { id: { type: 'string' }, status: { type: 'string', enum: ['done', 'dismissed', 'open'] }, reply: { type: 'string' } }, required: ['id'] },
+      description: 'Requests to close or reopen',
+    },
+  },
+  handler: async (args, ctx) => {
+    const resolved = [];
+    for (const [i, r] of (args.resolve || []).entries()) {
+      const rec = await ctx.store.get(D, String(r?.id ?? ''));
+      if (!rec || rec.type !== 'request') throw new ToolError(`resolve[${i}]: no request with id ${r?.id}`);
+      const status = r.status || 'done';
+      if (!['done', 'dismissed', 'open'].includes(status)) throw new ToolError(`resolve[${i}].status must be done, dismissed or open`);
+      const reply = r.reply === undefined ? undefined : String(r.reply).trim().slice(0, 500) || null;
+      resolved.push(requestView(await ctx.store.patch(D, rec.id, clean({ status, reply }))));
+    }
+    const all = await ctx.store.list(D, { type: 'request' });
+    return clean({
+      resolved: resolved.length ? resolved : undefined,
+      open: all.filter((r) => r.status === 'open').map(requestView),
+      recently_resolved: all.filter((r) => r.status !== 'open').slice(0, 5).map(requestView),
+    });
+  },
+});
+
 export default {
   name: 'kitchen',
   description:
-    'Meal planning and groceries for cooking at home: plan meals onto days (kitchen_plan_meals), see the week (kitchen_meal_plan), and a grocery list built from the planned recipes that leaves out pantry staples (kitchen_groceries). Recipes and "I cooked X" live in food (food_save_recipe, food_log_cooked).',
-  tools: [planMeals, mealPlan, groceries],
+    'Cooking at home: a meal plan (kitchen_plan_meals, kitchen_meal_plan), a grocery list from it that skips pantry staples (kitchen_groceries), store deals matched to recipes (kitchen_save_deals, kitchen_deals), and requests from people the plan is shared with (kitchen_requests). Recipes live in food.',
+  tools: [planMeals, mealPlan, groceries, saveDeals, dealsTool, requestsTool],
 };
