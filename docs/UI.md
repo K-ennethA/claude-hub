@@ -1,0 +1,68 @@
+# Page design notes
+
+The owner's pages (`/media`, `/books`, `/kitchen`) and the shared kitchen page (`/s/<token>`) are
+plain server-rendered HTML forms. They are used mostly on a phone, often one-handed in a store.
+
+These notes list the patterns borrowed from well-regarded apps for the same jobs, and why. Only
+patterns were taken: no names, artwork, colours or layouts were copied.
+
+## Borrowed patterns
+
+**Grocery list**, as in AnyList, Bring! and OurGroceries:
+- Items are grouped by store section, in the order you walk a store: produce, bakery, meat and
+  seafood, dairy and eggs, frozen, pantry, spices and sauces, snacks, drinks, household, other.
+  You shop in one pass without scrolling back. The hub stores no category, so `src/app/aisles.js`
+  guesses one from the item's name for display only.
+- The whole row is the tap target, with a large box. Picked-up items move to a "Picked up"
+  group, struck through, with one button to clear them. An accidental tap is easy to undo.
+- Quantity sits next to the name in a lighter style. Which meal it is for and who added it sit
+  underneath in small text, so the list scans by name.
+
+**Store deals**:
+- The deal shows on the item it applies to, where the buying decision is made. The tag starts
+  with the word "Sale" and shows the store and price, so it does not rely on colour.
+- Each store shows how many deals it has and when the ad ends.
+
+**Meal plan**, as in Plan to Eat, Mealime and Paprika:
+- One row per day, stacked vertically for phone scrolling: a date block on the left, that
+  day's meals on the right. Today is labelled "Today", not just coloured.
+- An empty day says "Nothing planned". The add form for each day is folded away behind
+  "+ Add", so seven open forms no longer bury the plan.
+- Non-recipe entries ("Leftovers", "Eating out") are allowed and look the same.
+- One button turns the week into a grocery list.
+
+**Recipes**, as in Paprika and Plan to Eat:
+- Cards answer "can I make this tonight?" at a glance: name, total time, rating, times cooked,
+  cuisine. The card opens to show ingredients, steps, "Cooked it" and "Plan it".
+- A recipe with no ingredients says so on the card, since it adds nothing to the grocery list.
+
+**Reading**, as in StoryGraph and Goodreads:
+- "Reading" comes first. Each book shows a progress bar with "page X of Y (Z%)" in text, and
+  the page update sits on the card.
+- A small "this year" summary sits at the top. The add form is folded away, since updating
+  progress is more frequent than adding books.
+
+**Watching**, as in TV Time, Trakt and Letterboxd:
+- Each show in progress shows "Next: S2E5" with one large button to mark it watched. Logging a
+  different episode is one step further away.
+- Recently watched reads like a diary: date first, then the title and the rating.
+
+**Shared page**, as in Bring! and OurGroceries share links:
+- No account and no jargon. It opens with tonight's meal, then the week, then the list
+  grouped by section with large checkboxes, then a plain "Ask for a change" box.
+- Owner-only things (ratings, pantry, deals overview, sharing) are not shown.
+
+**General mobile**:
+- On phones the page links sit in a bar at the bottom, within thumb reach. On wide screens
+  they sit at the top.
+- Tap targets are at least 44px. Fields use 16px text so phones do not zoom in.
+- The long kitchen page has a sticky row of section links and consistent section headers
+  with counts.
+- Empty states say what goes there and the next step, such as a phrase to ask Claude.
+
+## Constraints kept
+
+- Every form works without JavaScript. The only script copies a share link.
+- Light and dark mode both follow the system setting.
+- No external fonts, images, CDNs or trackers. Icons are inline SVG.
+- Every value is escaped with `esc()`. Tool calls and form action names did not change.

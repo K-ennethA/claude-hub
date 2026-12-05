@@ -124,7 +124,7 @@ async function dashboard(env, origin, { newKey, fetchImpl } = {}) {
     'Your Claude Hub',
     `<h1>Your Claude Hub</h1>
 <p class="muted">Only you can see this page. Your data stays in your own Cloudflare account.</p>
-<p><a href="/media">Shows &amp; movies</a> · <a href="/books">Books</a> · <a href="/kitchen">Kitchen</a></p>
+<p class="links"><a href="/media">Shows &amp; movies</a><a href="/books">Books</a><a href="/kitchen">Kitchen</a></p>
 ${weak ? `<p class="warn">Your passphrase is shorter than ${MIN_PASSPHRASE} characters. Anyone who guesses it can read your data: change <code>OWNER_PASSPHRASE</code> in Cloudflare to something longer.</p>` : ''}
 
 <h2>1. Connect Claude</h2>
