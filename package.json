@@ -1,6 +1,6 @@
 {
   "name": "claude-hub",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "Personal data hub for Claude: fitness, media, food and session tracking behind one MCP server on Cloudflare Workers + D1.",
