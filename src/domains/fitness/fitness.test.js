@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { testContext } from '../../testing/sqlite-d1.js';
 import { runTool } from '../../core/tools.js';
 import domain from './index.js';
-import { parseTime, parseDate, exerciseKey, muscleGroupsFor, normalizeExercise, workoutKind } from './lib.js';
+import { runBackfills } from '../../core/backfill.js';
+import { parseTime, parseDate, exerciseKey, muscleGroupsFor, normalizeExercise, workoutKind, addDays } from './lib.js';
 
 const tool = (n) => {
   const t = domain.tools.find((x) => x.name === n);
@@ -267,16 +268,19 @@ test('search: text with plurals, type/kind/meal filters, date range, days_ago', 
 
   const pizzaThisMonth = await run('fitness_search', { query: 'pizza', since: '2026-11-01' }, ctx);
   assert.equal(pizzaThisMonth.count, 1);
-  assert.equal(pizzaThisMonth.results[0].items[0].quantity, '2 slices');
+  assert.equal(pizzaThisMonth.results[0].items, '2 slices pepperoni pizza');
+  assert.equal(pizzaThisMonth.results[0].totals.calories, 600);
 
   assert.equal((await run('fitness_search', { query: 'egg' }, ctx)).count, 1);
   assert.equal((await run('fitness_search', { query: 'park' }, ctx)).results[0].kind, 'run');
   assert.equal((await run('fitness_search', { query: 'legs' }, ctx)).count, 2, 'matches inferred muscle groups');
   assert.equal((await run('fitness_search', { type: 'workouts' }, ctx)).count, 3);
   assert.equal((await run('fitness_search', { kind: 'running' }, ctx)).count, 1);
-  assert.equal((await run('fitness_search', { meal: 'lunch' }, ctx)).results[0].items[0].name, 'pizza');
+  assert.equal((await run('fitness_search', { meal: 'lunch' }, ctx)).results[0].items, 'pizza');
   assert.equal((await run('fitness_search', { until: '2026-10-31' }, ctx)).count, 1);
-  assert.equal((await run('fitness_search', { limit: 2 }, ctx)).count, 2);
+  const two = await run('fitness_search', { limit: 2 }, ctx);
+  assert.deepEqual([two.count, two.total], [2, 6]);
+  assert.match(two.note, /showing 2 of 6/);
   await assert.rejects(run('fitness_search', { type: 'sleep' }, ctx), /type must be/);
 });
 
@@ -395,4 +399,115 @@ test('lib: time/date parsing, exercise keys, muscle groups, kinds', () => {
   assert.equal(workoutKind('weight training'), 'strength');
   assert.deepEqual(normalizeExercise('squat 5x5 @ 100kg', 0, { weightUnit: 'lb' }), { name: 'squat', sets: 5, reps: 5, weight: 100, unit: 'kg' });
   assert.deepEqual(normalizeExercise({ name: 'plank', duration_min: '2 min' }, 0, { weightUnit: 'lb' }), { name: 'plank', duration_min: 2 });
+});
+
+// ---------- derived data: pr records and workout fields ----------
+
+const DERIVED = ['exercise_keys', 'groups', 'volume_kg', 'distance_km'];
+const strip = ({ device, created_at, updated_at, ...r }) => r;
+const prs = async (ctx) => (await ctx.store.list('fitness', { type: 'pr', all: true })).map(strip).sort((a, b) => a.id.localeCompare(b.id));
+const pr = async (ctx, key, metric = 'weight') => ctx.store.get('fitness', `pr_${key}_${metric}`);
+
+test('pr records: rebuilding from old-shaped workouts gives the same values as logging one by one', async () => {
+  // 450 workouts, two a day, so backfill pages of 200 end in the middle of a day.
+  const logged = testContext();
+  let seed = 7;
+  const rnd = (n) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
+  for (let i = 0; i < 450; i++) {
+    const date = addDays('2025-03-01', Math.floor(i / 2));
+    // Slowly rising with noise, so records are beaten all through the history.
+    const lb = 100 + Math.floor(i / 4) + rnd(15);
+    const bench = rnd(4) ? { weight: lb, unit: 'lb' } : { weight: Math.round(lb / 0.22) / 10, unit: 'kg' };
+    const args = i % 3 === 2
+      ? { kind: 'run', distance: 2 + i / 100 + rnd(20) / 10, duration_min: 30 }
+      : { kind: 'strength', exercises: [{ name: i % 2 ? 'Bench Press' : 'bench', sets: 3, reps: 5, ...bench }, { name: 'pull-ups', sets: 3, reps: [5 + Math.floor(i / 40) + rnd(4), 6] }] };
+    await run('fitness_log_workout', { ...args, date, time: i % 2 ? '18:00' : '07:00' }, logged);
+  }
+  const want = await prs(logged);
+  assert.deepEqual(want.map((p) => p.id), ['pr_benchpress_weight', 'pr_pullup_reps', 'pr_run_distance']);
+  assert.ok(want.every((p) => p.previous !== undefined && p.date > '2025-06-01'), 'records beaten late in the history');
+
+  // The same workouts as an existing hub has them: no derived fields, no pr records.
+  const workouts = (await logged.store.list('fitness', { type: 'workout', all: true })).map((w) => {
+    const old = strip(w);
+    for (const k of DERIVED) delete old[k];
+    return old;
+  });
+  const hub = testContext();
+  await hub.store.putMany('fitness', workouts);
+  for (let r = await runBackfills(hub.store.db, { backfills: domain.backfills, maxSteps: 50 }); r.pending; r = await runBackfills(hub.store.db, { backfills: domain.backfills, maxSteps: 50 })) {
+    assert.deepEqual(r.errors, []);
+  }
+  assert.deepEqual(await prs(hub), want);
+  const derived = async (ctx) => (await ctx.store.list('fitness', { type: 'workout', all: true })).map((w) => [w.id, ...DERIVED.map((k) => w[k])]).sort();
+  assert.deepEqual(await derived(hub), await derived(logged));
+
+  // Running the backfills again changes nothing.
+  await hub.store.db.prepare("DELETE FROM hub_settings WHERE key LIKE 'backfill:%'").run();
+  await runBackfills(hub.store.db, { backfills: domain.backfills, maxSteps: 50 });
+  assert.deepEqual(await prs(hub), want);
+});
+
+test('pr records: editing or deleting the workout that holds a record rebuilds it from the others', async () => {
+  const ctx = testContext();
+  const squat = (date, weight) => run('fitness_log_workout', { kind: 'strength', date, exercises: [{ name: 'back squat', sets: 5, reps: 5, weight }] }, ctx);
+  await squat('2026-11-10', 200);
+  const big = await squat('2026-11-17', 210);
+  const after = await squat('2026-11-24', 205);
+  assert.deepEqual(after.new_prs, []);
+  let p = await pr(ctx, 'backsquat');
+  assert.deepEqual([p.value, p.previous, p.workout_id], [210, 200, big.entry.id]);
+
+  // "Make that 2100, no wait": an edit up is a new best, an edit down rebuilds from the rest.
+  await run('fitness_update_entry', { id: after.entry.id, exercises: [{ name: 'back squat', sets: 5, reps: 5, weight: 250 }] }, ctx);
+  p = await pr(ctx, 'backsquat');
+  assert.deepEqual([p.value, p.previous, p.date], [250, 210, '2026-11-24']);
+  await run('fitness_update_entry', { id: after.entry.id, exercises: [{ name: 'back squat', sets: 5, reps: 5, weight: 205 }] }, ctx);
+  p = await pr(ctx, 'backsquat');
+  assert.deepEqual([p.value, p.previous, p.workout_id], [210, 200, big.entry.id]);
+
+  await run('fitness_delete_entry', { id: big.entry.id }, ctx);
+  p = await pr(ctx, 'backsquat');
+  assert.deepEqual([p.value, p.previous, p.previous_date, p.workout_id], [205, 200, '2026-11-10', after.entry.id]);
+
+  // An exercise renamed away, or its only workout deleted, takes its record with it.
+  const curl = await run('fitness_log_workout', { kind: 'strength', exercises: [{ name: 'curls', sets: 3, reps: 10, weight: 30 }] }, ctx);
+  assert.ok(await pr(ctx, 'curl'));
+  await run('fitness_update_entry', { id: curl.entry.id, exercises: [{ name: 'hammer curls', sets: 3, reps: 10, weight: 30 }] }, ctx);
+  assert.equal(await pr(ctx, 'curl'), null);
+  assert.ok(await pr(ctx, 'hammercurl'));
+  await run('fitness_delete_entry', { id: 'last', type: 'workout' }, ctx);
+  assert.equal(await pr(ctx, 'hammercurl'), null);
+  const s = await run('fitness_stats', { period: 'month' }, ctx);
+  assert.deepEqual(s.prs.map((x) => [x.exercise, x.value, x.previous]), [['back squat', 205, 200]]);
+});
+
+test('stats: calories per day for short periods, PRs capped with a total, range limit', async () => {
+  const ctx = testContext();
+  for (let i = 0; i < 12; i++) {
+    const date = addDays('2026-11-01', i);
+    await run('fitness_log_meal', { items: [{ name: 'food', calories: 2000 + i }], meal: 'lunch', date }, ctx);
+    await run('fitness_log_workout', { kind: 'strength', date, exercises: [{ name: `lift ${String.fromCharCode(97 + i)}`, sets: 3, reps: 5, weight: 100 }] }, ctx);
+    await run('fitness_log_workout', { kind: 'strength', date, time: '20:00', exercises: [{ name: `lift ${String.fromCharCode(97 + i)}`, sets: 3, reps: 5, weight: 110 }] }, ctx);
+  }
+  const s = await run('fitness_stats', { since: '2026-11-01', until: '2026-11-30' }, ctx);
+  assert.equal(s.nutrition.by_day['2026-11-03'][0], 2002);
+  assert.equal(Object.keys(s.nutrition.by_day).length, 12);
+  assert.equal(s.prs.length, 10);
+  assert.equal(s.prs_total, 12);
+  assert.equal((await run('fitness_stats', { period: 'year' }, ctx)).nutrition.by_day, undefined);
+  await assert.rejects(run('fitness_stats', { since: '2024-01-01', until: '2026-01-01' }, ctx), /at most 366 days/);
+});
+
+test('search: last year by default, all history when nothing matched there', async () => {
+  const ctx = testContext();
+  await run('fitness_log_meal', { items: [{ name: 'birthday cake', calories: 400 }], meal: 'snack', date: '2024-05-01' }, ctx);
+  await run('fitness_log_meal', { items: [{ name: 'pizza', calories: 600 }], meal: 'dinner', date: '2024-05-02' }, ctx);
+  await run('fitness_log_meal', { items: [{ name: 'pizza', calories: 600 }], meal: 'dinner', date: '2026-11-02' }, ctx);
+  const recent = await run('fitness_search', { query: 'pizza' }, ctx);
+  assert.deepEqual([recent.total, recent.since], [1, '2025-12-02']);
+  assert.match(recent.note, /pass since/);
+  const cake = await run('fitness_search', { query: 'cake' }, ctx);
+  assert.deepEqual([cake.total, cake.since, cake.results[0].date], [1, undefined, '2024-05-01']);
+  assert.equal((await run('fitness_search', { query: 'pizza', since: '2024-01-01' }, ctx)).total, 2);
 });

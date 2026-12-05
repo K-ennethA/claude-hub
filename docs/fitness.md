@@ -38,9 +38,9 @@ Questions
 | `fitness_set_goals` | Set daily `calories`, `protein_g`, `carbs_g`, `fat_g`, `fiber_g`, `workouts_per_week`, `target_weight`, `weight_unit` (lb/kg). Only given fields change; `null` clears one. |
 | `fitness_get_goals` | Current goals plus the latest weigh-in. |
 | `fitness_day_summary` | One day (default today): per-meal calories/macros with entry ids, totals vs goals, remaining, workouts, calories burned, net, weigh-in. |
-| `fitness_stats` | `period` week (7 days) / month (30) / year (365), or `since`/`until`: average daily intake on logged days vs goals, days logged, logging streak, workouts by kind, minutes, lifting volume, distance, weekly-goal streak, weight trend, PRs in the period. |
-| `fitness_search` | `query`, `type` (meal/workout/weight), `since`, `until`, `meal`, `kind`, `sort`, `limit` (default 25). Plural-insensitive ("squats" finds "back squat"). Each result has `id` and `days_ago`. |
-| `fitness_suggest_workout` | Read-only data for a recommendation: days since each muscle group and activity, weekly goal progress, consecutive training days, recent workouts, recent working sets per exercise with best weights, recent PRs, plus a `guidance` string. Optional `focus` ("legs", "upper body", "push", "squat") and `lookback_days`. Claude picks the workout. |
+| `fitness_stats` | `period` week (7 days) / month (30) / year (365), or `since`/`until` (at most 366 days per call): average daily intake on logged days vs goals, days logged, logging streak, `by_day` (periods up to 31 days, for charts: `[calories, protein_g, carbs_g, fat_g]` per day; days with nothing logged are absent), workouts by kind, minutes, lifting volume, distance, weekly-goal streak, weight trend, PRs set in the period (newest 10; `prs_total` when there are more). |
+| `fitness_search` | `query`, `type` (meal/workout/weight), `since`, `until`, `meal`, `kind`, `sort`, `limit` (default 20, at most 100). Plural-insensitive ("squats" finds "back squat"). Without `since`/`until` it searches the last year, then all history if nothing matched. Answers `total` matches and the first `limit` results, each with `id` and `days_ago`; a meal's `items` are one line ("2 slices pizza, 1 apple") with its `totals` (calories, protein, carbs, fat). |
+| `fitness_suggest_workout` | Read-only data for a recommendation: days since each muscle group and activity, weekly goal progress, consecutive training days, recent workouts, recent working sets per exercise with best weights, PRs from the last 30 days, plus a `guidance` string. Days since each muscle group and activity cover all history. Optional `focus` ("legs", "upper body", "push", "squat") and `lookback_days`. Claude picks the workout. |
 | `fitness_update_entry` | Correct a meal, workout or weigh-in by `id` (or `id: "last"` with optional `type`). Only the given fields change; for meals pass the full corrected `items` list. |
 | `fitness_delete_entry` | Delete a meal, workout or weigh-in by `id` (or `"last"`). |
 
@@ -166,7 +166,7 @@ vary by iOS version (**verify** whether your version offers a workout-logging ac
 - Units: lifts and body weight accept lb or kg per entry; comparisons (PRs, trends) convert, and
   totals are reported in `weight_unit` from goals (lb by default; distances in mi for lb users, km for
   kg users).
-- PRs compare against every earlier logged workout for the same exercise. Exercise names are
+- PRs compare against every earlier logged workout for the same exercise. The hub keeps one `pr` record per exercise and measure (best value, date, workout, and the best it beat), updated when a workout is logged, corrected or deleted; on an existing hub a background backfill builds them from past workouts once. Exercise names are
   matched loosely ("bench" = "Bench Press", "pullups" = "Pull-ups", "squats" = "back squat"), but
   distinct lifts like "front squat" stay separate.
 - Corrections keep the entry's id. Use `id: "last"` right after logging, or get ids from

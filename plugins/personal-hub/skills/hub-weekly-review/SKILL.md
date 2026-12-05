@@ -18,7 +18,7 @@ The last 7 days ending today, unless they say "this week" (Monday to today) or "
 | For | Tool calls |
 |---|---|
 | Food and training totals | `fitness_stats {period:"custom", since, until}` (or `period:"week"` for the last 7 days) |
-| Calories per day, for the chart | `fitness_search {type:"meal", since, until, limit:500}`, summing `totals.calories` per date |
+| Calories per day, for the chart | `nutrition.by_day` from the same `fitness_stats` call: `[calories, protein_g, carbs_g, fat_g]` per date |
 | Watching | `media_history {since, until}` |
 | Reading | `books_list {since}` (finished in the period, and what they are reading now) |
 | Eating out and cooking | `food_history {since, until}` |

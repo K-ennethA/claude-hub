@@ -43,6 +43,7 @@ Recommendations
   - The same name in a different area is treated as a different branch.
   - If a name is ambiguous, or only a near-miss typo matches ("Sushi Ray" vs "Sushi Ran"), the tool returns an error listing the candidates with their ids. Claude asks you, then retries with the id (or `new_place: true`). Nothing is written when this happens.
 - **Wishlist.** `food_add_place` without a rating adds a place as `want_to_try`. Your first logged visit flips it to `visited`.
+- **How records link.** A visit and a restaurant dish point to their place (`parent`), a cook log to its recipe, so a place's or recipe's page reads only its own records. Home dishes have no place. Recipes keep their ingredient `keys` for matching deals. Hubs made before these fields fill them in by themselves after an update (backfills).
 - **Dates** default to today in your time zone (`TIMEZONE`). "today" and "yesterday" are accepted.
 
 ## Tools
@@ -56,13 +57,13 @@ Recommendations
 | `food_log_cooked` | Log cooking a recipe at home, with a rating and tweaks. Creates a minimal recipe if it's new. |
 | `food_search` | Text plus filters (kind, cuisine, area, status, min_rating, would_order_again, tags, place) and a date range. |
 | `food_favorites` | Your top places, dishes and recipes, optionally by cuisine or area. With `place`, it answers "what do I usually get there?" |
-| `food_history` | Visits and home-cooked meals in a period, with a summary. Defaults to the last 30 days. |
-| `food_get` | Full details of one record: a recipe's steps, all dishes at a place, a dish's rating history. |
-| `food_update` | Rename, or fix the area, cuisine, price, tags, status, a rating, or a visit's date. |
+| `food_history` | Visits and home-cooked meals in a period: a summary first (counts, spend, top places and recipes), then the latest entries as short rows (`limit`, default 30, up to 500; `more` says how many were left out). Defaults to the last 30 days. |
+| `food_get` | Full details of one record: a recipe's steps and last cooks, a place's dishes (top 30, with `dish_count`) and recent visits, a dish's last 10 ratings (with `history_count`). |
+| `food_update` | Rename, or fix the area, cuisine, price, tags, status, a rating, or a visit's date. A rename writes one record; visits and dishes show the new name from then on. |
 | `food_remove` | Delete a record. A place with history, or a recipe with cook logs, needs `cascade: true`. |
-| `food_recommend` | Gathers your taste profile, matching favorites with their go-to dishes, your wishlist, recent meals (to avoid repeats) and matching recipes. Claude then makes 3 picks with reasons. |
+| `food_recommend` | Gathers your taste profile, matching favorites with their go-to dishes ("Khao Soi 9"), your wishlist, recent meals (to avoid repeats) and matching recipes, with what is on sale and what shares ingredients with this week's plan. Short lists (`limit`, default 5). Claude then makes 3 picks with reasons. |
 
-`food_recommend` inputs: `craving`, `cuisine`, `area`, `price_max` (1-4 or `"$$"`), `mode` (`eat_out` / `cook` / `either`), `time_available_min`, `occasion`, `with_whom`, `avoid_recent_days` (default 7).
+`food_recommend` inputs: `craving`, `cuisine`, `area`, `price_max` (1-4 or `"$$"`), `mode` (`eat_out` / `cook` / `either`), `time_available_min`, `occasion`, `with_whom`, `avoid_recent_days` (default 7), `limit` (candidates per list, default 5).
 - Hard filters: cuisine, area, price, cooking time.
 - Soft boosts: craving, occasion, and with_whom (places you've been with that person).
 

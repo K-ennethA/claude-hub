@@ -26,7 +26,9 @@ class Stmt {
     return new Stmt(this.d1, this.sql, args);
   }
   _all() {
-    return this.d1.db.prepare(this.sql).all(...this.args).map((r) => ({ ...r }));
+    const rows = this.d1.db.prepare(this.sql).all(...this.args).map((r) => ({ ...r }));
+    this.d1.rows += rows.length;
+    return rows;
   }
   _run() {
     if (returnsRows(this.sql)) {
@@ -59,6 +61,8 @@ export class SqliteD1 {
     this.db.exec('PRAGMA foreign_keys = ON');
     /** Queries run so far, counted as D1 counts them against the per-request limit. */
     this.queries = 0;
+    /** Rows returned to the Worker so far: the stand-in for its CPU cost in tests. */
+    this.rows = 0;
     if (migrate) for (const f of migrationFiles()) this.db.exec(readMigration(f));
   }
   prepare(sql) {
@@ -68,16 +72,20 @@ export class SqliteD1 {
     this.queries++;
     this.db.exec(sql);
   }
-  /** Like D1: all statements in one transaction, counted as one query. */
+  /**
+   * Like D1: all statements in one transaction, counted as one query. A savepoint, so a test can
+   * wrap a tool call in its own transaction and roll it back.
+   */
   async batch(stmts) {
     this.queries++;
-    this.db.exec('BEGIN');
+    this.db.exec('SAVEPOINT batch');
     try {
       const out = stmts.map((s) => s._run());
-      this.db.exec('COMMIT');
+      this.db.exec('RELEASE batch');
       return out;
     } catch (err) {
-      this.db.exec('ROLLBACK');
+      this.db.exec('ROLLBACK TO batch');
+      this.db.exec('RELEASE batch');
       throw err;
     }
   }
@@ -93,7 +101,8 @@ export function readMigration(name) {
 
 /**
  * A fresh in-memory store plus a tool context, for domain tests.
- * `now` can be fixed so date logic is deterministic. `queries()` counts D1 queries so far.
+ * `now` can be fixed so date logic is deterministic. `queries()` counts D1 queries so far and
+ * `rows()` rows returned to the Worker.
  */
 export function testContext({ now = new Date('2026-12-01T18:00:00Z'), timeZone = 'America/Los_Angeles', device = 'test' } = {}) {
   let current = now;
@@ -106,5 +115,15 @@ export function testContext({ now = new Date('2026-12-01T18:00:00Z'), timeZone =
     now: () => current,
     setNow: (d) => { current = new Date(d); },
     queries: () => db.queries,
+    rows: () => db.rows,
+    /** Runs fn, then undoes every write it made. */
+    async undoing(fn) {
+      db.db.exec('BEGIN');
+      try {
+        return await fn();
+      } finally {
+        db.db.exec('ROLLBACK');
+      }
+    },
   };
 }

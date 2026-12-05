@@ -83,3 +83,13 @@ export const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 export function weekday(day) {
   return WEEKDAYS[new Date(`${day}T12:00:00Z`).getUTCDay()];
 }
+
+/** The keys of a recipe's ingredient lines, each once: what deal matching and shared-ingredient checks use. */
+export function ingredientKeys(lines) {
+  const keys = [];
+  for (const line of lines || []) {
+    const { key } = parseIngredient(line);
+    if (key && !keys.includes(key)) keys.push(key);
+  }
+  return keys;
+}

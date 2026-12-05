@@ -1,6 +1,11 @@
 // /media: add shows and movies, keep up with what you're watching, rate what you watched.
+// /media/intake: tick popular movies and shows you've seen or want to watch, to seed the library in one go.
 import { esc } from '../html.js';
 import { call, text, int, num, ratingSelect, hidden, fmtDay, meta, act, sectionHead, emptyState } from './shell.js';
+import { fieldKey, chips, rating, pickRow, haveNote, intakePage, summary } from './intake.js';
+import { POPULAR_MEDIA } from '../domains/media/popular.js';
+import { addTitles, loadLibrary, titleIndex, matchTitle, SEEN_BEFORE_HUB } from '../domains/media/index.js';
+import { normalizeName } from '../domains/media/util.js';
 
 const PLATFORMS = ['Netflix', 'Max', 'Disney+', 'Hulu', 'Prime Video', 'Apple TV+', 'Peacock', 'Paramount+', 'YouTube', 'Theater'];
 const kindTag = (t) => `<span class="tag">${t.kind === 'tv' ? 'Show' : 'Movie'}</span>`;
@@ -19,8 +24,74 @@ function addForm(open) {
 </form>
 <datalist id="platforms">${PLATFORMS.map((p) => `<option value="${esc(p)}">`).join('')}</datalist>
 <p class="muted">Tip: ask Claude to <q>fill in the year and genres for my new shows</q> so recommendations know what they are.</p>
-</details></section>`;
+</details>
+<p><a class="btn" href="/media/intake">Quick add from popular movies &amp; shows</a></p></section>`;
 }
+
+// ---------------------------------------------------------------- /media/intake
+
+const titleKey = (p) => fieldKey(`${p.kind} ${normalizeName(p.name)}`);
+const LIBRARY_FIELDS = ['name', 'kind', 'year', 'status', 'rating', 'finished_date', 'date_estimated', 'tags', 'progress'];
+
+function haveText(t) {
+  if (t.status === 'watchlist') return 'On your watchlist';
+  if (t.status === 'watching') return t.kind === 'tv' && t.progress?.season ? `Watching (season ${t.progress.season})` : 'Watching';
+  if (t.status === 'paused') return 'Paused';
+  if (t.status === 'dropped') return 'Dropped';
+  if (t.finished_date) return `${t.kind === 'tv' ? 'Finished' : 'Seen'} ${t.date_estimated ? 'around ' : ''}${fmtDay(t.finished_date)}`;
+  return (t.tags || []).includes(SEEN_BEFORE_HUB) ? 'Seen before the hub' : 'Seen';
+}
+
+function intakeRow(p, have) {
+  const k = titleKey(p);
+  const seen = p.kind === 'tv'
+    ? [['watching', 'Watching'], ['recent', 'Finished recently'], ['earlier', 'Finished a while ago']]
+    : [['recent', 'Seen recently'], ['earlier', 'Seen a while ago']];
+  let controls = '';
+  if (!have) controls = chips(`s.${k}`, [['', 'Skip'], ...seen, ['want', 'Want to watch']], '', p.name) + rating(k, undefined, p.name);
+  // On the watchlist already: it can be marked seen, but not taken off the list here.
+  else if (have.status === 'watchlist') controls = chips(`s.${k}`, [['want', 'On my list'], ...seen], 'want', p.name) + rating(k, undefined, p.name);
+  else controls = rating(k, have.rating, p.name);
+  const sub = meta(p.kind === 'tv' ? 'Show' : 'Movie', p.year, p.kind === 'tv' ? p.seasons && `${p.seasons} season${p.seasons === 1 ? '' : 's'}` : p.runtime_min && `${p.runtime_min} min`);
+  return pickRow({ name: p.name, sub, have: have && haveNote(haveText(have)), controls });
+}
+
+export const intake = {
+  title: 'Quick add shows & movies',
+  nav: '/media',
+  async render(ctx) {
+    const index = titleIndex(await loadLibrary(ctx, LIBRARY_FIELDS));
+    const groups = POPULAR_MEDIA.map((g) => {
+      const have = g.titles.map((p) => matchTitle(index, p.name, p));
+      return { id: g.id, name: g.name, rows: g.titles.map((p, i) => intakeRow(p, have[i])), have: have.filter(Boolean).length };
+    });
+    return intakePage({
+      heading: 'Quick add shows & movies',
+      lede: 'Open a genre and tap what you\'ve seen or want to watch, then save once. <b>Recently</b> counts as finished today (marked as an estimate); <b>a while ago</b> keeps the date empty. Neither logs a viewing in your history. A rating on its own counts as seen.',
+      back: { href: '/media', label: 'Back to Shows & movies' },
+      groups,
+      saveLabel: 'Save shows & movies',
+    });
+  },
+  actions: {
+    async save(form, ctx) {
+      const items = [];
+      for (const g of POPULAR_MEDIA) {
+        for (const p of g.titles) {
+          const k = titleKey(p);
+          const s = text(form, `s.${k}`);
+          const base = { ...p, rating: num(form, `r.${k}`) };
+          if (s === 'recent' || s === 'earlier') items.push({ ...base, status: 'finished', when: s });
+          else if (s === 'watching' && p.kind === 'tv') items.push({ ...base, status: 'watching' });
+          else if (s === 'want') items.push({ ...base, status: 'watchlist' });
+          else if (base.rating !== undefined) items.push(base);
+        }
+      }
+      const r = await addTitles(ctx, items);
+      return { flash: summary([[r.seen, 'seen'], [r.watching, 'watching'], [r.watchlist, 'to watch']], r.rated, 'Nothing new to save: pick Seen or Want to watch on a title first.') };
+    },
+  },
+};
 
 function watchingRow(t) {
   const next = /^S(\d+)E(\d+)$/.exec(t.next || '') || (!t.progress ? [null, '1', '1'] : null);
@@ -52,7 +123,7 @@ function watchlistRow(t) {
 
 function watchRow(w, titles) {
   const t = titles.get(w.title_id);
-  const ep = w.kind === 'tv' && w.season ? `S${w.season}${w.episode ? `E${w.episode}` : ''}${w.finished_season ? ' (season done)' : ''}` : '';
+  const ep = w.ep || ''; // "S2E5", "S2E3-5", "S2 done"
   return `<li><div class="what"><div class="meta">${fmtDay(w.date)}</div><b>${esc(w.title)}</b><div class="meta">${meta(ep, w.finished && w.kind === 'tv' ? 'finished' : '', w.with_whom && `with ${w.with_whom}`)}</div></div>
 <div class="acts"><form class="inline" method="post">${hidden({ action: 'rate', id: w.title_id })}${ratingSelect('rating', t?.rating ?? w.rating, 'Rate', `Rate ${w.title}`)}<button>Save</button></form></div></li>`;
 }

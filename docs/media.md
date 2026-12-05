@@ -38,13 +38,18 @@ movies called "Dune"), the tool returns both with ids and Claude asks you which 
 | `media_rate` | Set a 0-10 rating, optionally with a short review. |
 | `media_update_title` | Change status, rating, platform, genres, tags, notes, priority, progress, name, kind or year. Setting `rating` or `platform` to `null` clears it. |
 | `media_remove` | Delete a title along with its watch logs, or delete one watch log by `watch_id`. |
-| `media_search` | Text search (fuzzy on names, plus genres, tags, people and notes) with filters for kind, status, genre, platform, tag, `min_rating` and a watched date range. Each result has `last_watched`. |
-| `media_watchlist` | Sections for `watching` (progress, next episode, days since you last watched), `paused` and `watchlist` (sorted by priority, date added, name, year or runtime). |
-| `media_history` | Watches in a date range, newest first (default: the last 30 days), with a summary. |
-| `media_stats` | Counts by kind/status, average rating, top rated, genres, platforms, watches/episodes/hours in a period, watches per month, and streaks. |
-| `media_recommend` | Taste profile (genre affinity from your ratings, loved ≥8, disliked ≤4, dropped), ranked watchlist candidates with reasons, shows to continue, optional rewatches, recently watched, your whole library (so Claude doesn't suggest something you already have), and `guidance` for Claude. Read-only. |
+| `media_search` | Text search (fuzzy on names, plus genres, tags, people and notes) with filters for kind, status, genre, platform, tag, `min_rating` and a watched date range. Each result has `last_watched` and `watch_count`. Default 25 results, with `total`. |
+| `media_watchlist` | Sections for `watching` (progress, next episode, days since you last watched), `paused` and `watchlist` (sorted by priority, date added, name, year or runtime). `counts` has every section's size; each section lists up to `limit` titles (default 10) and `more` says when one is cut. |
+| `media_history` | Watches in a date range, newest first (default: the last 30 days), up to `limit` rows (default 25), with a summary of the whole period. Rows are short: `ep` is an episode label such as `S2E5`, `S2E3-5` or `S2 done`. |
+| `media_stats` | Counts by kind/status, average rating, top rated, genres, platforms, watches/episodes/hours in a period, watches per month (the last 12 months of the period), and streaks (counted over the last 180 days of the period, see `counted_since`). |
+| `media_recommend` | Taste profile (genre affinity from your ratings, loved ≥8, disliked ≤4, dropped, library size), the best-fitting watchlist candidates with reasons (default 8), shows to continue, optional rewatches, recently watched, and `guidance` for Claude. It doesn't list your whole library: Claude passes the new titles it is considering as `check`, and the hub says which you already have, how you rated them or that you dropped them. `check` on its own returns only that. Read-only. |
 
 Statuses: `watchlist`, `watching`, `finished`, `dropped`, `paused`. Ratings are 0-10, so 4 out of 5 stars is stored as 8.
+
+Each title keeps running totals of its watches, `watch_count` and `last_watched`, updated with
+every logged or deleted watch. Each watch stores its title as `parent`. On a hub from before
+these fields existed, the `media-watch-parent` and `media-title-totals` backfills fill them in
+the background.
 `runtime_min` is the movie's length or a typical episode's length. The hours estimate and the
 `max_runtime_min` filter both use it.
 
@@ -96,9 +101,10 @@ Then use **Get Dictionary Value** `result.watching` and **Repeat with Each** to 
 5. **Show Result** / **Speak Text** with Claude's answer.
 
 Passing the JSON straight to Claude works without a connector because the recommend result
-contains everything Claude needs (taste, candidates, what to avoid, guidance). Results are
-capped at about 15 candidates and 300 library names, so the text stays a reasonable size. Very
-large libraries may still produce long input, so verify that the action accepts it.
+contains everything Claude needs (taste, candidates, what to avoid, guidance). It stays around
+1,500 tokens however big the library is: about 8 candidates, a compact taste profile, and no
+list of the whole library. Without a connector Claude can't run `check`, so it may suggest
+something you already have.
 
 ### Logging by voice without opening Claude
 

@@ -17,7 +17,28 @@ import { Store } from './store.js';
  * Names are permanent: renaming one runs it again on every hub.
  * @type {Array<{name: string, step: (ctx: {db: any, store: Store}, cursor: any) => Promise<{cursor?: any, done?: boolean}>}>}
  */
-export const BACKFILLS = [];
+export async function allBackfills() {
+  // Imported when needed, not at the top: domains import parentBackfill from this module, and
+  // the registry imports the domains, so a static import would be circular.
+  const { DOMAINS } = await import('../registry.js');
+  return DOMAINS.flatMap((d) => d.backfills ?? []);
+}
+
+/**
+ * A backfill that sets `parent` on records of `type` from an existing field (for example a
+ * watch's `title_id`), 200 records per step. Needs no cursor: it picks records still missing a
+ * parent, so it is safe to run twice.
+ */
+export function parentBackfill(name, domain, type, field) {
+  return {
+    name,
+    async step({ store }) {
+      const recs = await store.list(domain, { type, where: { parent: { exists: false }, [field]: { exists: true } }, limit: 200 });
+      await store.putMany(domain, recs.map(({ device, created_at, updated_at, ...r }) => ({ ...r, parent: r[field] })));
+      return recs.length < 200 ? { done: true } : {};
+    },
+  };
+}
 
 const PREFIX = 'backfill:';
 const DONE = 'done';
@@ -39,7 +60,8 @@ function save(db, name, value) {
  * anything is still pending. Errors are reported, not thrown: a failing backfill must never
  * take the hub down, and it is retried on a later request.
  */
-export async function runBackfills(db, { backfills = BACKFILLS, maxSteps = 3, now } = {}) {
+export async function runBackfills(db, { backfills, maxSteps = 3, now } = {}) {
+  backfills ??= await allBackfills();
   const report = { ran: [], errors: [], pending: false };
   if (!backfills.length) return report;
   const state = await states(db);
@@ -76,7 +98,7 @@ let allDone = false;
 
 /** For the Worker: run pending backfills in the background. Costs no queries once all are done. */
 export function backfillInBackground(env, ctx) {
-  if (allDone || !BACKFILLS.length) return;
+  if (allDone) return;
   const work = runBackfills(env.DB).then(
     (r) => {
       if (!r.pending) allDone = true;

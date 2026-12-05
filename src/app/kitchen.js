@@ -4,6 +4,7 @@ import { esc, copyField, COPY_SCRIPT } from '../html.js';
 import { localDate } from '../core/tools.js';
 import { recipeView, cookView } from '../domains/food/lib.js';
 import { MEALS } from '../domains/kitchen/lib.js';
+import { kitchenReads, mealPlanReport, groceryState, groceryLists, dealsReport, requestsReport, RECIPE_PAGE } from '../domains/kitchen/index.js';
 import { call, text, num, ratingSelect, hidden, fmtDay, meta, act, sectionHead, emptyState, saleTag, dateBlock, hue } from './shell.js';
 import { byAisle } from './aisles.js';
 import { createShare, listShares, revokeShare } from './shares.js';
@@ -209,13 +210,16 @@ export default {
     const today = localDate(ctx);
     const from = weekStart(url, ctx);
     const back = from !== today ? `?from=${from}` : '';
+    // The same reports the kitchen tools answer with, sharing one set of reads: recipes, deals,
+    // the pantry and the grocery list are each loaded once.
+    const reads = kitchenReads(ctx, { recipeFields: RECIPE_PAGE, catalog: true });
     const [plan, groceries, recipes, cooks, deals, requests, links] = await Promise.all([
-      call(ctx, 'kitchen_meal_plan', { since: from }),
-      call(ctx, 'kitchen_groceries', {}),
-      ctx.store.list('food', { type: 'recipe' }),
+      mealPlanReport(ctx, { since: from, until: addDays(from, 6) }, reads),
+      groceryState(ctx, reads).then(groceryLists),
+      reads.recipes(),
       ctx.store.list('food', { type: 'cook', since: addDays(today, -30), limit: 10 }),
-      call(ctx, 'kitchen_deals', { limit: 8 }),
-      call(ctx, 'kitchen_requests', {}),
+      dealsReport(ctx, { limit: 8 }, reads),
+      requestsReport(ctx),
       listShares(ctx),
     ]);
     const recipesById = new Map(recipes.map((r) => [r.id, r]));
@@ -229,8 +233,8 @@ ${openCount ? requestsSection(requests, back) : ''}
 ${planSection(plan, back, today, recipesById)}
 ${grocerySection(groceries, back)}
 ${dealsSection(deals)}
-${recipesSection(recipes, cooks.map(cookView), today, back)}
-${pantrySection((groceries.pantry || []).map((name) => ({ name, id: name })), back)}
+${recipesSection(recipes, cooks.map((c) => cookView(c, recipesById.get(c.recipe_id))), today, back)}
+${pantrySection(groceries.pantry || [], back)}
 ${sharingSection(links, back)}
 ${openCount ? '' : requestsSection(requests, back)}
 ${COPY_SCRIPT}`;

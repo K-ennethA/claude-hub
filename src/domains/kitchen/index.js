@@ -6,13 +6,23 @@
 //   plan     { date, meal: breakfast|lunch|dinner|snack, name, recipe_id?, servings?, notes? }
 //   grocery  { name, key, quantity?, checked?, for[] (recipe names it is needed for), added_by? (a share link's name) }
 //   pantry   { name, key }
-//   deal     { date (first day), valid_until, store, item, deal, price?, unit?, words } from a store's weekly ad
+//   deal     { date (first day), valid_until, store, item, deal, price?, unit?, keys[] } from a store's weekly ad
+//   sale     { store, date, valid_until, count, deals[{item, deal, price?, unit?, until?}], index{key: [i]} }
+//            one per store, written with its deals: the current deals read in one row per store
 //   request  { date, text, from (a share link's name), link_id, status: open|done|dismissed, reply? }
+//
+// Reads: the pantry, grocery list and sale records are small catalogs and are read whole; plans
+// and requests are logs, read by date window, status or link with a limit. The pages
+// (src/app/kitchen.js, shared.js) use the same report functions as the tools, sharing one set of
+// reads (kitchenReads) so nothing is loaded twice.
 import { defineTool, ToolError, localDate } from '../../core/tools.js';
 import { newId, mergeRecord } from '../../core/store.js';
 import { rankMatches } from '../food/lib.js';
 import { parseIngredient, ingredientKey, pantryCovers, addQuantity, MEALS, weekday } from './lib.js';
-import { dealWords, parsePrice, parseDealLine, dealsFor, dealLabel, currentDeals, recipeKeys, recipeOnSale, sharedIngredients, sameIngredient } from './deals.js';
+import {
+  parsePrice, parseDealLine, dealsFor, dealLabel, currentDeals, recipeKeys, recipeOnSale, sameIngredient, dealKeys, dealMatcher,
+  saleRecord, matcherFromSales, storeKey,
+} from './deals.js';
 
 const D = 'kitchen';
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -51,8 +61,47 @@ function range(args, ctx) {
   return { since, until };
 }
 
-const recipesOf = (ctx) => ctx.store.list('food', { type: 'recipe' });
-const pantryKeys = async (ctx) => (await ctx.store.list(D, { type: 'pantry' })).map((p) => p.key);
+// ---------------------------------------------------------------- shared reads
+
+/** Recipe fields for matching names, deals and shared ingredients. */
+export const RECIPE_MATCH = ['name', 'rating', 'keys'];
+/** Recipe fields a planned meal shows. */
+const RECIPE_PLAN = ['name', 'time_min', 'servings', 'rating', 'ingredients', 'keys'];
+/** Recipe fields the kitchen page shows (everything but the rating history). */
+export const RECIPE_PAGE = [
+  'name', 'cuisine', 'time_min', 'servings', 'rating', 'avg_rating', 'would_make_again', 'times_cooked', 'last_cooked', 'tags',
+  'source_url', 'notes', 'last_tweaks', 'ingredients', 'steps', 'keys',
+];
+
+/**
+ * Reads shared by the kitchen tools and pages, each run at most once. `catalog: true` (the page)
+ * loads the whole recipe catalog with `recipeFields` and answers recipesById from it; tools
+ * fetch only the recipes they need.
+ */
+export function kitchenReads(ctx, { recipeFields = RECIPE_MATCH, catalog = false } = {}) {
+  const today = localDate(ctx);
+  const memo = new Map();
+  const once = (k, f) => {
+    if (!memo.has(k)) memo.set(k, f());
+    return memo.get(k);
+  };
+  const reads = {
+    today,
+    deals: () => once('deals', () => currentDeals(ctx, today)),
+    pantry: () => once('pantry', () => ctx.store.list(D, { type: 'pantry', fields: ['name', 'key'], all: true })),
+    staples: async () => (await reads.pantry()).map((p) => p.key),
+    groceries: () => once('groceries', () => ctx.store.list(D, { type: 'grocery', all: true })),
+    recipes: () => once('recipes', () => ctx.store.list('food', { type: 'recipe', fields: recipeFields, all: true })),
+    recipesById: async (ids, fields) => {
+      if (catalog) {
+        const set = new Set(ids);
+        return (await reads.recipes()).filter((r) => set.has(r.id));
+      }
+      return ctx.store.getMany('food', ids, { fields });
+    },
+  };
+  return reads;
+}
 
 /** Ingredients that appear in two or more of these recipes: "onion: Tortas, Sopes". */
 function sharedAcross(recipes, staples) {
@@ -87,16 +136,14 @@ function planView(p) {
   return clean({ id: p.id, date: p.date, meal: p.meal, name: p.name, recipe_id: p.recipe_id, servings: p.servings, notes: p.notes });
 }
 
-/** Days from since to until with what is planned on each. */
+const byMeal = (a, b) => MEALS.indexOf(a.meal) - MEALS.indexOf(b.meal) || String(a.created_at).localeCompare(String(b.created_at));
+
+/** Days from since to until (at most about two months) with what is planned on each. */
 export async function weekPlan(ctx, since, until) {
-  const plans = await ctx.store.list(D, { type: 'plan', since, until });
+  const plans = await ctx.store.list(D, { type: 'plan', since, until, limit: 500 });
   const days = [];
   for (let d = since; d <= until; d = addDays(d, 1)) {
-    const meals = plans
-      .filter((p) => p.date === d)
-      .sort((a, b) => MEALS.indexOf(a.meal) - MEALS.indexOf(b.meal) || a.created_at.localeCompare(b.created_at))
-      .map(planView);
-    days.push({ date: d, weekday: weekday(d), meals });
+    days.push({ date: d, weekday: weekday(d), meals: plans.filter((p) => p.date === d).sort(byMeal).map(planView) });
   }
   return { since, until, days, plans };
 }
@@ -109,7 +156,7 @@ const planMeals = defineTool({
     'Put meals on the owner\'s meal plan ("plan tacos for Tuesday", "make a dinner plan for this week") or take them off. ' +
     'Each item in add: { date (YYYY-MM-DD, "today", "tomorrow" or a weekday name), meal (default dinner), recipe (a saved recipe name or id, or free text like "leftovers" or "eat out"), servings?, notes? }. ' +
     'Names are matched to saved recipes (food_save_recipe) so their ingredients reach the grocery list. To fill a week, look at food_recommend {mode:"cook"} and kitchen_meal_plan first, and vary cuisines. ' +
-    'remove takes plan entry ids (from kitchen_meal_plan). Returns what was planned and the updated days.',
+    'remove takes plan entry ids (from kitchen_meal_plan). Returns what was planned and removed, and the days they were on.',
   input: {
     add: {
       type: 'array',
@@ -132,8 +179,8 @@ const planMeals = defineTool({
     const add = args.add || [];
     const remove = asList(args.remove);
     if (!add.length && !remove.length) throw new ToolError('Pass add (meals to plan) or remove (plan entry ids).');
-    const recipes = add.length ? await recipesOf(ctx) : [];
     if (add.length > 60) throw new ToolError('Plan at most 60 meals at a time.');
+    const recipes = add.length ? await kitchenReads(ctx).recipes() : [];
     const unmatched = [];
     const toSave = [];
     for (const [i, item] of add.entries()) {
@@ -151,14 +198,15 @@ const planMeals = defineTool({
     const planned = (await ctx.store.putMany(D, toSave)).map(planView);
     let removed = [];
     if (remove.length) {
-      const ids = new Set(remove);
-      const found = (await ctx.store.list(D, { type: 'plan' })).filter((p) => ids.has(p.id));
+      const found = (await ctx.store.getMany(D, remove)).filter((p) => p.type === 'plan');
       await ctx.store.removeMany(D, found.map((p) => p.id));
       removed = found.map(planView);
     }
     if (!planned.length && !removed.length) throw new ToolError(`No plan entries with id ${remove.join(', ')}. kitchen_meal_plan lists ids.`);
-    const dates = [...planned, ...removed].map((p) => p.date).sort();
-    const { days } = await weekPlan(ctx, dates[0], dates[dates.length - 1]);
+    // The days that changed, as they are now.
+    const dates = [...new Set([...planned, ...removed].map((p) => p.date))].sort();
+    const onDays = await ctx.store.list(D, { type: 'plan', where: { date: { in: dates } }, limit: 500 });
+    const days = dates.map((d) => ({ date: d, weekday: weekday(d), meals: onDays.filter((p) => p.date === d).sort(byMeal).map(planView) }));
     return clean({
       planned,
       removed,
@@ -171,6 +219,38 @@ const planMeals = defineTool({
 
 // ---------------------------------------------------------------- kitchen_meal_plan
 
+/** Open requests from people the plan is shared with, newest first. */
+const openRequests = (ctx) => ctx.store.list(D, { type: 'request', where: { status: 'open' }, limit: 30 });
+
+/** The meal plan for since..until, as kitchen_meal_plan returns it. Used by the pages too. */
+export async function mealPlanReport(ctx, { since, until }, reads = kitchenReads(ctx)) {
+  const [{ days, plans }, requests] = await Promise.all([weekPlan(ctx, since, until), openRequests(ctx)]);
+  const ids = [...new Set(plans.map((p) => p.recipe_id).filter(Boolean))];
+  const recipes = {};
+  let shared;
+  if (ids.length) {
+    const [planned, deals, staples] = await Promise.all([reads.recipesById(ids, RECIPE_PLAN), reads.deals(), reads.staples()]);
+    for (const r of planned) {
+      const onSale = recipeOnSale(r, deals, staples);
+      recipes[r.id] = clean({
+        name: r.name, time_min: r.time_min, servings: r.servings, rating: r.rating, ingredients: r.ingredients,
+        on_sale: onSale.map((s) => `${s.ingredient} (${s.deal}, ${s.item})`),
+      });
+    }
+    shared = sharedAcross(planned, staples);
+  }
+  return clean({
+    since,
+    until,
+    days,
+    open_dinners: days.filter((d) => !d.meals.some((m) => m.meal === 'dinner')).map((d) => `${d.weekday} ${d.date}`),
+    recipes,
+    shared_ingredients: shared,
+    open_requests: requests.map(requestView),
+    note: requests.length ? 'open_requests come from people the owner shared the plan with: mention them, and resolve them with kitchen_requests once handled.' : undefined,
+  });
+}
+
 const mealPlan = defineTool({
   name: 'kitchen_meal_plan',
   description:
@@ -181,44 +261,15 @@ const mealPlan = defineTool({
     until: { type: 'string', description: 'Last day. Default 6 days after since.' },
   },
   readOnly: true,
-  handler: async (args, ctx) => {
-    const { since, until } = range(args, ctx);
-    const { days, plans } = await weekPlan(ctx, since, until);
-    const ids = new Set(plans.map((p) => p.recipe_id).filter(Boolean));
-    const recipes = {};
-    let shared;
-    if (ids.size) {
-      const [all, deals, staples] = await Promise.all([recipesOf(ctx), currentDeals(ctx, localDate(ctx)), pantryKeys(ctx)]);
-      const planned = all.filter((r) => ids.has(r.id));
-      for (const r of planned) {
-        const onSale = recipeOnSale(r, deals, staples);
-        recipes[r.id] = clean({
-          name: r.name, time_min: r.time_min, servings: r.servings, rating: r.rating, ingredients: r.ingredients,
-          on_sale: onSale.map((s) => `${s.ingredient} (${s.deal}, ${s.item})`),
-        });
-      }
-      shared = sharedAcross(planned, staples);
-    }
-    const requests = (await ctx.store.list(D, { type: 'request' })).filter((r) => r.status === 'open').map(requestView);
-    return clean({
-      since,
-      until,
-      days,
-      open_dinners: days.filter((d) => !d.meals.some((m) => m.meal === 'dinner')).map((d) => `${d.weekday} ${d.date}`),
-      recipes,
-      shared_ingredients: shared,
-      open_requests: requests,
-      note: requests.length ? 'open_requests come from people the owner shared the plan with: mention them, and resolve them with kitchen_requests once handled.' : undefined,
-    });
-  },
+  handler: async (args, ctx) => mealPlanReport(ctx, range(args, ctx)),
 });
 
 // ---------------------------------------------------------------- kitchen_groceries
 
-function groceryView(g, deals = []) {
+function groceryView(g, deals) {
   return clean({
     id: g.id, name: g.name, quantity: g.quantity, checked: g.checked || undefined, for: g.for, added_by: g.added_by,
-    on_sale: g.checked ? undefined : dealsFor(g.key, deals).slice(0, 2).map((d) => `${dealLabel(d)} (${d.item})`),
+    on_sale: g.checked || !deals ? undefined : dealsFor(g.key, deals).slice(0, 2).map((d) => `${dealLabel(d)} (${d.item})`),
   });
 }
 
@@ -228,17 +279,37 @@ function findItem(items, text) {
   return items.find((g) => g.id === t) || items.find((g) => g.key === key) || items.find((g) => key && g.key.includes(key));
 }
 
-export async function groceryState(ctx) {
-  const [items, pantry, deals] = await Promise.all([ctx.store.list(D, { type: 'grocery' }), ctx.store.list(D, { type: 'pantry' }), currentDeals(ctx, localDate(ctx))]);
-  const byName = (a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+/** The grocery list, pantry and current deals, read once. */
+export async function groceryState(ctx, reads = kitchenReads(ctx)) {
+  const [items, pantry, deals] = await Promise.all([reads.groceries(), reads.pantry(), reads.deals()]);
+  return { items: [...items], pantryRecs: [...pantry], deals };
+}
+
+const byName = (a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+
+/** The list as the pages show it: every item with its id, who it is for and its deals. */
+export function groceryLists({ items, pantryRecs, deals }) {
   return {
-    items,
     to_buy: items.filter((g) => !g.checked).sort(byName).map((g) => groceryView(g, deals)),
     in_cart: items.filter((g) => g.checked).sort(byName).map((g) => groceryView(g)),
-    pantry: pantry.sort(byName).map((p) => ({ id: p.id, name: p.name })),
-    pantryRecs: pantry,
+    pantry: [...pantryRecs].sort(byName).map((p) => ({ id: p.id, name: p.name })),
   };
 }
+
+/** The list as kitchen_groceries returns it: short rows, with the best current deal as `sale`. */
+function groceryAnswer({ items, pantryRecs, deals }) {
+  const row = (g) => {
+    const [d] = dealsFor(g.key, deals);
+    return clean({ id: g.id, name: g.name, qty: g.quantity, sale: d ? dealLabel(d) : undefined });
+  };
+  return {
+    to_buy: items.filter((g) => !g.checked).sort(byName).map(row),
+    in_cart: items.filter((g) => g.checked).sort(byName).map((g) => g.name),
+    pantry: [...pantryRecs].sort(byName).map((p) => p.name),
+  };
+}
+
+const WRITE_ARGS = ['add', 'from_plan', 'check', 'uncheck', 'remove', 'clear_checked', 'pantry_add', 'pantry_remove'];
 
 const groceries = defineTool({
   name: 'kitchen_groceries',
@@ -246,7 +317,9 @@ const groceries = defineTool({
     'The owner\'s grocery list and pantry staples. With no arguments, returns the list. ' +
     'from_plan: true adds the ingredients of every saved recipe on the meal plan (default today + 6 days, or since/until), grouping the same ingredient and skipping pantry staples and things already on the list. ' +
     'add: items to buy ("milk", "2 lb chicken thighs"). check / uncheck: items picked up (names or ids). remove: take items off. clear_checked: true removes picked-up items after shopping. ' +
-    'pantry_add / pantry_remove: staples they always have (salt, olive oil, rice), which are left off lists built from the plan. Returns { to_buy, in_cart, pantry } plus what changed.',
+    'pantry_add / pantry_remove: staples they always have (salt, olive oil, rice), which are left off lists built from the plan. ' +
+    'With no arguments it returns the list: to_buy ({id, name, qty, sale: the best current store deal}), in_cart (names) and pantry (names); kitchen_deals shows the deals\' ad text. ' +
+    'With changes it returns what changed and the list\'s counts (call again with no arguments to show the list). check/uncheck/remove take names or ids.',
   input: {
     add: { type: ['array', 'string'], items: { type: 'string' }, description: 'Items to buy, with amounts if known' },
     from_plan: { type: 'boolean', description: 'Add ingredients from the planned recipes' },
@@ -261,9 +334,11 @@ const groceries = defineTool({
   },
   handler: async (args, ctx) => {
     const changes = {};
-    let state = await groceryState(ctx);
+    const reads = kitchenReads(ctx);
+    const state = await groceryState(ctx, reads);
     // Changes are made in memory and written at the end in two batched queries, so a long
-    // list (a week of recipes) stays inside D1's per-request query limit.
+    // list (a week of recipes) stays inside D1's per-request query limit. The answer is built
+    // from the same in-memory state, so nothing is read twice.
     const writes = new Map();
     const removes = new Set();
     const stage = (rec) => {
@@ -311,9 +386,10 @@ const groceries = defineTool({
 
     if (args.from_plan) {
       const { since, until } = range(args, ctx);
-      const [week, allRecipes] = await Promise.all([weekPlan(ctx, since, until), recipesOf(ctx)]);
-      const plans = week.plans.sort((a, b) => a.date.localeCompare(b.date) || a.created_at.localeCompare(b.created_at));
-      const recipes = new Map(allRecipes.map((r) => [r.id, r]));
+      const week = await weekPlan(ctx, since, until);
+      const plans = week.plans.sort((a, b) => a.date.localeCompare(b.date) || String(a.created_at).localeCompare(String(b.created_at)));
+      const ids = [...new Set(plans.map((p) => p.recipe_id).filter(Boolean))];
+      const recipes = new Map((await reads.recipesById(ids, ['name', 'ingredients'])).map((r) => [r.id, r]));
       const fromPlan = { since, until, added: [], skipped_pantry: [], without_ingredients: [] };
       const seen = new Set();
       for (const p of plans) {
@@ -329,14 +405,14 @@ const groceries = defineTool({
           const parsed = parseIngredient(line);
           if (!parsed.key) continue;
           if (pantryCovers(staples(), parsed.key)) {
-            fromPlan.skipped_pantry.push(parsed.name);
+            if (!fromPlan.skipped_pantry.includes(parsed.name)) fromPlan.skipped_pantry.push(parsed.name);
             continue;
           }
           const what = upsert(parsed, r.name);
           if (what !== 'skipped') fromPlan.added.push(parsed.quantity ? `${parsed.quantity} ${parsed.name}` : parsed.name);
         }
       }
-      fromPlan.repeated_recipes = plans.filter((p, i) => p.recipe_id && plans.findIndex((q) => q.recipe_id === p.recipe_id) !== i).map((p) => p.name);
+      fromPlan.repeated_recipes = [...new Set(plans.filter((p, i) => p.recipe_id && plans.findIndex((q) => q.recipe_id === p.recipe_id) !== i).map((p) => p.name))];
       fromPlan.free_text_meals = plans.filter((p) => !p.recipe_id).map((p) => p.name);
       changes.from_plan = clean(fromPlan);
       if (!plans.length) changes.from_plan.note = 'Nothing is planned in that period. Plan meals with kitchen_plan_meals first.';
@@ -378,18 +454,22 @@ const groceries = defineTool({
         drop(g.id);
         (changes.cleared ||= []).push(g.name);
       }
+      state.items = state.items.filter((x) => !x.checked);
     }
 
     await ctx.store.putMany(D, [...writes.values()]);
     await ctx.store.removeMany(D, [...removes]);
-    state = await groceryState(ctx);
-    return clean({ ...changes, to_buy: state.to_buy, in_cart: state.in_cart, pantry: state.pantry.map((p) => p.name) });
+    const list = groceryAnswer(state);
+    if (!WRITE_ARGS.some((k) => args[k] !== undefined)) return clean(list);
+    // A change answers with what changed and the list's size, not the whole list again.
+    return clean({
+      ...changes,
+      list: { to_buy: list.to_buy.length, on_sale: list.to_buy.filter((g) => g.sale).length, in_cart: list.in_cart.length },
+    });
   },
 });
 
 // ---------------------------------------------------------------- deals
-
-const storeKey = (s) => String(s ?? '').trim().toLowerCase();
 
 const saveDeals = defineTool({
   name: 'kitchen_save_deals',
@@ -413,21 +493,26 @@ const saveDeals = defineTool({
     const from = planDate(args.valid_from, ctx, 'valid_from');
     const until = args.valid_until ? planDate(args.valid_until, ctx, 'valid_until') : addDays(from, 6);
     if (until < from) throw new ToolError(`valid_until (${until}) is before valid_from (${from})`);
+    const reads = kitchenReads(ctx);
+    const today = reads.today;
 
-    let replaced = 0;
-    if (args.replace !== false) {
-      const old = (await ctx.store.list(D, { type: 'deal' })).filter((d) => storeKey(d.store) === storeKey(store));
-      replaced = await ctx.store.removeMany(D, old.map((d) => d.id));
-    }
-    await ctx.store.putMany(D, lines.map(({ item, deal }) => clean({
+    // This store's earlier deals: replaced, or (replace: false) kept while they still run.
+    const old = await ctx.store.list(D, { type: 'deal', where: { store: { eqi: store } }, all: true });
+    const keep = args.replace === false ? old.filter((d) => !d.valid_until || d.valid_until >= today) : [];
+    const gone = old.filter((d) => !keep.includes(d));
+    const replaced = await ctx.store.removeMany(D, gone.map((d) => d.id));
+    const fresh = lines.map(({ item, deal }) => clean({
       id: newId('dl_'), type: 'deal', date: from, valid_until: until, store, item: item.slice(0, 160), deal: deal.slice(0, 120),
-      ...parsePrice(deal), words: dealWords(item),
-    })));
-    const today = localDate(ctx);
-    const deals = await currentDeals(ctx, today);
-    const [recipes, staples] = await Promise.all([recipesOf(ctx), pantryKeys(ctx)]);
+      ...parsePrice(deal), keys: dealKeys(item.slice(0, 160)),
+    }));
+    // The deals and the store's sale index in one batch.
+    const sale = saleRecord(store, [...fresh, ...keep]);
+    await ctx.store.putMany(D, [...fresh, sale]);
+
+    const [recipes, staples] = await Promise.all([reads.recipes(), reads.staples()]);
+    const deals = matcherFromSales([sale], today);
     const onSale = recipes
-      .map((r) => ({ name: r.name, on_sale: recipeOnSale(r, deals.filter((d) => storeKey(d.store) === storeKey(store)), staples) }))
+      .map((r) => ({ name: r.name, on_sale: recipeOnSale(r, deals, staples) }))
       .filter((r) => r.on_sale.length)
       .sort((a, b) => b.on_sale.length - a.on_sale.length)
       .slice(0, 10)
@@ -436,51 +521,67 @@ const saveDeals = defineTool({
   },
 });
 
+/** Keep only deals passing `pred` in a matcher. */
+function filterMatcher(m, pred) {
+  const deals = m.deals.filter(pred);
+  const keep = new Set(deals);
+  const byKey = new Map();
+  for (const [k, list] of m.byKey) {
+    const l = list.filter((d) => keep.has(d));
+    if (l.length) byKey.set(k, l);
+  }
+  return { deals, byKey, stores: dealMatcher(deals).stores };
+}
+
+/** Current deals matched to recipes and the grocery list, as kitchen_deals returns it. Used by the page too. */
+export async function dealsReport(ctx, args = {}, reads = kitchenReads(ctx)) {
+  const limit = args.limit ?? 15;
+  let deals = await reads.deals();
+  if (args.store) deals = filterMatcher(deals, (d) => storeKey(d.store).includes(storeKey(args.store)));
+  if (!deals.deals.length) {
+    return { stores: [], note: args.store ? `No current deals saved for ${args.store}.` : 'No current deals saved. Read a store\'s weekly ad (in a browser) and save it with kitchen_save_deals.' };
+  }
+  const [recipes, staples, items] = await Promise.all([reads.recipes(), reads.staples(), reads.groceries()]);
+  const ranked = recipes
+    .map((r) => ({ r, on_sale: recipeOnSale(r, deals, staples) }))
+    .filter((x) => x.on_sale.length)
+    .sort((a, b) => b.on_sale.length - a.on_sale.length || (b.r.rating ?? 0) - (a.r.rating ?? 0));
+  const recipesOnSale = ranked
+    .slice(0, limit)
+    .map((x) => clean({ name: x.r.name, rating: x.r.rating, on_sale: x.on_sale.map((s) => `${s.ingredient} (${s.deal}, ${s.item})`) }));
+  const view = (d) => clean({ store: d.store, item: d.item, deal: d.deal, valid_until: d.valid_until });
+  let matching;
+  if (args.query) matching = dealsFor(ingredientKey(args.query) || args.query, deals).slice(0, limit).map(view);
+  else if (args.store) matching = deals.deals.slice(0, limit).map(view);
+  const groceriesOnSale = [];
+  for (const g of items.filter((x) => !x.checked).sort(byName)) {
+    const [d] = dealsFor(g.key, deals);
+    if (d) groceriesOnSale.push(`${g.name}: ${dealLabel(d)} (${d.item})`);
+  }
+  return clean({
+    stores: deals.stores,
+    query_deals: matching,
+    recipes_on_sale: recipesOnSale,
+    recipes_on_sale_total: ranked.length > recipesOnSale.length ? ranked.length : undefined,
+    shared_ingredients: sharedAcross(ranked.slice(0, 6).map((x) => x.r), staples),
+    groceries_on_sale: groceriesOnSale.slice(0, limit),
+    groceries_on_sale_total: groceriesOnSale.length > limit ? groceriesOnSale.length : undefined,
+  });
+}
+
 const dealsTool = defineTool({
   name: 'kitchen_deals',
   description:
     'This week\'s saved store deals, matched to the owner\'s recipes and grocery list ("what\'s on sale?", "what should we cook with this week\'s deals?", "where is chicken cheapest?"). ' +
-    'Returns which stores have deals and until when, saved recipes ranked by how many ingredients are on sale, grocery items on sale, and, with query or store, the matching deals. ' +
+    'Returns which stores have deals and until when, saved recipes ranked by how many ingredients are on sale, grocery items on sale (best deal each), and, with query or store, the matching deals. Lists show the first `limit`, with a *_total when there are more. ' +
     'Matching is by words, so check the deal text before calling something a match. Deals are saved with kitchen_save_deals. When suggesting meals, also say which ingredients they share with each other so one shop covers several meals.',
   input: {
     query: { type: 'string', description: 'An ingredient or item to look up, e.g. "chicken thighs"' },
     store: { type: 'string', description: 'Only this store' },
-    limit: { type: 'integer', minimum: 1, maximum: 60, description: 'Max deals and recipes listed. Default 15' },
+    limit: { type: 'integer', minimum: 1, maximum: 60, description: 'Max deals, recipes and grocery items listed. Default 15' },
   },
   readOnly: true,
-  handler: async (args, ctx) => {
-    const today = localDate(ctx);
-    const limit = args.limit ?? 15;
-    let deals = await currentDeals(ctx, today);
-    if (args.store) deals = deals.filter((d) => storeKey(d.store).includes(storeKey(args.store)));
-    const stores = [];
-    for (const d of deals) {
-      const s = stores.find((x) => storeKey(x.store) === storeKey(d.store));
-      if (s) s.deals++;
-      else stores.push({ store: d.store, deals: 1, valid_until: d.valid_until });
-    }
-    if (!deals.length) {
-      return { stores: [], note: args.store ? `No current deals saved for ${args.store}.` : 'No current deals saved. Read a store\'s weekly ad (in a browser) and save it with kitchen_save_deals.' };
-    }
-    const [recipes, staples, state] = await Promise.all([recipesOf(ctx), pantryKeys(ctx), groceryState(ctx)]);
-    const recipesOnSale = recipes
-      .map((r) => ({ r, on_sale: recipeOnSale(r, deals, staples) }))
-      .filter((x) => x.on_sale.length)
-      .sort((a, b) => b.on_sale.length - a.on_sale.length || (b.r.rating ?? 0) - (a.r.rating ?? 0))
-      .slice(0, limit)
-      .map((x) => clean({ name: x.r.name, rating: x.r.rating, on_sale: x.on_sale.map((s) => `${s.ingredient} (${s.deal}, ${s.item})`) }));
-    const view = (d) => clean({ store: d.store, item: d.item, deal: d.deal, valid_until: d.valid_until });
-    let matching;
-    if (args.query) matching = dealsFor(ingredientKey(args.query) || args.query, deals).slice(0, limit).map(view);
-    else if (args.store) matching = deals.slice(0, limit).map(view);
-    return clean({
-      stores,
-      query_deals: matching,
-      recipes_on_sale: recipesOnSale,
-      shared_ingredients: sharedAcross(recipesOnSale.map((x) => recipes.find((r) => r.name === x.name)).slice(0, 6), staples),
-      groceries_on_sale: state.to_buy.filter((g) => g.on_sale).map((g) => ({ name: g.name, on_sale: g.on_sale })),
-    });
-  },
+  handler: async (args, ctx) => dealsReport(ctx, args),
 });
 
 // ---------------------------------------------------------------- requests
@@ -489,14 +590,23 @@ const dealsTool = defineTool({
 export async function addRequest(ctx, text, link) {
   const t = String(text ?? '').trim().slice(0, 500);
   if (!t) throw new ToolError('Write what you would like changed.');
-  const open = (await ctx.store.list(D, { type: 'request' })).filter((r) => r.status === 'open' && r.link_id === link.id);
-  if (open.length >= 30) throw new ToolError('There are already 30 open requests from this link. Wait for some to be answered.');
+  const open = await ctx.store.count(D, { type: 'request', where: { status: 'open', link_id: link.id } });
+  if (open >= 30) throw new ToolError('There are already 30 open requests from this link. Wait for some to be answered.');
   return ctx.store.put(D, { id: newId('rq_'), type: 'request', date: localDate(ctx), text: t, from: link.name, link_id: link.id, status: 'open' });
 }
 
 /** Requests sent through one share link, newest first. */
 export async function requestsFrom(ctx, linkId) {
-  return (await ctx.store.list(D, { type: 'request' })).filter((r) => r.link_id === linkId).slice(0, 10).map(requestView);
+  return (await ctx.store.list(D, { type: 'request', where: { link_id: linkId }, limit: 10 })).map(requestView);
+}
+
+/** Open requests and the last few resolved, as kitchen_requests returns them. Used by the page too. */
+export async function requestsReport(ctx) {
+  const [open, resolved] = await Promise.all([
+    openRequests(ctx),
+    ctx.store.list(D, { type: 'request', where: { status: { in: ['done', 'dismissed'] } }, limit: 5 }),
+  ]);
+  return clean({ open: open.map(requestView), recently_resolved: resolved.map(requestView) });
 }
 
 const requestsTool = defineTool({
@@ -513,27 +623,50 @@ const requestsTool = defineTool({
     },
   },
   handler: async (args, ctx) => {
-    const resolved = [];
-    for (const [i, r] of (args.resolve || []).entries()) {
-      const rec = await ctx.store.get(D, String(r?.id ?? ''));
+    const asked = args.resolve || [];
+    const found = new Map((await ctx.store.getMany(D, asked.map((r) => String(r?.id ?? '')))).map((r) => [r.id, r]));
+    const next = asked.map((r, i) => {
+      const rec = found.get(String(r?.id ?? ''));
       if (!rec || rec.type !== 'request') throw new ToolError(`resolve[${i}]: no request with id ${r?.id}`);
       const status = r.status || 'done';
       if (!['done', 'dismissed', 'open'].includes(status)) throw new ToolError(`resolve[${i}].status must be done, dismissed or open`);
       const reply = r.reply === undefined ? undefined : String(r.reply).trim().slice(0, 500) || null;
-      resolved.push(requestView(await ctx.store.patch(D, rec.id, clean({ status, reply }))));
-    }
-    const all = await ctx.store.list(D, { type: 'request' });
-    return clean({
-      resolved: resolved.length ? resolved : undefined,
-      open: all.filter((r) => r.status === 'open').map(requestView),
-      recently_resolved: all.filter((r) => r.status !== 'open').slice(0, 5).map(requestView),
+      return mergeRecord(rec, clean({ status, reply }));
     });
+    const resolved = (await ctx.store.putMany(D, next)).map(requestView);
+    return clean({ resolved, ...(await requestsReport(ctx)) });
   },
 });
+
+// ---------------------------------------------------------------- backfills
+
+/** Match keys on deals saved before deals had them. */
+const dealKeysBackfill = {
+  name: 'kitchen-deal-keys',
+  async step({ store }) {
+    const recs = await store.list(D, { type: 'deal', where: { keys: { exists: false } }, limit: 200 });
+    await store.putMany(D, recs.map(({ device, created_at, updated_at, ...r }) => ({ ...r, keys: dealKeys(r.item) })));
+    return recs.length < 200 ? { done: true } : {};
+  },
+};
+
+/** One sale record per store from its saved deals, one store per step. Rebuilding is idempotent. */
+const saleIndexBackfill = {
+  name: 'kitchen-sale-index',
+  async step({ store }, cursor) {
+    const stores = [...new Set((await store.group(D, { type: 'deal', by: 'store' })).map((g) => storeKey(g.key)).filter(Boolean))].sort();
+    const i = cursor?.i ?? 0;
+    if (i >= stores.length) return { done: true };
+    const deals = await store.list(D, { type: 'deal', where: { store: { eqi: stores[i] } }, all: true });
+    if (deals.length) await store.putMany(D, [saleRecord(deals[0].store, deals)]);
+    return i + 1 >= stores.length ? { done: true } : { cursor: { i: i + 1 } };
+  },
+};
 
 export default {
   name: 'kitchen',
   description:
     'Cooking at home: a meal plan (kitchen_plan_meals, kitchen_meal_plan), a grocery list from it that skips pantry staples (kitchen_groceries), store deals matched to recipes (kitchen_save_deals, kitchen_deals), and requests from people the plan is shared with (kitchen_requests). Recipes live in food.',
   tools: [planMeals, mealPlan, groceries, saveDeals, dealsTool, requestsTool],
+  backfills: [dealKeysBackfill, saleIndexBackfill],
 };

@@ -360,7 +360,7 @@ test('history: default 30 days in owner tz, kinds, place filter', async () => {
 
   const week = await call(ctx, 'food_history', { days: 7, kind: 'out' });
   assert.equal(week.since, '2026-11-25');
-  assert.deepEqual(week.entries.map((e) => e.place_name), ['Lotus Thai']);
+  assert.deepEqual(week.entries.map((e) => e.place), ['Lotus Thai']);
 
   const all = await call(ctx, 'food_history', { since: '2026-01-01', place: 'pho hoa' });
   assert.equal(all.count, 2);
@@ -379,10 +379,12 @@ test('update: rename propagates, status, rating correction, visit date, bad fiel
   const ren = await call(ctx, 'food_update', { name: 'ramen place downtown', kind: 'place', new_name: 'Ramen Nagi', new_area: 'Downtown', add_tags: 'late night' });
   assert.equal(ren.updated.name, 'Ramen Nagi');
   assert.equal(ren.updated.area, 'Downtown');
+  // A rename writes one record; visits and dishes show the live name.
   const dish = (await ctx.store.list('food', { type: 'dish' }))[0];
-  assert.equal(dish.place_name, 'Ramen Nagi');
-  const visit = await ctx.store.get('food', v.visit.id);
-  assert.equal(visit.place_name, 'Ramen Nagi');
+  assert.equal((await call(ctx, 'food_get', { id: v.visit.id })).visit.place_name, 'Ramen Nagi');
+  assert.equal((await call(ctx, 'food_get', { id: dish.id })).dish.place_name, 'Ramen Nagi');
+  assert.equal((await call(ctx, 'food_history', {})).entries[0].place, 'Ramen Nagi');
+  assert.equal((await call(ctx, 'food_search', { kind: 'dish', query: 'tonkotsu' })).results[0].place, 'Ramen Nagi');
 
   const fixed = await call(ctx, 'food_update', { id: dish.id, rating: 8.5, would_order_again: true });
   assert.equal(fixed.updated.rating, 8.5);
@@ -452,7 +454,7 @@ test('recommend: shape, hard filters, soft boosts, recent repeats', async () => 
   const lotus = r.places.favorites.find((p) => p.name === 'Lotus Thai');
   assert.equal(lotus.recent, true);
   assert.equal(lotus.days_since, 3);
-  assert.deepEqual(lotus.go_to_dishes.map((d) => d.name), ['Khao Soi']);
+  assert.deepEqual(lotus.go_to_dishes, ['Khao Soi 9']);
   assert.equal(names[0], 'Phở Hòa', 'recently visited favorite is pushed down');
   assert.deepEqual(r.places.wishlist.map((p) => p.name), ['Ramen Nagi']);
   assert.ok(r.recipes.untried.some((x) => x.name === 'Miso Soup'));
@@ -501,4 +503,58 @@ test('get: place details include dishes and visits', async () => {
   const visit = await call(ctx, 'food_get', { id: v.visit.id });
   assert.equal(visit.visit.place_name, 'Lotus Thai');
   await assert.rejects(call(ctx, 'food_get', {}), /Pass id/);
+});
+
+/** Runs backfills to the end, as an existing hub does after a deploy. */
+async function runToEnd(ctx, backfills) {
+  const { runBackfills } = await import('../../core/backfill.js');
+  for (let i = 0; i < 50; i++) {
+    const r = await runBackfills(ctx.store.db, { backfills, maxSteps: 1 });
+    assert.deepEqual(r.errors, []);
+    if (!r.pending) return;
+  }
+  throw new Error('backfills did not finish');
+}
+
+test('backfills rebuild parents and recipe keys exactly as logging writes them', async () => {
+  const ctx = testContext();
+  await seed(ctx);
+  await call(ctx, 'food_rate_dish', { dish: "Mom's lasagna", place: 'home', rating: 10 });
+  await call(ctx, 'food_rate_dish', { dish: 'Pho Tai', place: 'pho hoa', rating: 8 });
+  const logged = new Map((await ctx.store.list('food', { all: true })).map((r) => [r.id, r]));
+  const derived = (r) => ({ parent: r.parent, keys: r.keys });
+  // Every visit, place dish and cook has its parent; every recipe its keys.
+  for (const r of logged.values()) {
+    if (r.type === 'visit' || (r.type === 'dish' && r.place_id)) assert.equal(r.parent, r.place_id, r.id);
+    if (r.type === 'cook') assert.equal(r.parent, r.recipe_id, r.id);
+    if (r.type === 'dish' && r.source === 'home') assert.equal(r.parent, undefined);
+    if (r.type === 'recipe') assert.ok(Array.isArray(r.keys), r.name);
+  }
+  assert.deepEqual(logged.get([...logged.values()].find((r) => r.name === 'Weeknight Pad Thai').id).keys, ['rice noodle', 'tamarind', 'shrimp']);
+
+  // An old hub: the same records without the derived fields.
+  await ctx.store.putMany('food', [...logged.values()].map(({ device, created_at, updated_at, parent, keys, ...r }) => r));
+  await runToEnd(ctx, domain.backfills);
+  for (const r of await ctx.store.list('food', { all: true })) assert.deepEqual(derived(r), derived(logged.get(r.id)), `${r.type} ${r.id}`);
+
+  // Safe to run again.
+  await runToEnd(ctx, domain.backfills.map((b) => ({ ...b, name: `${b.name}-again` })));
+  for (const r of await ctx.store.list('food', { all: true })) assert.deepEqual(derived(r), derived(logged.get(r.id)));
+});
+
+test('reads stay bounded: a place reads its own dishes and visits, renames write one record', async () => {
+  const ctx = testContext();
+  await seed(ctx);
+  const pho = (await call(ctx, 'food_favorites', { place: 'pho hoa' })).place;
+  for (let i = 0; i < 30; i++) await call(ctx, 'food_log_visit', { place: pho.id, date: `2026-0${1 + (i % 9)}-1${i % 10}`, dishes: [{ name: 'pho tai', rating: 8 }] });
+  const q0 = ctx.queries();
+  await call(ctx, 'food_update', { id: pho.id, new_name: 'Pho Hoa Downtown' });
+  assert.ok(ctx.queries() - q0 <= 3, 'rename: find it, write it');
+  const get = await call(ctx, 'food_get', { id: pho.id });
+  assert.equal(get.recent_visits.length, 5);
+  assert.ok(get.recent_visits.every((v) => v.place_name === 'Pho Hoa Downtown'));
+  const hist = await call(ctx, 'food_history', { since: '2026-01-01', limit: 5 });
+  assert.equal(hist.entries.length, 5);
+  assert.equal(hist.count, hist.summary.meals_out + hist.summary.meals_home);
+  assert.match(hist.more, /showing 5 of/);
 });

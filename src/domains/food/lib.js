@@ -363,17 +363,20 @@ export function recipeView(r, { full = false } = {}) {
   });
 }
 
-export function visitView(v) {
+// place_name / recipe_name on visits, dishes and cooks are a snapshot from when they were logged;
+// views take the live place or recipe (when the caller has it) so a rename shows everywhere.
+
+export function visitView(v, place) {
   return clean({
-    id: v.id, kind: 'visit', date: v.date, place_id: v.place_id, place_name: v.place_name, place_area: v.place_area,
+    id: v.id, kind: 'visit', date: v.date, place_id: v.place_id, place_name: place?.name ?? v.place_name, place_area: place ? place.area : v.place_area,
     dishes: (v.dishes || []).map((d) => clean({ name: d.name, said_as: d.said_as, rating: d.rating, would_order_again: d.would_order_again, notes: d.notes, dish_id: d.dish_id })),
     rating: v.rating, companions: v.companions, occasion: v.occasion, how: v.how, spend: v.spend, notes: v.notes,
   });
 }
 
-export function cookView(c) {
+export function cookView(c, recipe) {
   return clean({
-    id: c.id, kind: 'cooked', date: c.date, recipe_id: c.recipe_id, recipe_name: c.recipe_name, rating: c.rating,
+    id: c.id, kind: 'cooked', date: c.date, recipe_id: c.recipe_id, recipe_name: recipe?.name ?? c.recipe_name, rating: c.rating,
     would_make_again: c.would_make_again, tweaks: c.tweaks, notes: c.notes, companions: c.companions,
   });
 }
@@ -382,8 +385,8 @@ export function viewOf(rec, opts) {
   if (rec.type === 'place') return placeView(rec);
   if (rec.type === 'dish') return dishView(rec, opts?.place);
   if (rec.type === 'recipe') return recipeView(rec, opts);
-  if (rec.type === 'visit') return visitView(rec);
-  if (rec.type === 'cook') return cookView(rec);
+  if (rec.type === 'visit') return visitView(rec, opts?.place);
+  if (rec.type === 'cook') return cookView(rec, opts?.recipe);
   return rec;
 }
 

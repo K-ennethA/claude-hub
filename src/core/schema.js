@@ -48,6 +48,11 @@ CREATE TABLE IF NOT EXISTS hub_keys (
 CREATE INDEX IF NOT EXISTS idx_records_when ON records (domain, type, COALESCE(date, created_at));
 CREATE INDEX IF NOT EXISTS idx_records_timeline ON records (COALESCE(date, created_at));`,
   },
+  {
+    name: '0004_reads.sql',
+    sql: `
+CREATE INDEX IF NOT EXISTS idx_records_parent ON records (domain, json_extract(data, '$.parent')) WHERE json_extract(data, '$.parent') IS NOT NULL;`,
+  },
 ];
 
 /** Statements of a migration file: comments removed, split on `;`. Enough for our plain DDL. */

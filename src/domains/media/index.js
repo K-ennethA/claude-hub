@@ -4,16 +4,23 @@
 // Records (domain 'media'):
 //   title  { name, kind: movie|tv, year?, genres[], tags[], creators[], cast[], platform?, status,
 //            rating? (0-10), progress? {season, episode?, season_done?}, seasons?, runtime_min?,
-//            priority? high|normal|low, added_from?, notes?, added_date, started_date?, finished_date? }
-//   watch  { date, title_id, title_name, kind, season?, episode?, episodes?, finished_season?,
-//            finished?, rating?, rewatch?, with_whom?, notes? }
-// A title's last-watched date and watch count are computed from its watch records.
+//            priority? high|normal|low, added_from?, notes?, added_date, started_date?, finished_date?, date_estimated? }
+//            date_estimated: true when finished_date is a guess (the intake page's "seen it recently"). A title seen
+//            before the owner used the hub has no finished_date and the tag SEEN_BEFORE_HUB; neither logs a watch.
+//            watch_count?, last_watched?   (running totals, see below)
+//   watch  { date, parent (= title_id), title_id, title_name, kind, season?, episode?, episodes?,
+//            finished_season?, finished?, rating?, rewatch?, with_whom?, notes? }
+//
+// Titles are a catalog (loaded whole); watches are a log (read by date window, limit, parent, or
+// totals in SQL). A title keeps running totals of its watches, `watch_count` and `last_watched`,
+// updated in the same putMany as the watch write; the `media-title-totals` backfill rebuilds them.
+import { parentBackfill } from '../../core/backfill.js';
 import { defineTool, ToolError, localDate } from '../../core/tools.js';
 import { search } from '../../core/search.js';
-import { newId } from '../../core/store.js';
+import { newId, mergeRecord } from '../../core/store.js';
 import {
   resolveTitle, nameScore, canonGenre, toList, genreMatches, platformKey, parseDay, addDays, daysBetween,
-  checkRating, checkYear, prune, progressKey, progressLabel, nextUp, normalizeName,
+  checkRating, checkYear, prune, progressKey, progressLabel, nextUp, normalizeName, AUTO_MATCH,
 } from './util.js';
 
 const D = 'media';
@@ -22,25 +29,28 @@ const PRIORITIES = ['high', 'normal', 'low'];
 
 // ---------------------------------------------------------------- loading and views
 
-async function loadTitles(ctx) {
-  return ctx.store.list(D, { type: 'title' });
+async function loadTitles(ctx, fields) {
+  return ctx.store.list(D, { type: 'title', all: true, fields });
 }
 
-async function loadAll(ctx) {
-  const [titles, watches] = await Promise.all([loadTitles(ctx), ctx.store.list(D, { type: 'watch' })]);
-  const info = new Map(); // title_id -> { last, count, dates[] }
-  for (const w of watches) {
-    let i = info.get(w.title_id);
-    if (!i) info.set(w.title_id, (i = { last: undefined, count: 0, dates: [] }));
-    i.count++;
-    i.dates.push(w.date);
-    if (!i.last || w.date > i.last) i.last = w.date;
-  }
-  return { titles, watches, info };
+/** Store a title with changes merged in (one query; patch() would read it again first). */
+function saveTitle(ctx, title, changes) {
+  return ctx.store.put(D, mergeRecord(title, changes));
 }
 
-function view(t, info) {
-  const i = info instanceof Map ? info.get(t.id) : info;
+/** Episodes in a group() row of watches: `episodes` where known, else 1 per watch. */
+function episodesOf(row) {
+  const sum = row.sum?.episodes ?? 0;
+  const known = row.avg?.episodes ? Math.round(sum / row.avg.episodes) : 0;
+  return sum + (row.count - known);
+}
+
+/** Running totals of one title, from its watches. Used by the backfill and kept in step by the tools. */
+export function totalsFrom(row) {
+  return { watch_count: row?.count || null, last_watched: row?.max?.date ?? null };
+}
+
+function view(t) {
   return prune({
     id: t.id,
     name: t.name,
@@ -58,12 +68,41 @@ function view(t, info) {
     added_from: t.added_from,
     tags: t.tags,
     notes: t.notes,
-    last_watched: i?.last,
-    watch_count: i?.count || undefined,
+    last_watched: t.last_watched,
+    watch_count: t.watch_count || undefined,
   });
 }
 
 const shortRef = (t) => prune({ id: t.id, name: t.name, kind: t.kind, year: t.year, rating: t.rating, genres: t.genres });
+
+/** "Name (2021)", for compact lists. */
+const label = (t) => (t.year ? `${t.name} (${t.year})` : t.name);
+
+/** Episode label of a watch: "S2E5", "S2E3-5", "S2 done". */
+function epLabel(w) {
+  if (!w.season) return undefined;
+  if (w.finished_season && w.episode === undefined) return `S${w.season} done`;
+  const first = w.episodes > 1 && w.episode ? w.episode - w.episodes + 1 : undefined;
+  const ep = w.episode ? `S${w.season}E${first ? `${first}-` : ''}${w.episode}` : `S${w.season}`;
+  return w.finished_season ? `${ep} (season done)` : ep;
+}
+
+/** A watch as a short history row. */
+function watchRow(w, name) {
+  return prune({
+    id: w.id,
+    date: w.date,
+    title: name ?? w.title_name,
+    title_id: w.title_id,
+    kind: w.kind,
+    ep: epLabel(w),
+    finished: w.finished || undefined,
+    rating: w.rating,
+    rewatch: w.rewatch || undefined,
+    with_whom: w.with_whom,
+    notes: w.notes,
+  });
+}
 
 function watchView(w) {
   return prune({
@@ -213,10 +252,103 @@ const addTitle = defineTool({
     }
     if (rating !== undefined && rating !== existing.rating) changes.rating = rating;
     if (!Object.keys(changes).length) return prune({ action: 'unchanged', title: view(existing), note });
-    const saved = await ctx.store.patch(D, existing.id, changes);
+    const saved = await saveTitle(ctx, existing, changes);
     return prune({ action: 'updated', title: view(saved), changed: Object.keys(changes), note });
   },
 });
+
+// ---------------------------------------------------------------- many at once (the intake page)
+
+export const SEEN_BEFORE_HUB = 'seen before hub';
+
+/** The library, for pages that show it next to other titles. `fields` keeps the rows small. */
+export const loadLibrary = (ctx, fields) => loadTitles(ctx, fields);
+
+const nameKey = (name) => normalizeName(String(name ?? '').replace(/\s*\(\d{4}\)$/, '')).replace(/ /g, '');
+
+/**
+ * Library titles by normalised name, so many titles can be matched in one pass. `matchTitle(index,
+ * name, { kind, year })` finds the title with the same name (as media_add_title compares names:
+ * case, punctuation and a leading "the" ignored) whose kind and year do not conflict. Unlike the
+ * tools it never matches fuzzily, so a long list can't pick a wrong title or stop on a question.
+ */
+export function titleIndex(titles) {
+  const m = new Map();
+  for (const t of titles) {
+    const k = nameKey(t.name);
+    m.set(k, [...(m.get(k) || []), t]);
+  }
+  return m;
+}
+export function matchTitle(index, name, { kind, year } = {}) {
+  const fits = (index.get(nameKey(name)) || []).filter((t) => (!kind || !t.kind || t.kind === kind) && (!year || !t.year || t.year === year));
+  return fits.find((t) => t.year === year) || fits[0];
+}
+
+/**
+ * Add or update many titles in one write: one load and one putMany.
+ * Each item: { name, kind, year?, genres?, runtime_min?, seasons?, status?: 'finished'|'watching'|'watchlist',
+ * when?: 'recent'|'earlier', rating? }. Follows media_add_title: no watch is logged (only real
+ * viewings are), so watch_count and last_watched are left alone.
+ * - finished + recent: finished_date today with date_estimated: true (the date is a guess).
+ * - finished + earlier (or a rating alone, for a title not in the library): no finished_date, tagged SEEN_BEFORE_HUB.
+ * - watching: started today. watchlist: added to the list; a title already watching or finished keeps its status.
+ * - rating: saved unless the title is (still) on the watchlist.
+ * An existing title is updated, never duplicated: missing details are filled in (seasons and
+ * runtime only when unknown) and genres merged. Titles with nothing to change are not written.
+ * Returns { seen, watching, watchlist, rated, saved }.
+ */
+export async function addTitles(ctx, items) {
+  if (items.length > 300) throw new ToolError('Too many titles at once (300 at most).');
+  const today = localDate(ctx);
+  const index = titleIndex(await loadTitles(ctx));
+  const changed = new Map();
+  const counts = { seen: 0, watching: 0, watchlist: 0, rated: 0 };
+  for (const it of items) {
+    const name = String(it.name ?? '').trim();
+    if (!name || !['movie', 'tv'].includes(it.kind)) continue;
+    const rating = checkRating(it.rating ?? undefined);
+    const year = checkYear(it.year);
+    const found = matchTitle(index, name, { kind: it.kind, year });
+    const status = it.status || (rating !== undefined && !found ? 'finished' : undefined);
+    if (!found && !['finished', 'watching', 'watchlist'].includes(status)) continue;
+    const current = found ? changed.get(found.id) || found : newTitleRecord(name, it.kind, {}, { status: 'watchlist', added_date: today });
+    const c = {};
+    let counted = false;
+    const moves = status && status !== current.status && !(status === 'watchlist' && found) && !(status === 'watching' && current.status === 'finished');
+    if (moves) {
+      c.status = status;
+      if (status === 'finished') {
+        if (it.when === 'recent') {
+          if (!current.finished_date) Object.assign(c, { finished_date: today, date_estimated: true });
+        } else {
+          c.tags = [...new Set([...(current.tags || []), SEEN_BEFORE_HUB])];
+        }
+        counts.seen++;
+      } else if (status === 'watching') {
+        if (!current.started_date) c.started_date = today;
+        counts.watching++;
+      }
+      counted = true;
+    }
+    if (!found && status === 'watchlist') {
+      counts.watchlist++;
+      counted = true;
+    }
+    if (rating !== undefined && rating !== current.rating && (c.status || current.status) !== 'watchlist') {
+      c.rating = rating;
+      if (!counted) counts.rated++;
+    }
+    if (found && !Object.keys(c).length) continue;
+    const meta = metaChanges({ year, genres: it.genres, runtime_min: it.runtime_min, seasons: it.kind === 'tv' ? it.seasons : undefined });
+    for (const k of ['seasons', 'runtime_min']) if (current[k] !== undefined) delete meta[k];
+    const rec = mergeRecord(current, { ...fillChanges(current, meta), ...c });
+    changed.set(rec.id, rec);
+    if (!found) index.set(nameKey(name), [...(index.get(nameKey(name)) || []), rec]);
+  }
+  const saved = await ctx.store.putMany(D, [...changed.values()]);
+  return { ...counts, saved: saved.map(view) };
+}
 
 // ---------------------------------------------------------------- media_log_watch
 
@@ -262,7 +394,7 @@ const logWatch = defineTool({
     let created = false;
     if (!title) {
       const kind = requireKind(args.title, args.kind || (tvHints ? 'tv' : undefined));
-      title = await ctx.store.put(D, newTitleRecord(args.title, kind, meta, { status: 'watchlist', added_date: date }));
+      title = newTitleRecord(args.title, kind, meta, { status: 'watchlist', added_date: date });
       created = true;
     } else if (tvHints && title.kind === 'movie') {
       throw new ToolError(`"${title.name}" is stored as a movie, so season/episode don't apply. If it is a show, fix it with media_update_title (kind: "tv") first, or pass the right title.`);
@@ -270,7 +402,7 @@ const logWatch = defineTool({
 
     const prevStatus = created ? undefined : title.status;
     const changes = created ? {} : fillChanges(title, meta);
-    const watch = { id: newId('w_'), type: 'watch', date, title_id: title.id, title_name: title.name, kind: title.kind };
+    const watch = { id: newId('w_'), type: 'watch', date, parent: title.id, title_id: title.id, title_name: title.name, kind: title.kind };
     let hint;
 
     if (title.kind === 'movie') {
@@ -278,7 +410,7 @@ const logWatch = defineTool({
       const rewatch = args.rewatch ?? prevStatus === 'finished';
       if (finished) {
         changes.status = 'finished';
-        if (!rewatch || !title.finished_date) changes.finished_date = date;
+        if (!rewatch || !title.finished_date) Object.assign(changes, { finished_date: date, date_estimated: null });
       } else if (prevStatus !== 'finished') {
         changes.status = 'watching';
       }
@@ -293,7 +425,7 @@ const logWatch = defineTool({
       if (point && !rewatch && progressKey(point) >= progressKey(old)) changes.progress = point;
       if (args.finished) {
         changes.status = 'finished';
-        if (!title.finished_date || !rewatch) changes.finished_date = date;
+        if (!title.finished_date || !rewatch) Object.assign(changes, { finished_date: date, date_estimated: null });
       } else if (!rewatch) {
         changes.status = 'watching';
       }
@@ -311,9 +443,11 @@ const logWatch = defineTool({
     }
     Object.assign(watch, prune({ with_whom: args.with_whom, notes: args.notes }));
     if (changes.status === prevStatus) delete changes.status;
+    // Running totals, written in the same batch as the watch.
+    changes.watch_count = (title.watch_count || 0) + 1;
+    if (!title.last_watched || date > title.last_watched) changes.last_watched = date;
 
-    const saved = await ctx.store.put(D, watch);
-    const updated = Object.keys(changes).length ? await ctx.store.patch(D, title.id, changes) : title;
+    const [updated, saved] = await ctx.store.putMany(D, [mergeRecord(title, changes), watch]);
     const newStatus = updated.status;
     return prune({
       logged: watchView(saved),
@@ -345,7 +479,7 @@ const rate = defineTool({
     const rating = checkRating(args.rating);
     const changes = { rating, rated_date: localDate(ctx) };
     if (args.notes) changes.notes = title.notes ? `${title.notes}\n${args.notes}` : args.notes;
-    const saved = await ctx.store.patch(D, title.id, changes);
+    const saved = await saveTitle(ctx, title, changes);
     const out = { title: view(saved), previous_rating: title.rating };
     if (title.status === 'watchlist') out.note = 'This title is still on the watchlist; if they watched it, log it with media_log_watch.';
     return prune(out);
@@ -392,7 +526,7 @@ const updateTitle = defineTool({
       if (!title.started_date) changes.started_date = today;
     }
     if (!Object.keys(changes).length) throw new ToolError('Nothing to update: pass at least one field to change (status, rating, platform, genres, notes, season/episode...).');
-    const saved = await ctx.store.patch(D, title.id, changes);
+    const saved = await saveTitle(ctx, title, changes);
     return { title: view(saved), changed: Object.keys(changes).filter((k) => !k.endsWith('_date')) };
   },
 });
@@ -414,13 +548,27 @@ const remove = defineTool({
     if (args.watch_id) {
       const w = await ctx.store.get(D, args.watch_id);
       if (!w || w.type !== 'watch') throw new ToolError(`No watch log with id ${args.watch_id}. media_history lists ids.`);
+      const title = await ctx.store.get(D, w.title_id);
+      if (title) {
+        // Keep the title's running totals: one fewer watch, and the latest of the others.
+        const [latest] = await ctx.store.children(D, title.id, { type: 'watch', where: { id: { ne: w.id } }, fields: [], limit: 1 });
+        await saveTitle(ctx, title, { watch_count: Math.max(0, (title.watch_count || 1) - 1) || null, last_watched: latest?.date ?? null });
+      }
       await ctx.store.remove(D, w.id);
       return { removed: 'watch', watch: watchView(w) };
     }
     const title = resolveTitle(await loadTitles(ctx), args.title);
-    const watches = (await ctx.store.list(D, { type: 'watch' })).filter((w) => w.title_id === title.id);
-    await ctx.store.removeMany(D, [...watches.map((w) => w.id), title.id]);
-    return { removed: 'title', title: shortRef(title), watch_logs_removed: watches.length };
+    // A title's watches, a page at a time (a long show can have hundreds), then the title itself.
+    const PAGE = 400;
+    let removed = 0;
+    for (;;) {
+      const ids = (await ctx.store.children(D, title.id, { type: 'watch', fields: [], limit: PAGE })).map((w) => w.id);
+      const last = ids.length < PAGE;
+      await ctx.store.removeMany(D, last ? [...ids, title.id] : ids);
+      removed += ids.length;
+      if (last) break;
+    }
+    return { removed: 'title', title: shortRef(title), watch_logs_removed: removed };
   },
 });
 
@@ -473,12 +621,17 @@ const searchTool = defineTool({
   },
   readOnly: true,
   handler: async (args, ctx) => {
-    const { titles, info } = await loadAll(ctx);
     const since = args.watched_since ? parseDay(args.watched_since, ctx, 'watched_since') : undefined;
     const until = args.watched_until ? parseDay(args.watched_until, ctx, 'watched_until') : undefined;
+    const [titles, watched] = await Promise.all([
+      loadTitles(ctx),
+      // Titles with a watch in the range: one row per title, counted in SQL.
+      since || until ? ctx.store.group(D, { type: 'watch', since, until, by: 'title_id' }) : null,
+    ]);
     let pool = titles.filter((t) => passesFilters(t, { ...args, min_rating: args.min_rating }));
-    if (since || until) {
-      pool = pool.filter((t) => (info.get(t.id)?.dates || []).some((d) => (!since || d >= since) && (!until || d <= until)));
+    if (watched) {
+      const ids = new Set(watched.map((g) => g.key));
+      pool = pool.filter((t) => ids.has(t.id));
     }
 
     const scores = new Map();
@@ -494,7 +647,7 @@ const searchTool = defineTool({
     }
 
     const sort = args.sort || (query ? 'relevance' : 'recent');
-    const recency = (t) => info.get(t.id)?.last || t.added_date || t.created_at || '';
+    const recency = (t) => t.last_watched || t.added_date || t.created_at || '';
     const cmp = {
       relevance: (a, b) => scores.get(b.id) - scores.get(a.id) || recency(b).localeCompare(recency(a)),
       recent: (a, b) => recency(b).localeCompare(recency(a)),
@@ -504,12 +657,31 @@ const searchTool = defineTool({
     }[sort];
     pool.sort(cmp);
     const limit = args.limit ?? 25;
-    return {
+    return prune({
       total: pool.length,
-      results: pool.slice(0, limit).map((t) => (query ? { ...view(t, info), match: +scores.get(t.id).toFixed(2) } : view(t, info))),
-    };
+      showing: pool.length > limit ? `${limit} of ${pool.length}; pass limit for more` : undefined,
+      results: pool.slice(0, limit).map((t) => (query ? { ...searchRow(t), match: +scores.get(t.id).toFixed(2) } : searchRow(t))),
+    });
   },
 });
+
+/** A title as a search result: what "have I seen it / how did I rate it" needs. */
+function searchRow(t) {
+  return prune({
+    id: t.id,
+    name: t.name,
+    kind: t.kind,
+    year: t.year,
+    status: t.status,
+    rating: t.rating,
+    genres: t.genres,
+    platform: t.platform,
+    progress: t.kind === 'tv' && t.status !== 'finished' ? progressLabel(t.progress) : undefined,
+    added_from: t.added_from,
+    last_watched: t.last_watched,
+    watch_count: t.watch_count || undefined,
+  });
+}
 
 // ---------------------------------------------------------------- media_watchlist
 
@@ -519,21 +691,23 @@ const watchlist = defineTool({
     'What the owner is currently watching and what is on their watchlist. "What was I watching?" / "where did I leave off ' +
     'in X?" -> the watching section: in-progress shows with progress (e.g. "S2E5"), next episode and last_watched, most ' +
     'recent first. "What\'s on my list?" -> the watchlist section. Filters: kind, genre, platform. Sort the watchlist by ' +
-    'priority (default), added, name, year or runtime. Returns { watching, paused, watchlist, counts }.',
+    'priority (default), added, name, year or runtime. Returns { counts, watching, paused, watchlist, more? }: counts are ' +
+    'the full section sizes; each section shows up to `limit` titles (default 10; "more" says when a section is cut).',
   input: {
     status: { type: 'string', enum: ['all', 'watching', 'watchlist', 'paused'], description: 'Which section(s). Default all.' },
     ...FILTER_INPUT,
     sort: { type: 'string', enum: ['priority', 'added', 'name', 'year', 'runtime'], description: 'Watchlist order. Default priority, then newest added.' },
-    limit: { type: 'integer', description: 'Per section. Default 25.' },
+    limit: { type: 'integer', description: 'Per section. Default 10.' },
   },
   readOnly: true,
   handler: async (args, ctx) => {
-    const { titles, info } = await loadAll(ctx);
+    const titles = await loadTitles(ctx);
+    const today = localDate(ctx);
     const want = args.status && args.status !== 'all' ? [args.status] : ['watching', 'paused', 'watchlist'];
-    const limit = args.limit ?? 25;
+    const limit = args.limit ?? 10;
     const added = (t) => t.added_date || t.created_at || '';
     const prio = (t) => ({ high: 0, normal: 1, low: 2 })[t.priority || 'normal'];
-    const byRecent = (a, b) => (info.get(b.id)?.last || b.started_date || added(b)).localeCompare(info.get(a.id)?.last || a.started_date || added(a));
+    const byRecent = (a, b) => (b.last_watched || b.started_date || added(b)).localeCompare(a.last_watched || a.started_date || added(a));
     const wlSort = {
       priority: (a, b) => prio(a) - prio(b) || added(b).localeCompare(added(a)),
       added: (a, b) => added(b).localeCompare(added(a)),
@@ -542,21 +716,49 @@ const watchlist = defineTool({
       runtime: (a, b) => (a.runtime_min ?? 1e9) - (b.runtime_min ?? 1e9),
     }[args.sort || 'priority'];
 
-    const out = {};
-    const counts = {};
+    const out = { counts: {} };
+    const more = [];
     for (const status of want) {
       const items = titles.filter((t) => t.status === status && passesFilters(t, { kind: args.kind, genre: args.genre, platform: args.platform }));
       items.sort(status === 'watchlist' ? wlSort : byRecent);
-      counts[status] = items.length;
-      out[status] = items.slice(0, limit).map((t) => {
-        const v = view(t, info);
-        if (status !== 'watchlist' && v.last_watched) v.days_since_watched = daysBetween(v.last_watched, localDate(ctx));
-        return v;
-      });
+      out.counts[status] = items.length;
+      out[status] = items.slice(0, limit).map((t) => (status === 'watchlist' ? listRow(t) : inProgressRow(t, today)));
+      if (items.length > limit) more.push(`${status}: showing ${limit} of ${items.length}`);
     }
-    return { ...out, counts };
+    if (more.length) out.more = `${more.join('; ')}. Pass status and a bigger limit for more.`;
+    return out;
   },
 });
+
+/** A watching/paused title: where they are and what's next. */
+function inProgressRow(t, today) {
+  return prune({
+    id: t.id,
+    name: t.name,
+    kind: t.kind,
+    progress: t.kind === 'tv' ? progressLabel(t.progress) : undefined,
+    next: nextUp(t),
+    platform: t.platform,
+    rating: t.rating,
+    last_watched: t.last_watched,
+    days_since_watched: t.last_watched ? daysBetween(t.last_watched, today) : undefined,
+  });
+}
+
+/** A watchlist title: enough to choose from. */
+function listRow(t) {
+  return prune({
+    id: t.id,
+    name: t.name,
+    kind: t.kind,
+    year: t.year,
+    genres: t.genres,
+    platform: t.platform,
+    runtime_min: t.runtime_min,
+    priority: t.priority && t.priority !== 'normal' ? t.priority : undefined,
+    added_from: t.added_from,
+  });
+}
 
 // ---------------------------------------------------------------- media_history
 
@@ -566,42 +768,73 @@ const history = defineTool({
     'What the owner watched in a period, newest first: "what did I watch this week/last month?", "when did I last watch X?". ' +
     'since/until are days in the owner\'s time zone (YYYY-MM-DD, "today", "yesterday", "N days ago"); default the last 30 days, ' +
     'or all time when `title` is given. Filters: kind, title, with_whom. Returns { since, until, summary {watches, movies, ' +
-    'episodes, titles}, watches[] } (each watch has an id usable with media_remove). Default limit 50.',
+    'episodes, titles} (for the whole period), watches[] (newest first, up to `limit`, default 25; `showing` says when ' +
+    'there are more), each { id (usable with media_remove), date, title, ep like "S2E5", rating, with_whom... } }.',
   input: {
     since: str('First day (inclusive).'),
     until: str('Last day (inclusive). Default today.'),
     kind: FILTER_INPUT.kind,
     title: str('Only this title (name or id).'),
     with_whom: str('Only watches with this person.'),
-    limit: { type: 'integer', description: 'Default 50.' },
+    limit: { type: 'integer', description: 'Rows to list. Default 25.' },
   },
   readOnly: true,
   handler: async (args, ctx) => {
-    const titles = await loadTitles(ctx);
-    const names = new Map(titles.map((t) => [t.id, t.name])); // current names, in case a title was renamed
-    let titleId;
-    if (args.title) titleId = resolveTitle(titles, args.title).id;
+    let title;
+    if (args.title) title = resolveTitle(await loadTitles(ctx), args.title);
     const until = parseDay(args.until, ctx, 'until');
-    const since = args.since ? parseDay(args.since, ctx, 'since') : titleId ? undefined : addDays(localDate(ctx), -29);
+    const since = args.since ? parseDay(args.since, ctx, 'since') : title ? undefined : addDays(localDate(ctx), -29);
     if (since && since > until) throw new ToolError(`since (${since}) is after until (${until}).`);
-    let watches = await ctx.store.list(D, { type: 'watch', since, until });
-    if (titleId) watches = watches.filter((w) => w.title_id === titleId);
-    if (args.kind) watches = watches.filter((w) => w.kind === args.kind);
+    const limit = Math.max(1, args.limit ?? 25);
+    const q = { type: 'watch', since, until, parent: title?.id, where: args.kind ? { kind: args.kind } : undefined };
+
+    let rows;
+    let summary;
     if (args.with_whom) {
+      // Free text in a field: SQL keeps watches mentioning the name, code checks the field.
       const who = args.with_whom.toLowerCase();
-      watches = watches.filter((w) => (w.with_whom || '').toLowerCase().includes(who));
+      const found = (await ctx.store.find(D, { ...q, text: args.with_whom, limit: 200 })).filter((w) => (w.with_whom || '').toLowerCase().includes(who));
+      rows = found.slice(0, limit);
+      summary = {
+        watches: found.length,
+        movies: found.filter((w) => w.kind === 'movie').length,
+        episodes: found.filter((w) => w.kind === 'tv').reduce((n, w) => n + (w.episodes ?? 1), 0),
+        titles: new Set(found.map((w) => w.title_id)).size,
+      };
+    } else {
+      // The rows to show, and totals for the whole period computed in SQL.
+      const [listed, byKind, byTitle] = await Promise.all([
+        title ? ctx.store.children(D, title.id, { ...q, limit }) : ctx.store.list(D, { ...q, limit }),
+        ctx.store.group(D, { ...q, by: 'kind', sum: ['episodes'], avg: ['episodes'] }),
+        title ? null : ctx.store.group(D, { ...q, by: 'title_id' }),
+      ]);
+      rows = listed;
+      const kindRow = (k) => byKind.find((g) => g.key === k);
+      summary = {
+        watches: byKind.reduce((n, g) => n + g.count, 0),
+        movies: kindRow('movie')?.count ?? 0,
+        episodes: kindRow('tv') ? episodesOf(kindRow('tv')) : 0,
+        titles: title ? (byKind.length ? 1 : 0) : byTitle.length,
+      };
     }
-    const summary = {
-      watches: watches.length,
-      movies: watches.filter((w) => w.kind === 'movie').length,
-      episodes: watches.filter((w) => w.kind === 'tv').reduce((n, w) => n + (w.episodes ?? 1), 0),
-      titles: new Set(watches.map((w) => w.title_id)).size,
-    };
-    return prune({ since, until, summary, watches: watches.slice(0, args.limit ?? 50).map((w) => watchView({ ...w, title_name: names.get(w.title_id) ?? w.title_name })), truncated: watches.length > (args.limit ?? 50) || undefined });
+    // Current names, in case a title was renamed after the watch was logged.
+    const names = title
+      ? new Map([[title.id, title.name]])
+      : new Map((await ctx.store.getMany(D, rows.map((w) => w.title_id), { fields: ['name'] })).map((t) => [t.id, t.name]));
+    return prune({
+      since,
+      until,
+      summary,
+      showing: summary.watches > rows.length ? `${rows.length} of ${summary.watches}; pass limit or a shorter period for more` : undefined,
+      watches: rows.map((w) => watchRow(w, names.get(w.title_id))),
+    });
   },
 });
 
 // ---------------------------------------------------------------- media_stats
+
+// Streaks need one row per day with a watch, so they are counted over a recent window only.
+const STREAK_DAYS = 180;
 
 function streaks(days, today) {
   const set = new Set(days);
@@ -632,7 +865,8 @@ const stats = defineTool({
   description:
     'Numbers about the owner\'s viewing: titles by kind and status, average rating, top rated, genres (count and average ' +
     'rating), platforms, and for the period (default all time; since/until as YYYY-MM-DD): watches, movies, episodes, ' +
-    'estimated hours (from runtime_min where known), watches per month, and viewing streaks (consecutive days with a watch).',
+    'estimated hours (from runtime_min where known), watches per month (the last 12 months of the period), and viewing ' +
+    `streaks (consecutive days with a watch, counted over the last ${STREAK_DAYS} days of the period).`,
   input: {
     since: str('First day (inclusive).'),
     until: str('Last day (inclusive).'),
@@ -640,13 +874,27 @@ const stats = defineTool({
   },
   readOnly: true,
   handler: async (args, ctx) => {
-    const { titles: all, watches: allWatches } = await loadAll(ctx);
     const today = localDate(ctx);
     const since = args.since ? parseDay(args.since, ctx, 'since') : undefined;
     const until = args.until ? parseDay(args.until, ctx, 'until') : undefined;
+    const end = until && until < today ? until : today;
+    const q = { type: 'watch', since, until, where: args.kind ? { kind: args.kind } : undefined };
+    // Months and streaks only need the end of the period.
+    const [y, m] = end.split('-').map(Number);
+    const monthStart = new Date(Date.UTC(y, m - 12, 1)).toISOString().slice(0, 10);
+    const streakStart = addDays(end, -(STREAK_DAYS - 1));
+    const later = (a, b) => (a && a > b ? a : b);
+    // Totals are computed in SQL: per kind, per title (for hours), per month and per day.
+    const [all, byKind, byTitle, rewatches, months, days] = await Promise.all([
+      loadTitles(ctx, ['name', 'kind', 'year', 'status', 'rating', 'genres', 'platform', 'runtime_min']),
+      ctx.store.group(D, { ...q, by: 'kind', sum: ['episodes'], avg: ['episodes'] }),
+      ctx.store.group(D, { ...q, by: 'title_id', sum: ['episodes'], avg: ['episodes'] }),
+      ctx.store.count(D, { ...q, where: { ...q.where, rewatch: 1 } }),
+      ctx.store.group(D, { ...q, since: later(since, monthStart), by: 'month' }),
+      ctx.store.group(D, { ...q, since: later(since, streakStart), by: 'day' }),
+    ]);
     const titles = args.kind ? all.filter((t) => t.kind === args.kind) : all;
     const byId = new Map(all.map((t) => [t.id, t]));
-    const watches = allWatches.filter((w) => (!args.kind || w.kind === args.kind) && (!since || w.date >= since) && (!until || w.date <= until));
 
     const count = (arr, key) => arr.reduce((m, x) => ((m[key(x)] = (m[key(x)] || 0) + 1), m), {});
     const rated = titles.filter((t) => typeof t.rating === 'number');
@@ -666,15 +914,17 @@ const stats = defineTool({
       .slice(0, 10)
       .map((e) => prune({ genre: e.genre, titles: e.titles, avg_rating: avg(e.ratings) }));
 
+    // Hours: each title's runtime times its movie watches or episodes in the period.
     let minutes = 0;
     let unknown = 0;
-    for (const w of watches) {
-      const t = byId.get(w.title_id);
-      const n = w.kind === 'movie' ? 1 : w.episodes ?? (w.episode !== undefined ? 1 : undefined);
-      if (t?.runtime_min && n) minutes += t.runtime_min * n;
-      else unknown++;
+    for (const g of byTitle) {
+      const t = byId.get(g.key);
+      if (t?.runtime_min) minutes += t.runtime_min * (t.kind === 'movie' ? g.count : episodesOf(g));
+      else unknown += g.count;
     }
-    const months = count(watches, (w) => w.date.slice(0, 7));
+    const kindRow = (k) => byKind.find((g) => g.key === k);
+    const watchCount = byKind.reduce((n, g) => n + g.count, 0);
+    const window = since && since > streakStart ? undefined : streakStart;
 
     return prune({
       period: prune({ since, until }),
@@ -688,15 +938,15 @@ const stats = defineTool({
       genres: topGenres,
       platforms: count(titles.filter((t) => t.platform), (t) => t.platform),
       watching: {
-        watches: watches.length,
-        movies: watches.filter((w) => w.kind === 'movie').length,
-        episodes: watches.filter((w) => w.kind === 'tv').reduce((n, w) => n + (w.episodes ?? 1), 0),
-        titles: new Set(watches.map((w) => w.title_id)).size,
-        rewatches: watches.filter((w) => w.rewatch).length,
+        watches: watchCount,
+        movies: kindRow('movie')?.count ?? 0,
+        episodes: kindRow('tv') ? episodesOf(kindRow('tv')) : 0,
+        titles: byTitle.length,
+        rewatches,
         hours_estimate: Math.round(minutes / 6) / 10,
         watches_without_runtime: unknown,
-        by_month: Object.fromEntries(Object.entries(months).sort().slice(-12)),
-        streaks: streaks(watches.map((w) => w.date), until && until < today ? until : today),
+        by_month: Object.fromEntries(months.map((g) => [g.key, g.count])),
+        streaks: prune({ ...streaks(days.map((g) => g.key), end), counted_since: window }),
       },
     });
   },
@@ -749,27 +999,70 @@ function tasteProfile(titles) {
   return { affinity, top };
 }
 
+/**
+ * What the owner already has, for titles Claude is thinking of suggesting. A name matches like
+ * media_log_watch does (fuzzy, "(year)" as a hint); a near miss is reported as `maybe`.
+ */
+function checkNames(titles, names) {
+  return [].concat(names).slice(0, 25).map((ref) => {
+    const raw = String(ref ?? '').trim();
+    const m = raw.match(/^(.*\S)\s*\((\d{4})\)$/);
+    const name = m ? m[1] : raw;
+    const year = m ? Number(m[2]) : undefined;
+    const scored = titles
+      .filter((t) => !year || !t.year || t.year === year)
+      .map((t) => ({ t, s: nameScore(name, t.name) }))
+      .sort((a, b) => b.s - a.s);
+    const best = scored[0];
+    if (!best || best.s < 0.8) return { title: raw, have: false };
+    const t = best.t;
+    const out = prune({
+      title: raw,
+      have: best.s >= AUTO_MATCH ? true : undefined,
+      maybe: best.s < AUTO_MATCH ? label(t) : undefined,
+      name: best.s >= AUTO_MATCH && normalizeName(t.name) !== normalizeName(name) ? label(t) : undefined,
+      status: t.status,
+      rating: t.rating,
+      last_watched: t.last_watched,
+    });
+    return out;
+  });
+}
+
 const recommend = defineTool({
   name: 'media_recommend',
   description:
     'Get what you need to recommend something to watch ("what should I watch tonight?", "something light under 2 hours", ' +
     '"a show to watch with Alex"). Returns the owner\'s taste profile (top genres weighted by their ratings, loved titles >= 8, ' +
-    'disliked <= 4, dropped), ranked watchlist candidates that fit the filters (with reasons), shows in progress to continue, ' +
-    'optional rewatch candidates, recently watched titles, every title already in the library (do not suggest those as new), ' +
-    'and `guidance`. You make the picks: follow the guidance. Give at most 3 (a safe bet from their list, a good fit for the mood, ' +
-    'optionally something new, marked as new), one line each tied to their own ratings or history. Filters: kind, genre, platform, max_runtime_min (movie length or ' +
-    'episode length; titles with unknown runtime/platform are kept and flagged); mood and with_whom boost matching titles.',
+    'disliked <= 4, dropped), the best-fitting watchlist candidates (with reasons), shows in progress to continue, optional ' +
+    'rewatch candidates, recently watched titles, and `guidance`. It does not list the whole library: to suggest something ' +
+    'new, pass the titles you are considering as `check` and the hub says which the owner already has, rated or dropped ' +
+    '(`check` alone, without other arguments, returns only that answer). You make the picks: follow the guidance. Give at ' +
+    'most 3 (a safe bet from their list, a good fit for the mood, optionally something new, marked as new), one line each ' +
+    'tied to their own ratings or history. Filters: kind, genre, platform, max_runtime_min (movie length or episode length; ' +
+    'titles with unknown runtime/platform are kept and flagged); mood and with_whom boost matching titles.',
   input: {
     mood: str('Free text, e.g. "light and funny", "mind-bending", "something to cry to".'),
     ...FILTER_INPUT,
     max_runtime_min: { type: 'integer', description: '"under 2 hours" -> 120; for tv this is episode length.' },
     with_whom: str('Watching with someone, e.g. "Alex" or "kids".'),
     include_rewatch: { type: 'boolean', description: 'Also return highly rated titles not watched in 6+ months.' },
-    limit: { type: 'integer', description: 'Max watchlist candidates. Default 15.' },
+    check: list('Titles you are considering suggesting, e.g. ["Arrival (2016)", "The Bear"]. The answer says for each whether the owner already has it, its status, rating and when they last watched it.'),
+    limit: { type: 'integer', description: 'Max watchlist candidates. Default 8.' },
   },
   readOnly: true,
   handler: async (args, ctx) => {
-    const { titles, watches, info } = await loadAll(ctx);
+    const titles = await loadTitles(ctx);
+    const checkList = args.check === undefined ? undefined : toList(args.check);
+    const checked = checkList?.length ? checkNames(titles, checkList) : undefined;
+    const onlyCheck = checked && Object.keys(args).every((k) => k === 'check' || k === 'limit');
+    if (onlyCheck) {
+      return {
+        check: checked,
+        guidance: 'have: true means it is already in their library (see status and rating): do not present it as new, and skip anything dropped or rated 4 or lower. maybe: a close name, confirm it is a different title. have: false is not in the library.',
+      };
+    }
+
     const today = localDate(ctx);
     const { affinity, top } = tasteProfile(titles);
     const filters = { kind: args.kind, genre: args.genre, platform: args.platform, max_runtime_min: args.max_runtime_min };
@@ -826,60 +1119,71 @@ const recommend = defineTool({
           score += 1;
           reasons.push(`from ${creator} (${src.name}, rated ${src.rating})`);
         }
-        return { ...view(t, info), score: +score.toFixed(2), reasons, ...flags(t) };
+        return { t, score, reasons };
       })
       .sort((a, b) => b.score - a.score);
+    const candidate = ({ t, score, reasons }) => prune({
+      id: t.id, name: t.name, kind: t.kind, year: t.year, genres: t.genres, platform: t.platform, runtime_min: t.runtime_min,
+      score: +score.toFixed(1), reasons, ...flags(t),
+    });
 
-    const lastOf = (t) => info.get(t.id)?.last;
     const continueWatching = titles
       .filter((t) => (t.status === 'watching' || t.status === 'paused') && passesFilters(t, { kind: args.kind, platform: args.platform }, { lenientUnknown: true }))
-      .sort((a, b) => (lastOf(b) || '').localeCompare(lastOf(a) || ''))
-      .slice(0, 8)
-      .map((t) => prune({ ...view(t, info), days_since_watched: lastOf(t) ? daysBetween(lastOf(t), today) : undefined }));
+      .sort((a, b) => (b.last_watched || '').localeCompare(a.last_watched || ''))
+      .slice(0, 5)
+      .map((t) => prune({ name: t.name, status: t.status === 'paused' ? 'paused' : undefined, next: nextUp(t), genres: t.genres, rating: t.rating, days_since_watched: t.last_watched ? daysBetween(t.last_watched, today) : undefined }));
 
     const recentCut = addDays(today, -30);
-    const recentIds = [];
-    for (const w of watches) if (w.date >= recentCut && !recentIds.includes(w.title_id)) recentIds.push(w.title_id);
-    const byId = new Map(titles.map((t) => [t.id, t]));
-    const recent = recentIds.slice(0, 15).map((id) => byId.get(id)).filter(Boolean).map((t) => prune({ name: t.name, kind: t.kind, rating: t.rating, last_watched: lastOf(t) }));
+    const recent = titles
+      .filter((t) => t.last_watched >= recentCut)
+      .sort((a, b) => b.last_watched.localeCompare(a.last_watched))
+      .slice(0, 10)
+      .map((t) => prune({ name: t.name, rating: t.rating, last_watched: t.last_watched }));
 
     let rewatch;
     if (args.include_rewatch) {
       const cut = addDays(today, -180);
       rewatch = titles
-        .filter((t) => t.status === 'finished' && t.rating >= 8 && fits(t) && (!lastOf(t) || lastOf(t) < cut))
+        .filter((t) => t.status === 'finished' && t.rating >= 8 && fits(t) && (!t.last_watched || t.last_watched < cut))
         .sort((a, b) => b.rating - a.rating)
-        .slice(0, 6)
-        .map((t) => ({ ...view(t, info), ...flags(t) }));
+        .slice(0, 5)
+        .map((t) => prune({ ...shortRef(t), last_watched: t.last_watched, ...flags(t) }));
     }
 
     let withWhom;
     if (who) {
-      withWhom = watches
-        .filter((w) => (w.with_whom || '').toLowerCase().includes(who))
-        .slice(0, 10)
-        .map((w) => prune({ name: byId.get(w.title_id)?.name ?? w.title_name, date: w.date, rating: byId.get(w.title_id)?.rating }));
+      // Watches mentioning the person: SQL keeps rows containing the name, code checks the field.
+      const found = await ctx.store.find(D, { type: 'watch', text: args.with_whom, limit: 50, fields: ['title_id', 'title_name', 'with_whom'] });
+      const byId = new Map(titles.map((t) => [t.id, t]));
+      const seen = new Set();
+      withWhom = [];
+      for (const w of found) {
+        if (!(w.with_whom || '').toLowerCase().includes(who) || seen.has(w.title_id)) continue;
+        seen.add(w.title_id);
+        const t = byId.get(w.title_id);
+        withWhom.push(prune({ name: t?.name ?? w.title_name, date: w.date, rating: t?.rating }));
+        if (withWhom.length >= 8) break;
+      }
     }
 
+    const brief = (t) => prune({ name: t.name, kind: t.kind, year: t.year, rating: t.rating, genres: t.genres });
     const taste = {
-      top_genres: top,
-      loved: loved.slice(0, 15).map(shortRef),
-      disliked: titles.filter((t) => t.rating <= 4).sort((a, b) => a.rating - b.rating).slice(0, 10).map(shortRef),
-      dropped: titles.filter((t) => t.status === 'dropped').slice(0, 10).map((t) => prune({ ...shortRef(t), progress: progressLabel(t.progress) })),
+      top_genres: top.slice(0, 6),
+      loved: loved.slice(0, 10).map(brief),
+      disliked: titles.filter((t) => t.rating <= 4).sort((a, b) => a.rating - b.rating).slice(0, 5).map(brief),
+      dropped: titles.filter((t) => t.status === 'dropped').slice(0, 5).map((t) => t.name),
       rated_count: titles.filter((t) => typeof t.rating === 'number').length,
+      library_size: titles.length,
     };
-
-    const library = titles
-      .slice()
-      .sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''))
-      .slice(0, 300)
-      .map((t) => (t.year ? `${t.name} (${t.year})` : t.name));
 
     const thin = taste.rated_count < 5;
     const guidance = [
       'Pick 3-5 things to watch and give one line each on why, tied to their ratings or the request.',
       'Mix: the best-fitting watchlist_candidates (score is a rough guide; read the reasons), continue_watching if it fits the mood, and 1-2 new titles from your own knowledge that resemble taste.loved and taste.top_genres.',
-      'Never suggest anything in already_in_library as new, nor something like taste.disliked or taste.dropped; avoid repeating recently_watched.',
+      checked
+        ? 'check says which of your ideas they already have: never present one with have: true as new.'
+        : 'Before suggesting a title from your own knowledge as new, call media_recommend with check: [those titles] (or media_search) to make sure it is not already in their library.',
+      'Avoid anything like taste.disliked or taste.dropped, and recently_watched unless they ask for a repeat.',
       args.max_runtime_min || args.platform ? 'Respect the runtime/platform request: for flagged unknowns, use your own knowledge and skip ones that don\'t fit.' : '',
       who ? `They are watching with ${args.with_whom}: consider with_whom_history and pick something both would enjoy.` : '',
       thin ? 'Their rating history is thin, so lean on the request and well-regarded titles, and ask a quick follow-up if useful.' : '',
@@ -888,22 +1192,52 @@ const recommend = defineTool({
 
     return prune({
       request: prune({ mood: args.mood, mood_genres: mood, kind: args.kind, genre: args.genre, platform: args.platform, max_runtime_min: args.max_runtime_min, with_whom: args.with_whom }),
+      check: checked,
       taste,
-      watchlist_candidates: scored.slice(0, args.limit ?? 15),
+      watchlist_candidates: scored.slice(0, args.limit ?? 8).map(candidate),
       watchlist_total_matching: scored.length,
       continue_watching: continueWatching,
       rewatch_candidates: rewatch,
       with_whom_history: withWhom,
       recently_watched: recent,
-      already_in_library: library,
       guidance,
     });
   },
 });
+
+// ---------------------------------------------------------------- backfills
+
+/** Sets `parent` (the title) on watches logged before it existed. */
+export const watchParentBackfill = parentBackfill('media-watch-parent', D, 'watch', 'title_id');
+
+/**
+ * Rebuilds every title's running totals (watch_count, last_watched) from its watches, 100 titles
+ * per step in id order. Recomputes from scratch, so it is safe to run twice or alongside new logs.
+ */
+export const titleTotalsBackfill = {
+  name: 'media-title-totals',
+  async step({ store }, cursor) {
+    const PAGE = 100;
+    const titles = await store.list(D, { type: 'title', where: cursor ? { id: { gt: cursor } } : undefined, order: { by: 'id', desc: false }, limit: PAGE });
+    if (!titles.length) return { done: true };
+    const rows = await store.group(D, { type: 'watch', by: 'title_id', where: { title_id: { in: titles.map((t) => t.id) } }, max: ['date'] });
+    const byId = new Map(rows.map((r) => [r.key, r]));
+    const changed = titles
+      .map((t) => {
+        const totals = totalsFrom(byId.get(t.id));
+        if ((t.watch_count ?? null) === totals.watch_count && (t.last_watched ?? null) === totals.last_watched) return null;
+        return mergeRecord(t, totals);
+      })
+      .filter(Boolean);
+    await store.putMany(D, changed);
+    return titles.length < PAGE ? { done: true } : { cursor: titles.at(-1).id };
+  },
+};
 
 export default {
   name: 'media',
   description:
     'TV shows and movies: watchlist, watch log with episode progress and 0-10 ratings, search, history, stats, and taste-based recommendations (media_recommend).',
   tools: [addTitle, logWatch, rate, updateTitle, remove, searchTool, watchlist, history, stats, recommend],
+  backfills: [watchParentBackfill, titleTotalsBackfill],
 };

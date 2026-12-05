@@ -2,7 +2,8 @@
 // Signed in with the same passphrase session as /setup. Every change goes through the same
 // tools Claude uses, so the pages and Claude always see the same data.
 //
-// A page module is { title, render(ctx, url, { error }) -> html, actions: { name: (form, ctx) -> anchor? } }.
+// A page module is { title, nav?, render(ctx, url, { error }) -> html, actions: { name: (form, ctx) -> anchor? } }.
+// `nav` is the tab to highlight when it is not the page's own path (/books/intake -> /books).
 // An action may instead return { flash }: HTML shown once on the page instead of redirecting, for
 // things that must not end up in a URL or the browser history (a new share link).
 //
@@ -13,16 +14,16 @@ import { toolContext } from '../core/context.js';
 import { loginPage, setupNeeded, redirect } from '../setup.js';
 import { appPage } from './shell.js';
 import { esc } from '../html.js';
-import media from './media.js';
-import books from './books.js';
+import media, { intake as mediaIntake } from './media.js';
+import books, { intake as booksIntake } from './books.js';
 import kitchen from './kitchen.js';
 import { handleShared } from './shared.js';
 
-export const PAGES = { '/media': media, '/books': books, '/kitchen': kitchen };
+export const PAGES = { '/media': media, '/media/intake': mediaIntake, '/books': books, '/books/intake': booksIntake, '/kitchen': kitchen };
 
 async function render(page, ctx, url, error, status = 200, flash = '') {
   const body = await page.render(ctx, url, { error });
-  return appPage(page.title, url.pathname, (error ? `<p class="error" role="alert">${esc(error)}</p>` : '') + (flash ? `<div class="flash" role="status">${flash}</div>` : '') + body, status);
+  return appPage(page.title, page.nav || url.pathname, (error ? `<p class="error" role="alert">${esc(error)}</p>` : '') + (flash ? `<div class="flash" role="status">${flash}</div>` : '') + body, status);
 }
 
 /** Where to go after a form: the same page, keeping its query (e.g. which week) and jumping to a section. */

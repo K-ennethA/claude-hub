@@ -61,9 +61,11 @@ test('saved deals reach recipes, the grocery list and cooking suggestions', asyn
   const q = await call(ctx, 'kitchen_deals', { query: 'avocados' });
   assert.equal(q.query_deals[0].item, 'Hass Avocados');
 
-  const list = await call(ctx, 'kitchen_groceries', { add: ['2 avocados', 'milk'] });
-  assert.match(list.to_buy.find((g) => g.name === 'avocados').on_sale[0], /superior: \$0\.99 ea/);
-  assert.equal(list.to_buy.find((g) => g.name === 'milk').on_sale, undefined);
+  const added = await call(ctx, 'kitchen_groceries', { add: ['2 avocados', 'milk'] });
+  assert.deepEqual(added.list, { to_buy: 2, on_sale: 1, in_cart: 0 });
+  const list = await call(ctx, 'kitchen_groceries');
+  assert.match(list.to_buy.find((g) => g.name === 'avocados').sale, /superior: \$0\.99 ea/);
+  assert.equal(list.to_buy.find((g) => g.name === 'milk').sale, undefined);
 
   // Plan Tortas: Sopes shares the onion with it, and has deals of its own.
   await call(ctx, 'kitchen_plan_meals', { add: [{ date: 'today', recipe: 'tortas' }, { date: 'tomorrow', recipe: 'sopes' }] });
@@ -98,4 +100,40 @@ test('requests: listed, answered, and shown in the meal plan while open', async 
   plan = await call(ctx, 'kitchen_meal_plan');
   assert.equal(plan.open_requests, undefined);
   await assert.rejects(call(ctx, 'kitchen_requests', { resolve: [{ id: 'nope' }] }), /no request/);
+});
+
+test('backfills rebuild deal keys and sale indexes exactly as saving deals writes them', async () => {
+  const ctx = testContext();
+  await call(ctx, 'kitchen_save_deals', { store: 'Superior', deals: ['Queso Fresco | 2 for $5', 'Hass Avocados | $0.99 ea', 'Fresh Boneless Skinless Chicken Thighs | $1.99 lb'] });
+  await call(ctx, 'kitchen_save_deals', { store: 'Vons', deals: ['Yellow Onions 3 lb bag | $2.49', 'Rice Krispies | $3.99'] });
+  await call(ctx, 'kitchen_save_deals', { store: 'vons', replace: false, deals: ['Corn Tortillas 30 ct | $2.29'] });
+  const saved = await ctx.store.list('kitchen', { all: true });
+  const sales = saved.filter((r) => r.type === 'sale');
+  assert.equal(sales.length, 2, 'one sale record per store');
+  assert.equal(sales.find((s) => s.store === 'vons').count, 3, 'kept deals are indexed with the new ones');
+  const deals = saved.filter((r) => r.type === 'deal');
+  assert.ok(deals.every((d) => d.keys.includes(dealWords(d.item).split(' ')[0])));
+
+  // An old hub: deals without keys, and no sale records.
+  await ctx.store.removeMany('kitchen', sales.map((s) => s.id));
+  await ctx.store.putMany('kitchen', deals.map(({ device, created_at, updated_at, keys, ...d }) => d));
+  const { runBackfills } = await import('../../core/backfill.js');
+  for (let r = { pending: true }; r.pending; ) {
+    r = await runBackfills(ctx.store.db, { backfills: kitchen.backfills, maxSteps: 1 });
+    assert.deepEqual(r.errors, []);
+  }
+  const rebuilt = await ctx.store.list('kitchen', { all: true });
+  const strip = ({ device, created_at, updated_at, ...r }) => r;
+  for (const d of rebuilt.filter((r) => r.type === 'deal')) assert.deepEqual(d.keys, deals.find((x) => x.id === d.id).keys);
+  const again = rebuilt.filter((r) => r.type === 'sale');
+  assert.equal(again.length, 2);
+  for (const s of again) {
+    const before = sales.find((x) => x.id === s.id);
+    assert.deepEqual({ ...strip(s), store: undefined }, { ...strip(before), store: undefined }, s.id);
+    assert.equal(s.store.toLowerCase(), before.store.toLowerCase());
+  }
+  // Matching from the rebuilt index finds the same deals.
+  const d = await call(ctx, 'kitchen_deals', { query: 'chicken thighs' });
+  assert.equal(d.query_deals[0].item, 'Fresh Boneless Skinless Chicken Thighs');
+  assert.equal((await call(ctx, 'kitchen_deals', { query: 'rice' })).query_deals[0].item, 'Rice Krispies', 'matching is by words: check the ad text');
 });

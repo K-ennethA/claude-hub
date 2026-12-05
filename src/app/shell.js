@@ -206,6 +206,24 @@ details > summary::-webkit-details-marker { display: none; }
 .hero { background: var(--accent-soft); border-color: transparent; }
 .hero .eyebrow { font-size: .75rem; font-weight: 750; text-transform: uppercase; letter-spacing: .07em; color: var(--accent); margin: 0; }
 .hero .big { font-size: 1.4rem; font-weight: 700; margin: .1rem 0 0; line-height: 1.25; }
+
+/* Intake pages: genre sections that fold, one-tap choice chips per title, a save bar in reach. */
+.fold > summary { display: flex; align-items: center; justify-content: space-between; gap: .5rem; flex-wrap: wrap; min-height: var(--tap); }
+.fold > summary::after { content: "+"; font-size: 1.3rem; line-height: 1; color: var(--accent); margin-left: auto; }
+.fold[open] > summary::after { content: "−"; }
+.fold[open] > summary { margin-bottom: .4rem; }
+.fold .h2 { font-size: 1.15rem; font-weight: 700; letter-spacing: -.01em; }
+.seg { border: 0; margin: 0; padding: 0; min-width: 0; display: flex; flex-wrap: wrap; gap: .35rem; }
+.seg label { position: relative; display: inline-flex; margin: 0; color: var(--ink); font-size: .9rem; font-weight: 450; }
+.seg input { position: absolute; opacity: 0; width: 1px; height: 1px; min-height: 0; margin: 0; padding: 0; }
+.seg span { display: inline-flex; align-items: center; min-height: var(--tap); padding: 0 .8rem; border: 1px solid var(--line); border-radius: 999px; background: var(--card); cursor: pointer; }
+.seg input:checked + span { background: var(--accent-soft); border-color: var(--accent); font-weight: 650; }
+.seg input:checked + span::before { content: "✓"; margin-right: .3rem; color: var(--accent); }
+.seg input:focus-visible + span { outline: 3px solid var(--focus); outline-offset: 2px; }
+.pick .acts { flex: 1 1 100%; }
+.have { font-size: .86rem; margin-top: .15rem; }
+.savebar { position: sticky; bottom: 0; z-index: 3; background: var(--bg); padding: .6rem 0; display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; }
+@media (max-width: 719px) { .savebar { bottom: calc(3.65rem + env(safe-area-inset-bottom)); } }
 `;
 
 const HEADERS = { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'same-origin', 'X-Frame-Options': 'DENY' };

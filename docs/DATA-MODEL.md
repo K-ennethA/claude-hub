@@ -1,6 +1,6 @@
 # Data model plan
 
-Status: proposal, December 2026. Nothing here is built yet.
+Status: December 2026. Phase 0 is built; phase 1 is next.
 
 The hub stores everything in one table, `records`. That has worked well, but the next features
 connect things across domains: a meal to the food it was, a book to its movie, a dinner to the
@@ -21,6 +21,10 @@ it:
 
 New kinds of things (people, foods, trips, lists, goals) are new record **types** in `records`,
 not new tables. They get links, search, editing, deletion and export for free.
+
+Every tool reads only what it needs and answers in a fixed budget (section 3). Things the owner
+*has* (books, titles, places, recipes) may be loaded whole; things that *happen* (meals, watches,
+visits, workouts) never are. Tests enforce both against three years of realistic history.
 
 ## 1. Scenarios this has to cover
 
@@ -74,11 +78,12 @@ worth keeping:
 - **One code path** for saving, editing, deleting, search, export and the timeline.
 - **The timeline is one query**, since everything has a `date` in one table.
 
-What goes wrong today is not the single table but how it is read (fixed in phase 0):
-- Date filters wrap the column in `COALESCE` and `substr`, so they can't use the index. Every
-  date lookup reads every row of that type, and D1 bills rows read.
-- Several tools load a whole domain and filter in code.
-- Every save reads the row back: two queries instead of one.
+What goes wrong is not the single table but how it is read:
+- Date filters wrapped the column in `COALESCE` and `substr`, so they couldn't use the index.
+  Fixed in phase 0.
+- Every save read the row back: two queries instead of one. Fixed in phase 0.
+- Most tools load whole record types and filter in code, and return more than Claude needs.
+  Phase 0 did **not** fix this; section 3 and phase 1 do.
 
 ### Connections go in `links`, not inside JSON
 
@@ -217,7 +222,128 @@ Genres and themes stay as JSON arrays. A shared vocabulary in code maps synonyms
 ("sci-fi" = "science fiction", "rom-com" = "romantic comedy") so `books_recommend` and
 `media_recommend` can build one taste profile. No table is needed at this scale.
 
-## 3. What is deliberately not changing
+## 3. Reading data and answering Claude
+
+### What three years of history costs today
+
+Measured December 2026 on a seeded history of 10,300 records (3,228 meals, 2,174 watches,
+600 visits, 150 titles, 120 books, 80 recipes, 1,000 sessions...):
+
+- 34 of 49 tools load at least one whole record type with no bound. `fitness_delete_entry
+  {id:"last"}` parses 3,228 meals to find one. `food_favorites` for one place loads the whole
+  food domain (1,552 rows) to show about 10 dishes.
+- About 10 tools pass the free plan's 10 ms of CPU per request: `fitness_search` (30 ms of
+  JavaScript), `food_recommend` (22-33 ms), `kitchen_deals` (26 ms). The Kitchen page takes
+  55 ms.
+- `fitness_stats` for a week costs the same as for a year: it always loads 400 days of meals.
+- Renaming a busy restaurant writes each of its visits and dishes one query at a time: 181
+  queries for a weekly spot, far over the limit of 50.
+- Six tools answer with over 4,000 tokens by default (`food_recommend`, `books_list`,
+  `kitchen_groceries`, `media_recommend`), and several lists in answers grow with history
+  forever (`books_recommend.library`, `fitness_stats.prs`, every dish of a place).
+
+The server's own work and Claude's context are two different costs. A query that reads 2,000
+rows costs milliseconds and counts toward D1's rows-read allowance; Claude never sees it. What a
+tool **returns** is read by Claude on every call and is the scarcer resource. The design limits
+both, and the answer more strictly.
+
+### Two kinds of record
+
+| Kind | Types | Growth | How tools read them |
+|---|---|---|---|
+| **Catalog**: things the owner has | media `title`, books `book`, food `place` and `recipe`, kitchen `pantry`, current `grocery` and `deal`, goals, share links | Slowly; hundreds over years | May be loaded whole, preferably only the fields needed (`fields`) |
+| **Log**: things that happen | `meal`, `workout`, `weight`, `watch`, `visit`, `dish` ratings, `cook`, `plan`, `request`, `session` | Forever; thousands per year | Never loaded whole. Always by a date window, a `limit`, a parent, or an aggregate in SQL |
+
+Loading a catalog of 150 titles in one query is simpler and about as fast as anything cleverer,
+so it stays. A log is the opposite: its size depends on how long the owner has used the hub.
+
+### Store reads: ask for exactly what the tool needs
+
+`Store` gets a small set of reads that cover every tool. Each is one query.
+
+| Read | Returns | Replaces |
+|---|---|---|
+| `get(domain, id)` | One record | (exists) |
+| `getMany(domain, ids)` | Records by id | Loading a whole type to label 26 history rows |
+| `latest(domain, { type, by })` | The newest record by `date` or by `created_at` | Loading 3,228 meals to find "last" |
+| `list(domain, { type, since, until, where, order, fields, limit })` | Filtered records. **`limit` defaults to 50**; a whole catalog needs `all: true` | Unbounded loads |
+| `children(domain, parent, { type, since, limit })` | Records belonging to one record: a title's watches, a place's visits and dishes, a recipe's cooks | Loading every watch or dish and filtering in code |
+| `find(domain, { type, text, fields, where, since, limit })` | Text search: SQL keeps rows containing any of the words (plurals trimmed), then code ranks at most 200 of them | `fitness_search`, `food_search`, `sessions_find` parsing everything |
+| `group(domain, { type, by, sum, count, since, until })` | Totals per day, week, month or field, computed in SQL | `fitness_stats`, `media_stats`, `sessions_projects` loading years of rows |
+
+- `where` filters on JSON fields in SQL: `{ status: 'wishlist' }`, `{ rating: { gte: 8 } }`,
+  `{ valid_until: { gte: today } }`, `{ status: { in: ['open', 'seen'] } }`. Field names are
+  checked against `[a-z_]+` and values are bound, never concatenated.
+- `order` sorts by a field (`{ by: 'rating', desc: true }`), so "top 10 rated" is a query.
+- `fields` returns only those fields (`['name', 'aliases']` to match a name), so the Worker
+  doesn't parse full records it doesn't need.
+- Work done inside D1 does not count toward the Worker's 10 ms of CPU, so filtering, sorting and
+  totals belong in SQL. Fuzzy matching and scoring of a short candidate list stay in code.
+
+**Parents.** A log record that belongs to one catalog record stores it as `parent` (a watch's
+title, a visit's or dish's place, a cook's recipe), next to the existing `title_id`, `place_id` or
+`recipe_id`. One partial index finds children of anything without costing writes for records
+that have no parent:
+
+```sql
+CREATE INDEX IF NOT EXISTS idx_records_parent ON records (domain, json_extract(data, '$.parent'))
+  WHERE json_extract(data, '$.parent') IS NOT NULL;
+```
+
+A backfill sets `parent` on existing rows. `links` (below) is still used for connections across
+domains and to people; `parent` is only "this belongs to that, and is deleted with it".
+
+**Running totals on catalog records.** Tools that summarise history every call keep the summary
+on the catalog record instead, updated in the same batch as the log write:
+
+| Record | Kept on it |
+|---|---|
+| media `title` | `watch_count`, `last_watched`, `progress` (season, episode) |
+| food `place` | `visit_count`, `last_visit`, `avg_rating` |
+| food `recipe` | `cook_count`, `last_cooked` |
+| fitness `pr` (new type, one per exercise and measure) | best value, date, workout id |
+
+These are derived, not facts: each domain exports backfills that recompute them (for example `fitness-prs`; names are global, so each starts with its domain), and a
+test checks that rebuilding gives the same values as logging one by one.
+
+**Work done once at save time.** Deal matching currently splits every recipe's ingredients and
+every deal into words on every call. Instead, `kitchen_save_deals` stores each deal's match
+`keys`, and saving a recipe stores its ingredient `keys`. Matching becomes set lookups. Renames
+write all affected rows with one `putMany`.
+
+### Answers: a budget for Claude's context
+
+Every tool's default answer has a size budget, measured in tokens of what is sent over MCP:
+
+| Kind of tool | Default budget |
+|---|---|
+| Logging, editing, deleting | 300 |
+| Lookups, lists, history, search | 1,500 |
+| Recommendations, stats, plans, the grocery list | 2,500 |
+
+How tools stay inside it:
+- **Summary first, detail on request.** Lists return the first `limit` items (about 10-25) plus
+  a total (`"showing 25 of 212"`), and say which argument gets more.
+- **No list in an answer grows with history.** Recommenders send a short candidate list and a
+  compact taste profile (top genres or cuisines with counts), not the library. To avoid
+  suggesting something already known, they take a `check` argument: Claude passes the titles
+  it is considering and the hub says which the owner already has, rated, or dropped.
+- **Ids only where Claude will use them**, and short field names in repeated rows.
+- **Compact over the wire.** MCP results are sent as compact JSON, not indented, and once:
+  `structuredContent` is dropped, since no tool declares an output schema.
+
+### Enforced by tests
+
+- `src/testing/history.js` builds three years of realistic history (the seed used for the
+  measurements above).
+- A budget test runs every tool with typical arguments against it and fails if any call goes
+  over: its answer budget; 500 rows returned to the Worker; 15 queries for a read, 50 for
+  anything.
+- Query plans are checked for the new reads, as phase 0 does for dates.
+- Time is reported but not a pass/fail check, since it varies between machines; rows returned to
+  the Worker is the stable stand-in for CPU.
+
+## 4. What is deliberately not changing
 
 - **No table per type** (meals, workouts, books...). It would mean a migration for every new
   field and gain nothing at one person's scale.
@@ -230,7 +356,7 @@ Genres and themes stay as JSON arrays. A shared vocabulary in code maps synonyms
 - **One owner per hub.** A partner keeps their own hub; sharing between hubs would be a grant
   given to another hub, designed later.
 
-## 4. Rules for every migration
+## 5. Rules for every migration
 
 - `CREATE TABLE/INDEX IF NOT EXISTS` only. No `ALTER TABLE`, no triggers, no virtual tables.
   This keeps migrations safe when two Worker instances start at once and on every self-hosted
@@ -244,7 +370,7 @@ Genres and themes stay as JSON arrays. A shared vocabulary in code maps synonyms
   link, and reads the link. The release after stops writing the JSON field. Old fields are never
   deleted from existing rows.
 
-## 5. Phases
+## 6. Phases
 
 Each phase is shippable on its own and leaves every hub working.
 
@@ -259,8 +385,26 @@ Each phase is shippable on its own and leaves every hub working.
   background after the response. Progress lives in `hub_settings` under `backfill:<name>`.
 - Foreign keys on in the test database, as on D1.
 - Migration `0003_foundation.sql`.
+- Not done in phase 0, despite the first version of this plan: tools still load whole types.
+  That is phase 1.
 
-**Phase 1: links and people (medium)**
+**Phase 1: reads that scale, answers that fit (medium)**
+- The three-years-of-history seed and the budget test from section 3, written first so every
+  change below is measured against it.
+- `Store`: `getMany`, `latest`, `children`, `find`, `group`; `where`, `order`, `fields` and a
+  default `limit` of 50 on `list`.
+- `parent` on log records, the `idx_records_parent` index and its backfill.
+- Running totals on titles, places and recipes; `pr` records; their per-domain backfills.
+- Deal and ingredient `keys` stored at save time; renames in one batch.
+- Every tool moved onto these reads and inside its answer budget, domain by domain:
+  fitness, food and kitchen first (the slowest), then media, books and sessions. The web pages
+  use the same reads.
+- MCP results sent compact and once.
+- `docs/DOMAINS.md` updated: catalog vs log, the reads, and the budgets, so new domains start
+  right.
+- Migration `0004_reads.sql`.
+
+**Phase 2: links and people (medium)**
 - `links` table, the relation vocabulary, and `Store` helpers (`link`, `unlink`, `related`).
 - `person` records. Backfill: `companions`, `with_whom`, `recommended_by` and share link names
   become people and `with` / `recommended_by` links; `recipe_id`, `place_id`, `title_id` get links
@@ -268,9 +412,9 @@ Each phase is shippable on its own and leaves every hub working.
 - Existing tools take people by name (`with: ["Sam"]`) and link on the server. No new tool
   calls for Claude.
 - New tools: `hub_timeline` (everything in a date range, across domains) and `hub_people`.
-- Migration `0004_links.sql`.
+- Migration `0005_links.sql`.
 
-**Phase 2: food memory (medium)**
+**Phase 3: food memory (medium)**
 - `food` records, `food_stats`, the item-to-food key on meals, and the backfill from existing
   meals.
 - `fitness_log_meal` fills nutrition from memory, scaled to the portion; reports what it reused
@@ -278,29 +422,29 @@ Each phase is shippable on its own and leaves every hub working.
 - Bundled table of about 400 common foods (USDA, public domain).
 - Logging a meal can name the recipe or place; the hub links it and logs the cook or visit in
   the same call. Repeated home meals become recipe suggestions in `food_recommend`.
-- Migration `0005_food.sql`.
+- Migration `0006_food.sql`.
 
-**Phase 3: across books, shows and movies (medium)**
+**Phase 4: across books, shows and movies (medium)**
 - `external_ids`. `adaptation_of`, `in_series`, `by` links.
 - Shared tag vocabulary; one taste profile used by both recommenders.
 - "Read before you watch" and "the movie of the book you loved" in recommendations.
 - Import tools for Goodreads, StoryGraph and Letterboxd CSV exports, de-duplicated by ISBN or
   TMDB id.
-- Migration `0006_external_ids.sql`.
+- Migration `0007_external_ids.sql`.
 
-**Phase 4: occasions, lists and goals (medium)**
+**Phase 5: occasions, lists and goals (medium)**
 - `trip`, `occasion`, `list` and `goal` records with `part_of` and `in_list` links.
 - Records within a trip's dates are suggested for it.
 - Goals for books, cooking and workouts, reported in the weekly review.
 
-**Phase 5: sharing and history (medium)**
+**Phase 6: sharing and history (medium)**
 - `changes` log, "undo that", and "what changed through this link".
 - Share links become general grants: a watchlist, a reading list, a list or a trip, view or edit.
-- Migration `0007_changes.sql`.
+- Migration `0008_changes.sql`.
 
 **Later, opt-in:** photo attachments (R2), live USDA and barcode lookups, sharing between hubs.
 
-## 6. Tools: more done on the server, not more tools
+## 7. Tools: more done on the server, not more tools
 
 Every tool is described to Claude in every conversation, so adding tools has a cost. Prefer new
 arguments on existing tools over new tools:

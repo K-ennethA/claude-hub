@@ -60,7 +60,7 @@ test('ambiguous and missing books explain themselves', async () => {
   assert.equal(r.removed.title, 'Dune Messiah');
 });
 
-test('recommend returns taste, fitting candidates and the library', async () => {
+test('recommend returns taste and fitting candidates, and checks ideas against the library', async () => {
   const ctx = testContext();
   await call(ctx, 'books_add', { title: 'Piranesi', status: 'finished', rating: 9, genres: ['fantasy'] });
   await call(ctx, 'books_add', { title: 'Jonathan Strange', status: 'finished', rating: 8, genres: ['fantasy', 'historical'] });
@@ -72,6 +72,70 @@ test('recommend returns taste, fitting candidates and the library', async () => 
   assert.equal(rec.taste_profile.loved.length, 2);
   assert.equal(rec.taste_profile.disliked[0].title, 'Some Thriller');
   assert.deepEqual(rec.candidates.map((c) => c.title), ['The Night Circus']);
-  assert.ok(rec.library.includes('Long Epic'));
+  assert.equal(rec.library, undefined, 'the library is not listed; check covers it');
+  assert.equal(rec.taste_profile.library_size, 5);
   assert.match(rec.guidance, /at most 3/);
+  assert.match(rec.guidance, /check/);
+
+  const only = await call(ctx, 'books_recommend', { check: ['Piranesi by Susanna Clarke', 'Some Thriller (Anon)', 'Jonathan Strange & Mr Norrell', 'Dune'] });
+  assert.deepEqual(Object.keys(only).sort(), ['check', 'guidance']);
+  assert.deepEqual(only.check[0], { title: 'Piranesi by Susanna Clarke', have: true, status: 'finished', rating: 9, finished_date: '2026-12-01' });
+  assert.equal(only.check[1].rating, 3);
+  assert.equal(only.check[2].maybe, 'Jonathan Strange');
+  assert.deepEqual(only.check[3], { title: 'Dune', have: false });
+  const both = await call(ctx, 'books_recommend', { genre: 'fantasy', check: 'Long Epic' });
+  assert.equal(both.check[0].status, 'to_read');
+  assert.ok(both.candidates.length);
+});
+
+test('list caps each section and says how many there are', async () => {
+  const ctx = testContext();
+  for (let i = 0; i < 14; i++) await call(ctx, 'books_add', { title: `Book ${i}`, author: 'A', pages: 200 });
+  const l = await call(ctx, 'books_list');
+  assert.equal(l.to_read.length, 10);
+  assert.equal(l.counts.to_read, 14);
+  assert.match(l.more, /to_read: showing 10 of 14/);
+  assert.deepEqual(Object.keys(l.to_read[0]).sort(), ['author', 'id', 'pages', 'title']);
+  assert.equal((await call(ctx, 'books_list', { status: 'to_read', limit: 20 })).to_read.length, 14);
+});
+
+test('addBooks: many at once in one write, deduped, with estimated or missing finish dates', async () => {
+  const { addBooks, READ_BEFORE_HUB } = await import('./index.js');
+  const ctx = testContext(); // 2026-12-01
+  await call(ctx, 'books_add', { title: 'The Hobbit', status: 'to_read' });
+  await call(ctx, 'books_add', { title: 'Hobbit Tales', status: 'to_read' });
+  const q0 = ctx.queries();
+  const r = await addBooks(ctx, [
+    { title: 'Hobbit', author: 'J.R.R. Tolkien', pages: 310, genres: ['Fantasy'], status: 'finished', when: 'recent', rating: 9 },
+    { title: '1984', author: 'George Orwell', status: 'finished', when: 'earlier' },
+    { title: '1984', author: 'George Orwell', status: 'finished', when: 'earlier' }, // twice in one batch
+    { title: 'Sapiens', rating: 7 },
+    { title: 'Dune', status: 'to_read' },
+    { title: 'Nothing picked' },
+  ]);
+  assert.equal(ctx.queries() - q0, 2, 'one load, one putMany');
+  assert.deepEqual([r.read, r.to_read, r.rated], [3, 1, 0]);
+  const all = await ctx.store.list('books', { type: 'book', all: true });
+  assert.equal(all.length, 2 + 3);
+  const hobbit = all.find((b) => b.title === 'The Hobbit');
+  assert.deepEqual([hobbit.status, hobbit.rating, hobbit.finished_date, hobbit.date_estimated, hobbit.pages], ['finished', 9, '2026-12-01', true, 310]);
+  assert.deepEqual(hobbit.genres, ['fantasy']);
+  assert.equal(all.find((b) => b.title === 'Hobbit Tales').status, 'to_read', 'exact titles only');
+  const orwell = all.find((b) => b.title === '1984');
+  assert.equal(orwell.finished_date, undefined);
+  assert.deepEqual(orwell.tags, [READ_BEFORE_HUB]);
+  assert.equal(all.find((b) => b.title === 'Sapiens').status, 'finished');
+  assert.equal((await call(ctx, 'books_list', {})).this_year.finished, 1, 'only the dated one counts this year');
+  assert.equal((await call(ctx, 'books_list', { status: 'finished' })).finished[0].date_estimated, true);
+
+  // A real finish later clears the estimate.
+  await call(ctx, 'books_update', { book: 'The Hobbit', status: 'reading' });
+  const done = await call(ctx, 'books_update', { book: 'The Hobbit', status: 'finished' });
+  assert.equal(done.book.date_estimated, undefined);
+
+  // Nothing to change writes nothing.
+  const q1 = ctx.queries();
+  const none = await addBooks(ctx, [{ title: 'Dune', status: 'to_read' }, { title: '1984', author: 'George Orwell', status: 'finished', when: 'earlier' }]);
+  assert.deepEqual([none.read, none.to_read, none.rated, none.saved.length], [0, 0, 0, 0]);
+  assert.equal(ctx.queries() - q1, 1);
 });

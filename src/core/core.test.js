@@ -73,7 +73,8 @@ test('mcp: initialize, list, call, errors', async () => {
   assert.equal(list.result.tools[0].name, 'x_add');
 
   const call = await handleMessage({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'x_add', arguments: { a: 1 } } }, server);
-  assert.deepEqual(call.result.structuredContent, { sum: 2 });
+  assert.deepEqual(call.result.content, [{ type: 'text', text: '{"sum":2}' }]);
+  assert.equal(call.result.structuredContent, undefined, 'sent once, as text');
 
   const bad = await handleMessage({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'x_add', arguments: {} } }, server);
   assert.equal(bad.result.isError, true);

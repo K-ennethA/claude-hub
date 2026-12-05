@@ -1,0 +1,163 @@
+// Every tool, run against three years of realistic history, must stay inside its budgets:
+// - what Claude reads (tokens of the MCP result text), by kind of tool;
+// - rows returned to the Worker (the stable stand-in for its 10 ms of CPU);
+// - D1 queries (50 per request on the free plan).
+// See docs/DATA-MODEL.md, section 3.
+//
+// BUDGET_TOOLS=fitness_,food_search   only run tools starting with these
+// BUDGET_REPORT=1                     print every case, not just failures
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { historyContext } from '../testing/history.js';
+import { FREE_QUERY_LIMIT } from '../testing/sqlite-d1.js';
+import { runTool } from './tools.js';
+import { TOOLS } from '../registry.js';
+import { resultText } from '../mcp.js';
+
+export const TOKENS = { write: 300, read: 1500, big: 2500 };
+export const MAX_ROWS = 500;
+export const MAX_READ_QUERIES = 15;
+
+// Reads that summarise or plan get the larger answer budget.
+const BIG = /_recommend$|_stats$|^kitchen_meal_plan$|^kitchen_groceries$|^kitchen_deals$|^fitness_suggest_workout$/;
+// Writes that report what they matched, so they answer like a read.
+const REPORTING_WRITES = new Set(['kitchen_save_deals', 'kitchen_groceries']);
+
+function kindOf(tool) {
+  if (BIG.test(tool.name)) return 'big';
+  if (tool.annotations.readOnlyHint || REPORTING_WRITES.has(tool.name)) return 'read';
+  return 'write';
+}
+
+const tokens = (result) => Math.ceil(resultText(result ?? null).length / 4);
+
+function cases(S) {
+  const tvW = S.tvWatching;
+  const dealLines = ['Fresh Lean Ground Beef | $3.99 lb', 'Boneless Skinless Chicken Thighs | $1.99 lb', 'Yellow Onions 3 lb bag | $2.49', 'Hass Avocados | 2 for $4', 'Large Eggs 18 ct | $4.99', 'Corn Tortillas 30 ct | $2.29', 'Baby Spinach 10 oz | $3.49', 'Atlantic Salmon Fillets | $8.99 lb', 'Crushed Tomatoes 28 oz | $1.49', 'Coconut Milk | 3 for $5', 'Limes | 5 for $2', 'Broccoli Crowns | $1.49 lb', 'Greek Yogurt 32 oz | $4.49', 'Spaghetti 16 oz | $1.25', 'Black Beans 15 oz | $0.99', 'Cilantro | 2 for $1', 'Fresh Mozzarella 8 oz | $3.99', 'Pork Shoulder Roast | $1.79 lb', 'Red Bell Peppers | $0.99 ea', 'Kimchi 16 oz | $5.99'];
+  return [
+    // fitness
+    ['fitness_log_meal', { items: [{ name: 'turkey sandwich', quantity: '1', calories: 450, protein_g: 30, carbs_g: 42, fat_g: 16, estimated: true }], meal: 'lunch' }],
+    ['fitness_log_workout', { kind: 'strength', duration_min: 60, exercises: [{ name: 'bench press', sets: 3, reps: 8, weight: 185, unit: 'lb' }, { name: 'back squat', sets: 5, reps: 5, weight: 225, unit: 'lb' }] }],
+    ['fitness_log_weight', { weight: 181.4 }],
+    ['fitness_set_goals', { calories: 2100 }],
+    ['fitness_get_goals', {}],
+    ['fitness_day_summary', {}],
+    ['fitness_stats', {}, 'week'],
+    ['fitness_stats', { period: 'month' }, 'month'],
+    ['fitness_stats', { period: 'year' }, 'year'],
+    ['fitness_search', { query: 'squat' }],
+    ['fitness_search', { query: 'pizza', type: 'meal' }, 'pizza meals'],
+    ['fitness_search', {}, 'no query'],
+    ['fitness_suggest_workout', {}],
+    ['fitness_update_entry', { id: 'last', type: 'meal', notes: 'at the office' }],
+    ['fitness_delete_entry', { id: 'last', type: 'weight' }],
+    // media
+    ['media_add_title', { title: 'Andor', kind: 'tv', year: 2022, genres: ['sci-fi', 'drama'], platform: 'Disney+' }],
+    ['media_log_watch', { title: tvW.name, season: tvW.progress?.season || 1, episode: (tvW.progress?.episode || 0) + 1 }],
+    ['media_rate', { title: S.movieFinished.name, rating: 8 }],
+    ['media_update_title', { title: S.tvFinished.name, platform: 'Netflix' }],
+    ['media_remove', { title: S.tvFinished.name }, 'show with history'],
+    ['media_search', { query: S.tvFinished.name.split(/[ :]/).filter((w) => w.length > 3)[0] }],
+    ['media_search', { genre: 'sci-fi', min_rating: 8 }, 'genre filter'],
+    ['media_watchlist', {}],
+    ['media_history', {}],
+    ['media_history', { since: '2025-12-01' }, '1 year'],
+    ['media_history', { title: S.tvFinished.name }, 'one show'],
+    ['media_stats', {}],
+    ['media_recommend', { mood: 'something funny' }],
+    // books
+    ['books_add', { title: 'Piranesi', author: 'Susanna Clarke', pages: 272, genres: ['fantasy'] }],
+    ['books_update', { book: S.bookReading.title, page: (S.bookReading.page || 50) + 20 }],
+    ['books_list', {}],
+    ['books_remove', { book: S.bookToRead.title }],
+    ['books_recommend', {}],
+    // food
+    ['food_log_visit', { place: S.place.name, dishes: [{ name: S.placeDish.name, rating: 9, would_order_again: true }], rating: 8 }],
+    ['food_add_place', { name: 'Ramen Nagi', area: 'downtown', cuisine: ['japanese', 'ramen'], status: 'want_to_try' }],
+    ['food_rate_dish', { dish: S.placeDish.name, place: S.place.name, rating: 9 }],
+    ['food_save_recipe', { name: 'Sheet Pan Gnocchi', cuisine: 'italian', ingredients: ['1 lb gnocchi', '1 pint cherry tomatoes', '1 red onion', '2 tbsp olive oil', '4 oz mozzarella'], steps: ['Heat oven to 425F', 'Toss everything on a sheet pan', 'Roast 25 minutes'], time_min: 35, servings: 4 }],
+    ['food_log_cooked', { recipe: S.recipe.name, rating: 8 }],
+    ['food_search', { query: 'tacos' }],
+    ['food_search', { status: 'want_to_try', area: 'downtown' }, 'wishlist downtown'],
+    ['food_favorites', { place: S.place.name }],
+    ['food_favorites', {}, 'overall'],
+    ['food_history', {}],
+    ['food_history', { days: 365 }, '1 year'],
+    ['food_get', { name: S.recipe.name, kind: 'recipe' }],
+    ['food_get', { id: S.place.id }, 'place by id'],
+    ['food_update', { id: S.place.id, add_tags: ['patio'] }],
+    ['food_update', { id: S.place.id, new_name: `${S.place.name} II` }, 'rename busiest place'],
+    ['food_remove', { id: S.visit.id }],
+    ['food_remove', { id: S.place.id, cascade: true }, 'busiest place'],
+    ['food_recommend', { mode: 'cook' }],
+    ['food_recommend', { craving: 'noodles' }, 'craving'],
+    // kitchen
+    ['kitchen_plan_meals', { add: [{ date: 'friday', recipe: S.recipe.name }] }],
+    ['kitchen_meal_plan', {}],
+    ['kitchen_groceries', {}],
+    ['kitchen_groceries', { from_plan: true }, 'from_plan'],
+    ['kitchen_save_deals', { store: 'Albertsons', deals: dealLines }],
+    ['kitchen_deals', {}],
+    ['kitchen_requests', {}],
+    // sessions
+    ['sessions_record_event', { session_id: S.session.id, event: 'prompt', machine: 'laptop', cwd: S.session.cwd, prompt: 'keep going on the pathing fix' }],
+    ['sessions_find', { query: 'pathing bug' }],
+    ['sessions_find', {}, 'no query'],
+    ['sessions_projects', {}],
+    ['sessions_update', { id: S.session.id, tags: ['follow-up'] }],
+    ['sessions_remove', { id: S.session.id }],
+  ];
+}
+
+test('every tool stays inside its budgets with three years of history', { timeout: 120_000 }, async () => {
+  const { ctx, samples } = await historyContext();
+  const only = process.env.BUDGET_TOOLS?.split(',').filter(Boolean);
+  const all = cases(samples);
+
+  const covered = new Set(all.map(([name]) => name));
+  const missing = [...TOOLS.keys()].filter((n) => !covered.has(n));
+  assert.deepEqual(missing, [], 'every tool needs a case here');
+
+  const rows = [];
+  for (const [name, args, variant = ''] of all) {
+    if (only && !only.some((p) => name.startsWith(p))) continue;
+    const tool = TOOLS.get(name);
+    const kind = kindOf(tool);
+    const q0 = ctx.queries();
+    const r0 = ctx.rows();
+    const t0 = performance.now();
+    let result;
+    let error;
+    await ctx.undoing(async () => {
+      try {
+        result = await runTool(tool, structuredClone(args), ctx);
+      } catch (err) {
+        error = err.message;
+      }
+    });
+    const row = {
+      tool: variant ? `${name} (${variant})` : name,
+      kind,
+      queries: ctx.queries() - q0,
+      rows: ctx.rows() - r0,
+      tokens: tokens(result),
+      ms: Math.round(performance.now() - t0),
+      problems: [],
+    };
+    if (error) row.problems.push(`error: ${error}`);
+    if (row.tokens > TOKENS[kind]) row.problems.push(`answer ${row.tokens} tokens > ${TOKENS[kind]}`);
+    if (row.rows > MAX_ROWS) row.problems.push(`${row.rows} rows > ${MAX_ROWS}`);
+    const maxQ = kind === 'write' || !tool.annotations.readOnlyHint ? FREE_QUERY_LIMIT : MAX_READ_QUERIES;
+    if (row.queries > maxQ) row.problems.push(`${row.queries} queries > ${maxQ}`);
+    rows.push(row);
+  }
+
+  const failing = rows.filter((r) => r.problems.length);
+  const show = process.env.BUDGET_REPORT ? rows : failing;
+  if (show.length) {
+    const pad = (s, n) => String(s).padEnd(n);
+    console.log(`\n${pad('tool', 44)}${pad('kind', 6)}${pad('q', 4)}${pad('rows', 6)}${pad('tokens', 7)}${pad('ms', 5)}problems`);
+    for (const r of show) console.log(`${pad(r.tool, 44)}${pad(r.kind, 6)}${pad(r.queries, 4)}${pad(r.rows, 6)}${pad(r.tokens, 7)}${pad(r.ms, 5)}${r.problems.join('; ')}`);
+  }
+  assert.equal(failing.length, 0, `${failing.length} of ${rows.length} cases over budget`);
+});

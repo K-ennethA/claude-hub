@@ -1,6 +1,7 @@
 # Page design notes
 
-The owner's pages (`/media`, `/books`, `/kitchen`) and the shared kitchen page (`/s/<token>`) are
+The owner's pages (`/media`, `/books`, `/kitchen`, and the quick-add pages `/books/intake` and
+`/media/intake`) and the shared kitchen page (`/s/<token>`) are
 plain server-rendered HTML forms. They are used mostly on a phone, often one-handed in a store.
 
 These notes list the patterns borrowed from well-regarded apps for the same jobs, and why. Only
@@ -46,6 +47,22 @@ patterns were taken: no names, artwork, colours or layouts were copied.
 - Each show in progress shows "Next: S2E5" with one large button to mark it watched. Logging a
   different episode is one step further away.
 - Recently watched reads like a diary: date first, then the title and the rating.
+
+**Quick add** (`/books/intake`, `/media/intake`), as in the "rate books you've read" and "pick
+titles you've seen" onboarding steps of StoryGraph, Goodreads, Letterboxd and TV Time:
+- About 100 well-known titles (`src/domains/books/popular.js`, `src/domains/media/popular.js`),
+  in genre sections that fold, so a phone shows a short list of genres first.
+- Each title has one row of chips: Skip, "Read/Seen recently", "a while ago", "Want to read/watch"
+  (shows also have "Watching"), plus an optional 0-10 rating. One tap per title; the chosen chip
+  gets a tick as well as a colour.
+- Titles already in the library say so ("In your library: On your reading list") and are
+  updated, never added twice. Only something on the list can still be marked read or seen here.
+- One save button that stays above the phone tab bar saves every section in one write; a line at
+  the top says what was added.
+- "Recently" sets the finish date to today with `date_estimated: true`. "A while ago" leaves the
+  date empty (so it does not count toward this year) and tags it `read before hub` /
+  `seen before hub`. A rating on its own counts as read or seen. No watch is logged for movies or
+  shows: only real viewings go in the watch history.
 
 **Shared page**, as in Bring! and OurGroceries share links:
 - No account and no jargon. It opens with tonight's meal, then the week, then the list

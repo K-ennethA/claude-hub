@@ -41,7 +41,7 @@ export function setupNeeded() {
 }
 
 // Pages the sign-in form may return to.
-const NEXT_PAGES = ['/setup', '/media', '/books', '/kitchen'];
+const NEXT_PAGES = ['/setup', '/media', '/books', '/kitchen', '/books/intake', '/media/intake'];
 
 export function loginPage(error, next = '/setup') {
   if (!NEXT_PAGES.includes(next)) next = '/setup';

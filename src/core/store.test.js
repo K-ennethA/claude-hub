@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { SqliteD1, testContext, FREE_QUERY_LIMIT } from '../testing/sqlite-d1.js';
 import { Store, after } from './store.js';
-import { runBackfills } from './backfill.js';
+import { runBackfills, parentBackfill } from './backfill.js';
 import { runTool } from './tools.js';
 import { TOOLS } from '../registry.js';
 
@@ -72,6 +72,13 @@ test('writes: one query each, batches count as one, and created_at survives upda
   assert.equal(await store.removeMany('books', [...many.map((b) => b.id), 'missing']), 300);
   assert.equal(d1.queries - before, 1);
   assert.deepEqual(await store.putMany('books', []), []);
+  await store.putMany('books', [{ id: 'k1', type: 'book' }, { id: 'k2', type: 'book' }]);
+  before = d1.queries;
+  const w = await store.write('books', { put: [{ id: 'k3', type: 'book', title: 'New' }], remove: ['k1', 'k2', 'nope'] });
+  assert.equal(d1.queries - before, 1, 'puts and deletes in one batch');
+  assert.deepEqual([w.removed, w.put[0].title], [2, 'New']);
+  assert.deepEqual((await store.list('books', { type: 'book', where: { id: { in: ['k1', 'k2', 'k3'] } } })).map((b) => b.id), ['k3']);
+  await store.removeMany('books', ['k3']);
   assert.equal(await store.removeMany('books', []), 0);
 });
 
@@ -149,4 +156,95 @@ test('heavy tools stay inside the free plan\'s 50 queries per request', async ()
   for (let e = 1; e <= 60; e++) await call(ctx, 'media_log_watch', { title: 'Long Show', season: 1, episode: e, date: '2026-11-01' });
   const rm = await used(() => call(ctx, 'media_remove', { title: 'Long Show' }));
   assert.ok(rm <= FREE_QUERY_LIMIT, `media_remove: ${rm}`);
+});
+
+async function library() {
+  const d1 = new SqliteD1();
+  let now = new Date('2026-12-01T10:00:00Z');
+  const store = new Store(d1, { now: () => now });
+  await store.putMany('media', [
+    { id: 't1', type: 'title', name: 'Dune', genres: ['sci-fi'], rating: 9, status: 'finished' },
+    { id: 't2', type: 'title', name: 'Hacks', genres: ['comedy'], rating: 8, status: 'watching' },
+    { id: 't3', type: 'title', name: 'Severance', genres: ['sci-fi', 'drama'], status: 'watchlist' },
+  ]);
+  const watches = [];
+  for (let i = 0; i < 30; i++) watches.push({ id: `w${i}`, type: 'watch', date: `2026-11-${String(i + 1).padStart(2, '0')}`, title_id: i % 3 ? 't2' : 't1', parent: i % 3 ? 't2' : 't1', minutes: 30 });
+  await store.putMany('media', watches);
+  now = new Date('2026-12-02T10:00:00Z');
+  await store.put('media', { id: 'w-late', type: 'watch', date: '2026-10-01', title_id: 't1', parent: 't1', minutes: 120 });
+  return { d1, store };
+}
+
+test('list(): where, order, fields, and a default limit of 50', async () => {
+  const { store } = await library();
+  const names = (rs) => rs.map((r) => r.name).join(',');
+  assert.equal(names(await store.list('media', { type: 'title', where: { genres: { has: 'sci-fi' } }, order: { by: 'name', desc: false } })), 'Dune,Severance');
+  assert.equal(names(await store.list('media', { type: 'title', where: { rating: { gte: 9 } } })), 'Dune');
+  assert.equal(names(await store.list('media', { type: 'title', where: { rating: null } })), 'Severance');
+  assert.equal(names(await store.list('media', { type: 'title', where: { status: { in: ['watching', 'watchlist'] } }, order: { by: 'name', desc: false } })), 'Hacks,Severance');
+  assert.equal(names(await store.list('media', { type: 'title', where: { name: { eqi: 'DUNE' } } })), 'Dune');
+  assert.equal(names(await store.list('media', { type: 'title', order: { by: 'rating' }, limit: 2 })), 'Dune,Hacks');
+
+  const slim = await store.list('media', { type: 'title', fields: ['name', 'genres'], where: { name: 'Dune' } });
+  assert.deepEqual(slim.map(({ created_at, updated_at, device, ...r }) => r), [{ id: 't1', type: 'title', date: undefined, name: 'Dune', genres: ['sci-fi'] }]);
+  const idsOnly = await store.list('media', { type: 'title', fields: [], where: { name: 'Hacks' } });
+  assert.equal(idsOnly[0].id, 't2');
+  assert.equal(idsOnly[0].name, undefined);
+
+  await store.putMany('media', Array.from({ length: 60 }, (_, i) => ({ id: `x${i}`, type: 'note' })));
+  assert.equal((await store.list('media', { type: 'note' })).length, 50);
+  assert.equal((await store.list('media', { type: 'note', all: true })).length, 60);
+  await assert.rejects(store.list('media', { where: { "x') OR 1=1 --": 1 } }), /bad field name/);
+});
+
+test('getMany, latest, children, count and group', async () => {
+  const { d1, store } = await library();
+  assert.deepEqual((await store.getMany('media', ['t3', 'nope', 't1', 't3'])).map((r) => r.id), ['t3', 't1']);
+  const many = await store.getMany('media', Array.from({ length: 200 }, (_, i) => `w${i}`));
+  assert.equal(many.length, 30, 'over 90 ids are batched');
+
+  assert.equal((await store.latest('media', { type: 'watch' })).id, 'w29', 'newest by date');
+  assert.equal((await store.latest('media', { type: 'watch', by: 'created' })).id, 'w-late', 'newest logged');
+
+  const kids = await store.children('media', 't1', { type: 'watch', all: true });
+  assert.equal(kids.length, 11);
+  assert.ok(kids.every((w) => w.title_id === 't1'));
+  const plan = d1.db.prepare("EXPLAIN QUERY PLAN SELECT id FROM records WHERE domain = ? AND type IN (?) AND json_extract(data, '$.parent') = ?").all('media', 'watch', 't1').map((r) => r.detail).join(' ');
+  assert.match(plan, /idx_records_parent/, plan);
+
+  assert.equal(await store.count('media', { type: 'watch', where: { parent: 't2' } }), 20);
+  const perTitle = await store.group('media', { type: 'watch', by: 'parent', sum: ['minutes'], max: ['date'] });
+  assert.deepEqual(perTitle.map((g) => [g.key, g.count, g.sum.minutes, g.max.date]), [['t1', 11, 420, '2026-11-28'], ['t2', 20, 600, '2026-11-30']]);
+  const months = await store.group('media', { type: 'watch', by: 'month' });
+  assert.deepEqual(months.map((g) => [g.key, g.count]), [['2026-10', 1], ['2026-11', 30]]);
+  const weeks = await store.group('media', { type: 'watch', by: 'week', since: '2026-11-23', until: '2026-11-30' });
+  assert.deepEqual(weeks.map((g) => [g.key, g.count]), [['2026-11-23', 7], ['2026-11-30', 1]], 'weeks start on Monday');
+});
+
+test('find(): words prefiltered in SQL, plurals trimmed', async () => {
+  const { store } = await library();
+  await store.putMany('food', [
+    { id: 'p1', type: 'place', name: 'Taco Maria', cuisine: ['mexican'] },
+    { id: 'p2', type: 'place', name: 'Pho 79', cuisine: ['vietnamese'] },
+  ]);
+  assert.deepEqual((await store.find('food', { type: 'place', text: 'tacos' })).map((r) => r.id), ['p1']);
+  assert.deepEqual((await store.find('food', { type: 'place', text: 'PHO or tacos' })).map((r) => r.id).sort(), ['p1', 'p2']);
+  assert.equal((await store.find('food', { type: 'place', text: '' })).length, 2);
+});
+
+test('parentBackfill sets parent from an existing field, in steps', async () => {
+  const d1 = new SqliteD1();
+  const store = new Store(d1);
+  await store.putMany('food', Array.from({ length: 450 }, (_, i) => ({ id: `v${i}`, type: 'visit', place_id: `p${i % 7}` })));
+  await store.put('food', { id: 'orphan', type: 'visit' });
+  const backfills = [parentBackfill('food-visit-parent', 'food', 'visit', 'place_id')];
+  let r;
+  let runs = 0;
+  do {
+    r = await runBackfills(d1, { backfills, maxSteps: 1 });
+    runs++;
+  } while (r.pending);
+  assert.equal(runs, 3);
+  assert.equal(await store.count('food', { type: 'visit', where: { parent: 'p3' } }), 64);
+  assert.equal((await store.get('food', 'orphan')).parent, undefined);
 });

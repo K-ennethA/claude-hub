@@ -19,7 +19,7 @@ hub's `/setup` page.
    time zone. Use them as they are.
 3. **Shape** the data into labels and series. For days with nothing logged, use `null`, not `0`,
    so gaps show as gaps instead of looking like a fast. If a search returns exactly `limit`
-   results, raise `limit` or narrow the range, because the data was cut off.
+   results or says it is showing only some, narrow the range, because the data was cut off.
 4. **Render** it:
    - **Claude apps (claude.ai, desktop, mobile):** create an HTML artifact from
      [assets/chart-template.html](assets/chart-template.html). Fill in only the `DATA` object.
@@ -33,10 +33,10 @@ hub's `/setup` page.
 
 | Question | Tool calls | Shape | Chart |
 |---|---|---|---|
-| Calories vs goal | `fitness_search {type:"meal", since, until, limit:500}`, `fitness_get_goals` | Sum `totals.calories` per `date` | Bars per day, plus a dashed goal line |
-| Protein (or carbs, fat) | Same | Sum `totals.protein_g` per date | Bars plus a goal line (`protein_g` goal) |
-| Weight trend | `fitness_search {type:"weight", since, limit:500}` | `weight` per date (keep `unit`) | Line, plus a 7-day rolling average line |
-| Workouts per week | `fitness_search {type:"workout", since, limit:500}`, `fitness_get_goals` | Count per ISO week (Mon start), one series per `kind` | Stacked bars, plus a `workouts_per_week` goal line |
+| Calories vs goal | `fitness_stats {since, until}` (up to 31 days; for longer, one call per month and chart the averages) | `nutrition.by_day[date][0]`; goal from `nutrition.goals.calories` | Bars per day, plus a dashed goal line |
+| Protein (or carbs, fat) | Same | `nutrition.by_day[date]` is `[calories, protein_g, carbs_g, fat_g]` | Bars plus a goal line (`protein_g` goal) |
+| Weight trend | `fitness_search {type:"weight", since, limit:100}` | `weight` per date (keep `unit`) | Line, plus a 7-day rolling average line |
+| Workouts per week | `fitness_search {type:"workout", since, limit:100}`, `fitness_get_goals` | Count per ISO week (Mon start), one series per `kind` | Stacked bars, plus a `workouts_per_week` goal line |
 | Training minutes | Same | Sum `duration_min` per week | Bars |
 | Training mix | `fitness_stats {period:"month"}` | `workouts.by_kind` | Horizontal bars |
 | Watching over time | `media_stats {since}` | `watching.by_month` | Bars per month |

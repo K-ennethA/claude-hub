@@ -36,7 +36,7 @@ export async function createShare(ctx, { name, canEdit }) {
 }
 
 export function listShares(ctx) {
-  return ctx.store.list(D, { type: 'link' });
+  return ctx.store.list(D, { type: 'link', all: true });
 }
 
 export async function revokeShare(ctx, id) {

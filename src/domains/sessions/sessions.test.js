@@ -106,3 +106,40 @@ test('installer merges hooks without touching others, and uninstalls cleanly', (
   const removed = mergeHooks(installed, { remove: true });
   assert.deepEqual(removed, existing);
 });
+
+test('find and projects read bounded rows; archived:false counts as not archived', async () => {
+  const ctx = testContext();
+  const at = (d) => `2026-11-${String(d).padStart(2, '0')}T10:00:00Z`;
+  for (let i = 1; i <= 14; i++) {
+    const project = i % 2 ? 'forge' : 'forge-kit';
+    await ev(ctx, { session_id: `sess-${String(i).padStart(6, '0')}`, event: 'prompt', machine: i % 3 ? 'leia' : 'macbook', cwd: `/home/k/git/${project}`, prompt: `step ${i} of the pathing work`, at: at(i) });
+  }
+  const recent = await runTool(tool('sessions_find'), {}, ctx);
+  assert.equal(recent.count, 10);
+  assert.equal(recent.total, 14);
+  assert.equal(recent.sessions[0].id, 'sess-000014');
+  assert.equal(recent.sessions[0].resume, 'cd "/home/k/git/forge-kit" && claude --resume sess-000014');
+
+  const kit = await runTool(tool('sessions_find'), { project: 'kit', limit: 3 }, ctx);
+  assert.deepEqual(kit.sessions.map((s) => s.id), ['sess-000014', 'sess-000012', 'sess-000010']);
+  assert.equal(kit.total, 7);
+
+  await runTool(tool('sessions_update'), { id: 'sess-000014', archived: true }, ctx);
+  const back = await runTool(tool('sessions_update'), { id: 'sess-000014', archived: false }, ctx);
+  assert.equal(back.archived, undefined);
+  assert.equal((await ctx.store.get('sessions', 'sess-000014')).archived, undefined, 'stored as missing');
+  // An older row that says archived: false is fixed by the backfill.
+  const old = await ctx.store.get('sessions', 'sess-000013');
+  await ctx.store.put('sessions', { ...old, archived: false });
+  assert.equal((await runTool(tool('sessions_find'), {}, ctx)).total, 13);
+  const { archivedFalseBackfill } = await import('./index.js');
+  assert.deepEqual(await archivedFalseBackfill.step({ store: ctx.store }), { done: true });
+  assert.equal((await runTool(tool('sessions_find'), {}, ctx)).total, 14);
+
+  const p = await runTool(tool('sessions_projects'), {}, ctx);
+  assert.equal(p.total, 2);
+  assert.deepEqual(p.projects.map((g) => [g.project, g.sessions, g.last_active]), [['forge-kit', 7, at(14).replace('Z', '.000Z')], ['forge', 7, at(13).replace('Z', '.000Z')]]);
+  assert.deepEqual(p.projects[0].machines.sort(), ['leia', 'macbook']);
+  assert.equal(p.projects[0].latest.id, 'sess-000014');
+  assert.equal(p.projects[1].latest.id, 'sess-000013');
+});

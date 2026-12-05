@@ -23,7 +23,11 @@ it's present.
    - a **safe bet**: something from their watchlist, wishlist or favourites that fits right now;
    - a **good fit**: something matched to the mood or craving and to what they rate highly;
    - optionally **something new** that isn't in their library, only if `guidance` allows it and
-     it clearly fits their taste. Mark it as new.
+     it clearly fits their taste. Mark it as new. For shows, movies and books, first call the
+     same tool with only `check: [the titles you're considering]` (for example
+     `media_recommend {check: ["Arrival (2016)"]}` or `books_recommend {check: ["Piranesi by Susanna Clarke"]}`).
+     The answer is short and says which ones they already have (`have: true`, with status and
+     rating). Drop those, and anything they dropped or rated 4 or lower.
 3. **Give one line per pick, tied to their own data.** For example, *"You rated Arrival and
    Interstellar 9, and this is the same slow, big-idea sci-fi"*, or *"Your al pastor at Tacos El
    Gordo got a 9, and this place is known for it, 10 minutes closer."* Don't write generic blurbs.
@@ -43,7 +47,7 @@ ingredients from one meal are a good reason to suggest another.
 
 - Anything they watched or ate very recently (the tool lists it), unless they ask for a repeat.
 - Things they rated 4 or lower, or dropped, and anything marked `avoid` or `closed`.
-- Suggesting a title or place that's already in their library as if it were new. The tool
-  returns their library: check it.
+- Suggesting a title, book or place that's already in their library as if it were new. The
+  media and books tools don't list the whole library, so use `check` (see step 2).
 - Asking a string of questions first. If the request is vague, pick for the most likely case and
   mention one way to adjust ("want something shorter?").

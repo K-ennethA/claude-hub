@@ -6,6 +6,14 @@ import { runTool, ToolError } from './core/tools.js';
 const SUPPORTED_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const SERVER_INFO = { name: 'claude-hub', version: '0.1.0' };
 
+/**
+ * What Claude reads for a tool result: compact JSON, sent once. No structuredContent, since no
+ * tool declares an output schema and clients would otherwise get the same data twice.
+ */
+export function resultText(result) {
+  return JSON.stringify(result);
+}
+
 function rpcError(id, code, message) {
   return { jsonrpc: '2.0', id: id ?? null, error: { code, message } };
 }
@@ -52,12 +60,7 @@ export async function handleMessage(msg, { tools, ctx, instructions }) {
       if (!tool) return rpcError(id, -32602, `Unknown tool: ${params.name}`);
       try {
         const result = await runTool(tool, params.arguments ?? {}, ctx);
-        const structured = result !== null && typeof result === 'object' && !Array.isArray(result) ? result : { result };
-        return {
-          jsonrpc: '2.0',
-          id,
-          result: { content: [{ type: 'text', text: JSON.stringify(result, null, 1) }], structuredContent: structured },
-        };
+        return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: resultText(result) }] } };
       } catch (err) {
         // Tool failures go back to the model as results it can read and correct, not protocol errors.
         const message = err instanceof ToolError ? err.message : `Tool failed: ${err?.message ?? err}`;

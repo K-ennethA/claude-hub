@@ -59,28 +59,39 @@ test('plan the week, then build a grocery list that skips the pantry', async () 
   assert.equal(Object.keys(week.recipes).length, 2);
 
   await call(ctx, 'kitchen_groceries', { pantry_add: ['olive oil', 'rice'] });
-  const list = await call(ctx, 'kitchen_groceries', { from_plan: true, add: ['milk'] });
+  const built = await call(ctx, 'kitchen_groceries', { from_plan: true, add: ['milk'] });
+  assert.deepEqual(built.from_plan.free_text_meals, ['leftovers']);
+  assert.equal(built.to_buy, undefined, 'a change answers with counts, not the whole list');
+  const list = await call(ctx, 'kitchen_groceries');
+  assert.equal(built.list.to_buy, list.to_buy.length);
   const names = list.to_buy.map((g) => g.name);
   assert.ok(names.includes('chicken thighs'));
   assert.ok(names.includes('milk'));
   assert.ok(!names.some((n) => /olive oil|rice/.test(n)), 'pantry staples are skipped');
   const onion = list.to_buy.find((g) => g.name === 'onion');
-  assert.equal(onion.quantity, '1 + 1');
-  assert.deepEqual(onion.for, ['Chicken tikka', 'Fried rice']);
-  assert.deepEqual(list.from_plan.free_text_meals, ['leftovers']);
+  assert.equal(onion.qty, '1 + 1');
+  assert.ok(onion.id);
+  // The pages see who each item is for.
+  const { groceryState, groceryLists } = await import('./index.js');
+  const page = groceryLists(await groceryState(ctx));
+  assert.deepEqual(page.to_buy.find((g) => g.name === 'onion').for, ['Chicken tikka', 'Fried rice']);
 
   // Building again does not double anything.
-  const again = await call(ctx, 'kitchen_groceries', { from_plan: true });
+  await call(ctx, 'kitchen_groceries', { from_plan: true });
+  const again = await call(ctx, 'kitchen_groceries');
   assert.equal(again.to_buy.length, list.to_buy.length);
-  assert.equal(again.to_buy.find((g) => g.name.startsWith('onion')).quantity, '1 + 1');
+  assert.equal(again.to_buy.find((g) => g.name.startsWith('onion')).qty, '1 + 1');
 
   // Shopping: check off, then clear.
   const checked = await call(ctx, 'kitchen_groceries', { check: ['milk', 'eggs'] });
   assert.deepEqual(checked.checked, ['milk', 'eggs']);
-  assert.equal(checked.in_cart.length, 2);
+  assert.equal(checked.list.in_cart, 2);
   const cleared = await call(ctx, 'kitchen_groceries', { clear_checked: true });
-  assert.equal(cleared.in_cart, undefined);
-  assert.equal(cleared.to_buy.length, list.to_buy.length - 2);
+  assert.deepEqual(cleared.cleared.sort(), ['eggs', 'milk']);
+  assert.deepEqual(cleared.list, { to_buy: list.to_buy.length - 2, on_sale: 0, in_cart: 0 });
+  const after = await call(ctx, 'kitchen_groceries');
+  assert.equal(after.in_cart, undefined);
+  assert.equal(after.to_buy.length, list.to_buy.length - 2);
 
   // Remove a planned meal.
   const removed = await call(ctx, 'kitchen_plan_meals', { remove: [planned.planned[2].id] });
@@ -92,8 +103,9 @@ test('an item needed again goes back on the list', async () => {
   const ctx = testContext();
   await call(ctx, 'kitchen_groceries', { add: ['2 lemons'] });
   await call(ctx, 'kitchen_groceries', { check: ['lemon'] });
-  const out = await call(ctx, 'kitchen_groceries', { add: ['1 lemon'] });
-  assert.equal(out.to_buy[0].quantity, '2 + 1');
+  await call(ctx, 'kitchen_groceries', { add: ['1 lemon'] });
+  const out = await call(ctx, 'kitchen_groceries');
+  assert.equal(out.to_buy[0].qty, '2 + 1');
   assert.equal(out.in_cart, undefined);
 });
 

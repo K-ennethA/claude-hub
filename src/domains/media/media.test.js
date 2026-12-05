@@ -385,7 +385,10 @@ test('stats: counts, ratings, genres, hours, streaks', async () => {
   // hours: Severance 10x50 + Arrival 116 + Bear 30 + 30 + Paddington 103 + Saw 118 = 897 min; Emily has no runtime
   assert.equal(s.watching.hours_estimate, 15);
   assert.equal(s.watching.watches_without_runtime, 1);
-  assert.deepEqual(s.watching.streaks, { current_days: 3, longest_days: 3, longest_ended: '2026-12-01' });
+  assert.deepEqual(s.watching.streaks, { current_days: 3, longest_days: 3, longest_ended: '2026-12-01', counted_since: '2026-06-05' });
+  assert.deepEqual(s.watching.by_month, { '2026-06': 1, '2026-09': 1, '2026-10': 1, '2026-11': 3, '2026-12': 1 });
+  assert.equal(s.watching.episodes, 13);
+  assert.equal(s.watching.titles, 6);
 
   const nov = await run('media_stats', { since: '2026-11-01', until: '2026-11-30', kind: 'movie' }, ctx);
   assert.equal(nov.watching.watches, 1);
@@ -398,19 +401,21 @@ test('recommend: output shape and taste profile', async () => {
   const ctx = testContext();
   await seed(ctx);
   const r = await run('media_recommend', {}, ctx);
-  for (const k of ['taste', 'watchlist_candidates', 'continue_watching', 'recently_watched', 'already_in_library', 'guidance']) assert.ok(k in r, k);
+  for (const k of ['taste', 'watchlist_candidates', 'continue_watching', 'recently_watched', 'guidance']) assert.ok(k in r, k);
+  assert.equal(r.already_in_library, undefined, 'the library is not listed; check covers it');
+  assert.equal(r.taste.library_size, 11);
   assert.equal(r.taste.top_genres[0].genre, 'sci-fi');
   assert.deepEqual(r.taste.loved.map((t) => t.name).sort(), ['Arrival', 'Paddington 2', 'Severance']);
   assert.deepEqual(r.taste.disliked.map((t) => t.name), ['Saw X']);
-  assert.deepEqual(r.taste.dropped.map((t) => t.name), ['Emily in Paris']);
+  assert.deepEqual(r.taste.dropped, ['Emily in Paris']);
   assert.equal(r.watchlist_candidates[0].name, 'Dark', 'loved genres + high priority rank first');
   assert.ok(r.watchlist_candidates[0].reasons.some((x) => /sci-fi/.test(x)));
   const hereditary = r.watchlist_candidates.find((c) => c.name === 'Hereditary');
   assert.ok(hereditary.score < 0, 'disliked genre scores below zero');
   assert.deepEqual(r.continue_watching.map((t) => t.name), ['The Bear', 'Severance']);
   assert.deepEqual(r.recently_watched.map((t) => t.name), ['Paddington 2', 'The Bear', 'Severance']);
-  assert.ok(r.already_in_library.includes('Severance (2022)'));
   assert.match(r.guidance, /3-5/);
+  assert.match(r.guidance, /check/);
   assert.equal(r.rewatch_candidates, undefined);
 });
 
@@ -448,4 +453,136 @@ test('recommend: empty library still returns a usable shape', async () => {
   assert.deepEqual(r.taste.top_genres, []);
   assert.equal(r.watchlist_total_matching, 0);
   assert.match(r.guidance, /thin/);
+});
+
+test('recommend: check says which ideas they already have; check alone answers only that', async () => {
+  const ctx = testContext();
+  await seed(ctx);
+  const only = await run('media_recommend', { check: ['Arrival (2016)', 'severence', 'Emily in Paris', 'Andor'] }, ctx);
+  assert.deepEqual(Object.keys(only).sort(), ['check', 'guidance']);
+  const [arrival, sev, emily, andor] = only.check;
+  assert.equal(arrival.have, true);
+  assert.equal(arrival.rating, 9);
+  assert.equal(arrival.status, 'finished');
+  assert.equal(sev.have, true);
+  assert.equal(sev.name, 'Severance (2022)', 'a fuzzy match names the stored title');
+  assert.equal(emily.status, 'dropped');
+  assert.deepEqual(andor, { title: 'Andor', have: false });
+
+  const full = await run('media_recommend', { mood: 'funny', check: 'Paddington 2, Andor' }, ctx);
+  assert.equal(full.check[0].have, true);
+  assert.ok(full.watchlist_candidates.length);
+});
+
+test('history: rows are short and the summary covers the whole period', async () => {
+  const ctx = testContext();
+  await seed(ctx);
+  const h = await run('media_history', { limit: 1 }, ctx);
+  assert.deepEqual(h.summary, { watches: 3, movies: 1, episodes: 11, titles: 3 });
+  assert.equal(h.watches.length, 1);
+  assert.match(h.showing, /1 of 3/);
+  const sev = await run('media_history', { title: 'Severance' }, ctx);
+  assert.equal(sev.watches[0].ep, 'S2 done');
+  const bear = await run('media_history', { title: 'The Bear' }, ctx);
+  assert.equal(bear.watches[0].ep, 'S1E5');
+  assert.deepEqual(bear.summary, { watches: 1, movies: 0, episodes: 1, titles: 1 });
+});
+
+// ---------------------------------------------------------------- running totals
+
+const totals = async (ctx) =>
+  Object.fromEntries((await ctx.store.list('media', { type: 'title', all: true })).map((t) => [t.name, [t.watch_count, t.last_watched]]));
+
+test('running totals: logging and removing keep watch_count and last_watched; the backfill rebuilds the same values', async () => {
+  const ctx = testContext();
+  await seed(ctx);
+  await run('media_log_watch', { title: 'The Bear', season: 1, episode: 6, date: '2026-12-01' }, ctx);
+  const older = await run('media_log_watch', { title: 'The Bear', season: 1, episode: 1, date: '2026-10-01' }, ctx);
+  await run('media_log_watch', { title: 'Arrival', date: '2026-11-15' }, ctx);
+  const latest = await run('media_log_watch', { title: 'Saw X', date: '2026-11-25' }, ctx);
+  await run('media_remove', { watch_id: latest.logged.id }, ctx);
+  await run('media_remove', { watch_id: older.logged.id }, ctx);
+
+  const logged = await totals(ctx);
+  assert.deepEqual(logged['The Bear'], [2, '2026-12-01']);
+  assert.deepEqual(logged['Saw X'], [1, '2026-10-31'], 'removing the latest watch moves last_watched back');
+  assert.deepEqual(logged['Arrival'], [2, '2026-11-15']);
+  assert.deepEqual(logged['Dark'], [undefined, undefined]);
+  const watches = await ctx.store.list('media', { type: 'watch', limit: 500 });
+  assert.ok(watches.every((w) => w.parent === w.title_id), 'every new watch has its title as parent');
+
+  // An existing hub: watches without parent, titles without totals. The backfills rebuild them.
+  const { watchParentBackfill, titleTotalsBackfill } = await import('./index.js');
+  const titles = await ctx.store.list('media', { type: 'title', all: true });
+  const strip = ({ device, created_at, updated_at, watch_count, last_watched, parent, ...r }) => r;
+  await ctx.store.putMany('media', [...titles, ...watches].map(strip));
+  assert.deepEqual(Object.values(await totals(ctx)).flat().filter(Boolean), []);
+  for (const b of [watchParentBackfill, titleTotalsBackfill]) {
+    let out = {};
+    for (let i = 0; i < 10 && !out.done; i++) out = await b.step({ store: ctx.store }, out.cursor);
+    assert.equal(out.done, true, b.name);
+  }
+  assert.deepEqual(await totals(ctx), logged);
+  const rebuilt = await ctx.store.list('media', { type: 'watch', limit: 500 });
+  assert.ok(rebuilt.every((w) => w.parent === w.title_id));
+
+  // Running it again changes nothing.
+  const before = await ctx.store.list('media', { type: 'title', all: true });
+  assert.deepEqual(await titleTotalsBackfill.step({ store: ctx.store }), { done: true });
+  assert.deepEqual(await ctx.store.list('media', { type: 'title', all: true }), before);
+});
+
+test('running totals: the backfill pages through titles with a cursor', async () => {
+  const ctx = testContext();
+  const many = Array.from({ length: 130 }, (_, i) => ({ id: `t_${String(i).padStart(3, '0')}`, type: 'title', name: `Show ${i}`, kind: 'tv', status: 'watching' }));
+  const ws = many.map((t, i) => ({ id: `w_${i}`, type: 'watch', date: '2026-11-01', title_id: t.id, kind: 'tv' }));
+  await ctx.store.putMany('media', [...many, ...ws]);
+  const { titleTotalsBackfill } = await import('./index.js');
+  const first = await titleTotalsBackfill.step({ store: ctx.store });
+  assert.equal(first.cursor, 't_099');
+  assert.deepEqual(await titleTotalsBackfill.step({ store: ctx.store }, first.cursor), { done: true });
+  const all = await ctx.store.list('media', { type: 'title', all: true });
+  assert.ok(all.every((t) => t.watch_count === 1 && t.last_watched === '2026-11-01'));
+});
+
+test('addTitles: many at once in one write, deduped, no watches invented', async () => {
+  const { addTitles, SEEN_BEFORE_HUB } = await import('./index.js');
+  const ctx = testContext();
+  await run('media_add_title', { title: 'Severance', kind: 'tv', year: 2022 }, ctx);
+  await run('media_add_title', { title: 'Dune: Part Two', kind: 'movie', year: 2024 }, ctx);
+  const q0 = ctx.queries();
+  const r = await addTitles(ctx, [
+    { name: 'severance', kind: 'tv', year: 2022, seasons: 2, runtime_min: 50, genres: ['Sci Fi'], status: 'finished', when: 'recent', rating: 9 },
+    { name: 'Dune', kind: 'movie', year: 2021, runtime_min: 155, status: 'finished', when: 'earlier', rating: 8 },
+    { name: 'Breaking Bad', kind: 'tv', year: 2008, seasons: 5, status: 'watching' },
+    { name: 'Up', kind: 'movie', year: 2009, status: 'watchlist', rating: 4 },
+    { name: 'Halloween', kind: 'movie', year: 1978 },
+  ]);
+  assert.equal(ctx.queries() - q0, 2, 'one load, one putMany');
+  assert.deepEqual([r.seen, r.watching, r.watchlist, r.rated], [2, 1, 1, 0]);
+  const titles = await ctx.store.list('media', { type: 'title', all: true });
+  assert.equal(titles.length, 2 + 3);
+  const sev = titles.find((t) => t.name === 'Severance');
+  assert.deepEqual([sev.status, sev.rating, sev.date_estimated, sev.seasons, sev.runtime_min], ['finished', 9, true, 2, 50]);
+  assert.ok(sev.finished_date);
+  assert.deepEqual(sev.genres, ['sci-fi']);
+  const dune = titles.find((t) => t.name === 'Dune');
+  assert.deepEqual([dune.status, dune.finished_date, dune.tags], ['finished', undefined, [SEEN_BEFORE_HUB]]);
+  assert.equal(titles.find((t) => t.name === 'Dune: Part Two').status, 'watchlist', 'no fuzzy matches');
+  assert.equal(titles.find((t) => t.name === 'Up').rating, undefined, 'no rating on the watchlist');
+  assert.ok(titles.find((t) => t.name === 'Breaking Bad').started_date);
+  assert.equal((await ctx.store.list('media', { type: 'watch' })).length, 0);
+
+  // Already there and nothing new: no write. Known seasons are not overwritten by the list.
+  const q1 = ctx.queries();
+  const none = await addTitles(ctx, [{ name: 'Up', kind: 'movie', year: 2009, status: 'watchlist' }, { name: 'Severance', kind: 'tv', seasons: 3, status: 'finished', when: 'recent' }]);
+  assert.equal(none.saved.length, 0);
+  assert.equal(ctx.queries() - q1, 1);
+
+  // Logging a real finish clears the estimate.
+  await run('media_update_title', { title: 'Severance', status: 'watching' }, ctx);
+  await run('media_log_watch', { title: 'Severance', season: 2, finished_season: true, finished: true }, ctx);
+  const after = (await ctx.store.list('media', { type: 'title', all: true })).find((t) => t.name === 'Severance');
+  assert.equal(after.date_estimated, undefined);
+  assert.equal(after.watch_count, 1);
 });

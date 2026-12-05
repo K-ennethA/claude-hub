@@ -8,6 +8,11 @@
 // Query budget: on Cloudflare's free plan one request may run at most 50 D1 queries, and a
 // db.batch() counts as one. So writes of many rows go through putMany/removeMany, never a loop
 // of put/remove. Tests count queries (see sqlite-d1.js) to keep tools inside the budget.
+//
+// Reads ask for what the tool needs (docs/DATA-MODEL.md, section 3). Catalog types (things the
+// owner has: titles, books, places, recipes) may be loaded whole with `all: true`. Log types
+// (meals, watches, visits...) grow forever, so they are read by date window, limit, parent, or
+// totals computed in SQL. Work done in SQL does not count toward the Worker's CPU limit.
 
 const COLUMNS = new Set(['id', 'type', 'date', 'device', 'created_at', 'updated_at', 'domain']);
 
@@ -27,6 +32,33 @@ export function newId(prefix = '') {
   return prefix + Date.now().toString(36) + [...rand].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+const SELECT_COLUMNS = 'id, type, date, device, created_at, updated_at';
+
+/** Columns plus all of `data`, or only the named JSON fields. */
+function selectSql(fields) {
+  if (!fields) return `${SELECT_COLUMNS}, data`;
+  const pairs = fields.filter((f) => !COLUMN_FIELDS.has(f)).map((f) => {
+    if (!/^[a-z_][a-z0-9_]*$/.test(f)) throw new Error(`bad field name: ${f}`);
+    return `'${f}', data -> '$.${f}'`;
+  });
+  return `${SELECT_COLUMNS}, ${pairs.length ? `json_object(${pairs.join(', ')})` : "'{}'"} AS data`;
+}
+
+function orderSql(order) {
+  const by = order?.by ?? 'when';
+  const dir = order?.desc === false ? 'ASC' : 'DESC';
+  if (by === 'when') return `${WHEN} ${dir}, created_at ${dir}, rowid ${dir}`;
+  if (by === 'created') return `created_at ${dir}, rowid ${dir}`;
+  return `${fieldSql(by)} ${dir}, ${WHEN} DESC, rowid DESC`;
+}
+
+/** A row as a record; with `fields`, missing fields (null in the projection) are left out. */
+function toRecord(row, fields) {
+  const rec = rowToRecord(row);
+  if (fields && rec) for (const f of fields) if (rec[f] === null) delete rec[f];
+  return rec;
+}
+
 function rowToRecord(row) {
   if (!row) return null;
   let data = {};
@@ -44,6 +76,75 @@ function rowToRecord(row) {
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
+}
+
+// A field in where/order/fields/group: a column, or a path into the JSON data.
+const FIELD_RE = /^[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*)*$/;
+const COLUMN_FIELDS = new Set(['id', 'type', 'date', 'created_at', 'updated_at', 'device']);
+
+function fieldSql(field) {
+  if (field === 'when') return WHEN;
+  if (!FIELD_RE.test(field)) throw new Error(`bad field name: ${field}`);
+  if (COLUMN_FIELDS.has(field)) return field;
+  return `json_extract(data, '$.${field}')`;
+}
+
+const OPS = { eq: '=', ne: '!=', gt: '>', gte: '>=', lt: '<', lte: '<=' };
+
+/**
+ * SQL for a `where` object. Each key is a field; each value is a plain value (equals), null
+ * (missing), or an object of operators:
+ *   eq ne gt gte lt lte   compare
+ *   in: [..]              one of
+ *   has: x                the field is an array containing x
+ *   exists: bool          the field is present (not null)
+ *   eqi: 'text'           equals, ignoring case
+ */
+function whereSql(where, out) {
+  for (const [field, cond] of Object.entries(where || {})) {
+    const col = fieldSql(field);
+    if (cond === null) {
+      out.where.push(`${col} IS NULL`);
+      continue;
+    }
+    if (typeof cond !== 'object' || Array.isArray(cond)) {
+      out.where.push(`${col} = ?`);
+      out.args.push(cond);
+      continue;
+    }
+    for (const [op, v] of Object.entries(cond)) {
+      if (v === undefined) continue;
+      if (OPS[op]) {
+        out.where.push(`${col} ${OPS[op]} ?`);
+        out.args.push(v);
+      } else if (op === 'in') {
+        if (!v.length) out.where.push('0');
+        else {
+          out.where.push(`${col} IN (${v.map(() => '?').join(', ')})`);
+          out.args.push(...v);
+        }
+      } else if (op === 'has') {
+        out.where.push(`EXISTS (SELECT 1 FROM json_each(data, '$.${field}') WHERE value = ?)`);
+        out.args.push(v);
+      } else if (op === 'exists') {
+        out.where.push(`${col} IS ${v ? 'NOT ' : ''}NULL`);
+      } else if (op === 'eqi') {
+        out.where.push(`lower(${col}) = lower(?)`);
+        out.args.push(v);
+      } else {
+        throw new Error(`unknown where operator: ${op}`);
+      }
+    }
+  }
+}
+
+/** Words of a search text for the SQL prefilter: lowercase, plurals trimmed so "tacos" finds "taco". */
+export function searchWords(text) {
+  const words = String(text || '')
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((w) => w.length >= 2);
+  return [...new Set(words.map((w) => (w.length > 3 && w.endsWith('s') && !w.endsWith('ss') ? w.slice(0, -1) : w)))];
 }
 
 function checkDomain(domain) {
@@ -109,34 +210,130 @@ export class Store {
     return rowToRecord(row);
   }
 
-  /**
-   * Records of a domain, newest first (by `date`, falling back to created_at).
-   * @param {object} q { type?: string|string[], since?: 'YYYY-MM-DD', until?: 'YYYY-MM-DD', limit?: number }
-   *   `until` is inclusive of the whole day when given as a date.
-   */
-  async list(domain, { type, since, until, limit = 100000 } = {}) {
+  /** Records by id, in the order asked; missing ids are skipped. One query. */
+  async getMany(domain, ids, { fields } = {}) {
     checkDomain(domain);
-    const where = ['domain = ?'];
-    const args = [domain];
+    const unique = [...new Set(ids.filter((x) => x != null).map(String))];
+    if (!unique.length) return [];
+    const chunks = [];
+    for (let i = 0; i < unique.length; i += 90) chunks.push(unique.slice(i, i + 90));
+    const stmts = chunks.map((c) =>
+      this.db.prepare(`SELECT ${selectSql(fields)} FROM records WHERE domain = ? AND id IN (${c.map(() => '?').join(', ')})`).bind(domain, ...c),
+    );
+    const results = stmts.length === 1 ? [(await stmts[0].all()).results] : (await this.db.batch(stmts)).map((r) => r.results);
+    const byId = new Map(results.flat().map((row) => [row.id, toRecord(row, fields)]));
+    return unique.map((id) => byId.get(id)).filter(Boolean);
+  }
+
+  #query(domain, { type, since, until, where, parent }) {
+    checkDomain(domain);
+    const out = { where: ['domain = ?'], args: [domain] };
     const types = type === undefined ? [] : [].concat(type);
     if (types.length) {
-      where.push(`type IN (${types.map(() => '?').join(', ')})`);
-      args.push(...types);
+      out.where.push(`type IN (${types.map(() => '?').join(', ')})`);
+      out.args.push(...types);
     }
     if (since) {
-      where.push(`${WHEN} >= ?`);
-      args.push(since);
+      out.where.push(`${WHEN} >= ?`);
+      out.args.push(since);
     }
     if (until) {
-      where.push(`${WHEN} < ?`);
-      args.push(after(until));
+      out.where.push(`${WHEN} < ?`);
+      out.args.push(after(until));
     }
-    args.push(limit);
+    if (parent !== undefined) {
+      out.where.push(`json_extract(data, '$.parent') = ?`);
+      out.args.push(String(parent));
+    }
+    whereSql(where, out);
+    return out;
+  }
+
+  /**
+   * Records of a domain, newest first (by `date`, falling back to created_at).
+   * @param {object} q
+   *   type     string or array of types
+   *   since, until  'YYYY-MM-DD' (or ISO); `until` includes that whole day
+   *   where    filters on fields, run in SQL (see whereSql)
+   *   order    { by: field | 'when' | 'created', desc = true }; default newest first
+   *   fields   only these fields of the JSON data (columns always come back)
+   *   limit    default 50. `all: true` returns every match: only for catalog types.
+   */
+  async list(domain, { type, since, until, where, parent, order, fields, limit = 50, all = false } = {}) {
+    const q = this.#query(domain, { type, since, until, where, parent });
+    let sql = `SELECT ${selectSql(fields)} FROM records WHERE ${q.where.join(' AND ')} ORDER BY ${orderSql(order)}`;
+    if (!all) {
+      sql += ' LIMIT ?';
+      q.args.push(limit);
+    }
+    const { results } = await this.db.prepare(sql).bind(...q.args).all();
+    return results.map((row) => toRecord(row, fields));
+  }
+
+  /** The newest record: by `date` (by: 'when', default) or by when it was logged (by: 'created'). */
+  async latest(domain, { by = 'when', ...q } = {}) {
+    const [rec] = await this.list(domain, { ...q, order: { by }, limit: 1 });
+    return rec ?? null;
+  }
+
+  /** Records that belong to one record (their `parent`): a title's watches, a place's visits. */
+  async children(domain, parent, q = {}) {
+    return this.list(domain, { ...q, parent });
+  }
+
+  /**
+   * Text search, first pass: records containing any word of `text` (case-insensitive, plurals
+   * trimmed), newest first, up to `limit` (default 200). Rank them in code with search().
+   */
+  async find(domain, { text, limit = 200, ...q } = {}) {
+    const words = searchWords(text);
+    if (!words.length) return this.list(domain, { ...q, limit });
+    const base = this.#query(domain, q);
+    base.where.push(`(${words.map(() => 'instr(lower(data), ?) > 0').join(' OR ')})`);
+    base.args.push(...words);
     const { results } = await this.db
-      .prepare(`SELECT * FROM records WHERE ${where.join(' AND ')} ORDER BY ${WHEN} DESC, created_at DESC, rowid DESC LIMIT ?`)
-      .bind(...args)
+      .prepare(`SELECT ${selectSql(q.fields)} FROM records WHERE ${base.where.join(' AND ')} ORDER BY ${orderSql(q.order)} LIMIT ?`)
+      .bind(...base.args, limit)
       .all();
-    return results.map(rowToRecord);
+    return results.map((row) => toRecord(row, q.fields));
+  }
+
+  /**
+   * Totals computed in SQL. `by`: 'day' | 'week' (starting Monday) | 'month' | 'year' | a field,
+   * or omitted for one row over everything. `count` is always included; `sum`, `avg`, `min`,
+   * `max` take arrays of fields. Returns [{ key, count, sum: {f}, avg: {f}, min: {f}, max: {f} }],
+   * oldest key first.
+   */
+  async group(domain, { by, sum = [], avg = [], min = [], max = [], ...q } = {}) {
+    const base = this.#query(domain, q);
+    const day = `substr(${WHEN}, 1, 10)`;
+    const keys = { day, week: `date(${day}, '-6 days', 'weekday 1')`, month: `substr(${WHEN}, 1, 7)`, year: `substr(${WHEN}, 1, 4)` };
+    const key = by === undefined ? "''" : keys[by] ?? fieldSql(by);
+    const cols = ['COUNT(*) AS n'];
+    const aggs = [];
+    for (const [fn, list] of Object.entries({ sum, avg, min, max })) {
+      for (const field of list) {
+        cols.push(`${fn.toUpperCase()}(${fieldSql(field)}) AS a${aggs.length}`);
+        aggs.push([fn, field]);
+      }
+    }
+    const { results } = await this.db
+      .prepare(`SELECT ${key} AS k, ${cols.join(', ')} FROM records WHERE ${base.where.join(' AND ')} GROUP BY k ORDER BY k`)
+      .bind(...base.args)
+      .all();
+    return results.map((row) => {
+      const out = { key: row.k, count: row.n };
+      aggs.forEach(([fn, field], i) => {
+        (out[fn] ||= {})[field] = row[`a${i}`];
+      });
+      return out;
+    });
+  }
+
+  /** How many records match. One query. */
+  async count(domain, q = {}) {
+    const [row] = await this.group(domain, q);
+    return row?.count ?? 0;
   }
 
   /** Merge changes into an existing record. A field set to null is removed. Two queries. */
@@ -151,6 +348,25 @@ export class Store {
     checkDomain(domain);
     const res = await this.db.prepare('DELETE FROM records WHERE domain = ? AND id = ?').bind(domain, String(id)).run();
     return (res?.meta?.changes ?? 0) > 0;
+  }
+
+  /**
+   * Puts and deletes together, in one transaction. One query.
+   * Returns { put: stored records, removed: how many were deleted }.
+   */
+  async write(domain, { put = [], remove = [] } = {}) {
+    checkDomain(domain);
+    if (!put.length && !remove.length) return { put: [], removed: 0 };
+    const ts = this.now().toISOString();
+    const del = 'DELETE FROM records WHERE domain = ? AND id = ?';
+    const out = await this.db.batch([
+      ...remove.map((id) => this.db.prepare(del).bind(domain, String(id))),
+      ...put.map((r) => this.#upsert(domain, r, ts)),
+    ]);
+    return {
+      put: out.slice(remove.length).map((res) => rowToRecord(res.results?.[0])),
+      removed: out.slice(0, remove.length).reduce((n, res) => n + (res?.meta?.changes ?? 0), 0),
+    };
   }
 
   /** Delete many in one transaction. One query. Returns how many were removed. */

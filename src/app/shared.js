@@ -5,13 +5,14 @@
 import { esc } from '../html.js';
 import { ToolError, localDate } from '../core/tools.js';
 import { toolContext } from '../core/context.js';
-import { addRequest, requestsFrom } from '../domains/kitchen/index.js';
+import { addRequest, requestsFrom, kitchenReads, mealPlanReport, groceryState, groceryLists } from '../domains/kitchen/index.js';
 import { openShare } from './shares.js';
 import { sharedShell, call, text, hidden, fmtDay, meta, saleTag, emptyState, dateBlock } from './shell.js';
 import { byAisle } from './aisles.js';
 import { redirect } from '../setup.js';
 
 const TITLE = 'Meal plan & groceries';
+const addDays = (day, n) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
 
 function gone() {
   return sharedShell(TITLE, `<section class="card"><h1>This link no longer works</h1>
@@ -79,9 +80,10 @@ ${requests.length ? `<h3 style="margin-top:1.25rem">What you've asked</h3><ul cl
 
 async function render(ctx, link, error, status = 200) {
   const today = localDate(ctx);
+  const reads = kitchenReads(ctx);
   const [plan, groceries, requests] = await Promise.all([
-    call(ctx, 'kitchen_meal_plan', { since: today }),
-    call(ctx, 'kitchen_groceries', {}),
+    mealPlanReport(ctx, { since: today, until: addDays(today, 6) }, reads),
+    groceryState(ctx, reads).then(groceryLists),
     requestsFrom(ctx, link.id),
   ]);
   const recipes = plan.recipes || {};

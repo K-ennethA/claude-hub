@@ -1,6 +1,10 @@
 // /books: a reading list, what you're reading with page progress, and finished books with ratings.
+// /books/intake: tick popular books you've read or want to read, to seed the library in one go.
 import { esc } from '../html.js';
 import { call, text, int, num, ratingSelect, hidden, fmtDay, meta, act, sectionHead, emptyState } from './shell.js';
+import { fieldKey, chips, rating, pickRow, haveNote, intakePage, summary } from './intake.js';
+import { POPULAR_BOOKS } from '../domains/books/popular.js';
+import { addBooks, loadLibrary, bookIndex, matchBook, titleKey, READ_BEFORE_HUB } from '../domains/books/index.js';
 
 function addForm(open) {
   return `<section class="card" id="add"><details class="more"${open ? ' open' : ''}><summary>Add a book</summary>
@@ -16,7 +20,8 @@ function addForm(open) {
   <div class="wide"><button class="primary">Add</button></div>
 </form>
 <p class="muted">Tip: ask Claude to <q>fill in authors, page counts and genres for my books</q> so progress and recommendations work better.</p>
-</details></section>`;
+</details>
+<p><a class="btn" href="/books/intake">Quick add from popular books</a></p></section>`;
 }
 
 function readingRow(b) {
@@ -41,6 +46,66 @@ function finishedRow(b) {
   return `<li><div class="what"><b>${esc(b.title)}</b><div class="meta">${meta(b.author, b.finished_date && `finished ${fmtDay(b.finished_date)}`, b.pages && `${b.pages} pages`)}</div></div>
 <div class="acts"><form class="inline" method="post">${hidden({ action: 'rate', id: b.id })}${ratingSelect('rating', b.rating, 'Rate', `Rate ${b.title}`)}<button>Save</button></form></div></li>`;
 }
+
+// ---------------------------------------------------------------- /books/intake
+
+const bookKey = (p) => fieldKey(titleKey(p.title));
+const LIBRARY_FIELDS = ['title', 'author', 'status', 'rating', 'finished_date', 'date_estimated', 'tags'];
+
+function haveText(b) {
+  if (b.status === 'to_read') return 'On your reading list';
+  if (b.status === 'reading') return 'Reading now';
+  if (b.status === 'dropped') return 'Dropped';
+  if (b.finished_date) return `Finished ${b.date_estimated ? 'around ' : ''}${fmtDay(b.finished_date)}`;
+  return (b.tags || []).includes(READ_BEFORE_HUB) ? 'Read before the hub' : 'Finished';
+}
+
+function intakeRow(p, have) {
+  const k = bookKey(p);
+  const read = [['recent', 'Read recently'], ['earlier', 'Read a while ago']];
+  let controls = '';
+  if (!have) controls = chips(`s.${k}`, [['', 'Skip'], ...read, ['want', 'Want to read']], '', p.title) + rating(k, undefined, p.title);
+  // On the list already: it can be marked read, but not taken off the list here.
+  else if (have.status === 'to_read') controls = chips(`s.${k}`, [['want', 'On my list'], ...read], 'want', p.title) + rating(k, undefined, p.title);
+  else if (have.status === 'finished' || have.status === 'dropped') controls = rating(k, have.rating, p.title);
+  return pickRow({ name: p.title, sub: meta(p.author, p.year), have: have && haveNote(haveText(have)), controls });
+}
+
+export const intake = {
+  title: 'Quick add books',
+  nav: '/books',
+  async render(ctx) {
+    const index = bookIndex(await loadLibrary(ctx, LIBRARY_FIELDS));
+    const groups = POPULAR_BOOKS.map((g) => {
+      const have = g.books.map((p) => matchBook(index, p.title, p.author));
+      return { id: g.id, name: g.name, rows: g.books.map((p, i) => intakeRow(p, have[i])), have: have.filter(Boolean).length };
+    });
+    return intakePage({
+      heading: 'Quick add books',
+      lede: 'Open a genre and tap what you\'ve read or want to read, then save once. <b>Read recently</b> counts as finished today (marked as an estimate); <b>a while ago</b> keeps it out of this year\'s count. A rating on its own counts as read.',
+      back: { href: '/books', label: 'Back to Books' },
+      groups,
+      saveLabel: 'Save books',
+    });
+  },
+  actions: {
+    async save(form, ctx) {
+      const items = [];
+      for (const g of POPULAR_BOOKS) {
+        for (const p of g.books) {
+          const k = bookKey(p);
+          const s = text(form, `s.${k}`);
+          const base = { title: p.title, author: p.author, pages: p.pages, genres: p.genres, rating: num(form, `r.${k}`) };
+          if (s === 'recent' || s === 'earlier') items.push({ ...base, status: 'finished', when: s });
+          else if (s === 'want') items.push({ ...base, status: 'to_read' });
+          else if (base.rating !== undefined) items.push(base);
+        }
+      }
+      const r = await addBooks(ctx, items);
+      return { flash: summary([[r.read, 'read'], [r.to_read, 'to read']], r.rated, 'Nothing new to save: pick Read or Want to read on a book first.') };
+    },
+  },
+};
 
 export default {
   title: 'Books',
