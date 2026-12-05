@@ -15,6 +15,7 @@
 import { OAuthProvider, AuthorizationError, CimdFetchError } from '@cloudflare/workers-oauth-provider';
 import { runTool, ToolError } from './core/tools.js';
 import { ensureSchema } from './core/schema.js';
+import { backfillInBackground } from './core/backfill.js';
 import { sameSecret, checkKey } from './core/hub.js';
 import { toolContext } from './core/context.js';
 import { handleMcpRequest } from './mcp.js';
@@ -201,7 +202,10 @@ function getProvider(origin) {
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
-    if (url.pathname !== '/health') await ready(env);
+    if (url.pathname !== '/health') {
+      await ready(env);
+      backfillInBackground(env, ctx);
+    }
 
     // Claude Code and scripts can use an API key on /mcp directly instead of OAuth.
     if (url.pathname === '/mcp' && bearer(request).length && (await checkKey(env, bearer(request)))) {

@@ -42,6 +42,12 @@ CREATE TABLE IF NOT EXISTS hub_keys (
   last_used_at TEXT
 );`,
   },
+  {
+    name: '0003_foundation.sql',
+    sql: `
+CREATE INDEX IF NOT EXISTS idx_records_when ON records (domain, type, COALESCE(date, created_at));
+CREATE INDEX IF NOT EXISTS idx_records_timeline ON records (COALESCE(date, created_at));`,
+  },
 ];
 
 /** Statements of a migration file: comments removed, split on `;`. Enough for our plain DDL. */

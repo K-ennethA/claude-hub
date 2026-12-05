@@ -47,6 +47,13 @@ One generic table. A record is a flat object `{ id, type, date?, ...fields }`. `
 | `await store.list(domain, { type, since, until, limit })` | Newest first by `date` (else `created_at`). `type` can be an array. `until` is inclusive of that day. |
 | `await store.patch(domain, id, changes)` | Merge changes in; a field set to `null` is removed. Returns the record or `null`. |
 | `await store.remove(domain, id)` | Delete; returns `true`/`false`. |
+| `await store.putMany(domain, records)` | Insert or replace many in one transaction. Returns the stored records. |
+| `await store.removeMany(domain, ids)` | Delete many in one transaction. Returns how many were removed. |
+| `mergeRecord(record, changes)` | What `patch` would store, without touching the database. Use it to change records you already loaded, then `putMany` them. |
+
+**Query budget.** On Cloudflare's free plan, one request can run at most 50 database queries, and a batch counts as one. `put`, `get`, `list` and `remove` are one query each; `patch` is two; `putMany` and `removeMany` are one no matter how many rows. Never call `put`, `patch` or `remove` in a loop over user data: collect the changes and write them with `putMany` and `removeMany`. Tests can check a tool's cost with `ctx.queries()` from `testContext()` (see `src/core/store.test.js`).
+
+**Data backfills.** When a change needs existing data moved or derived (filling a new table, turning names into links), add a step to `BACKFILLS` in `src/core/backfill.js`, not to a migration. Steps run in the background a few at a time, resume from a cursor, and must be safe to run twice.
 
 Data is personal scale (thousands of rows), so loading a type with `list` and computing in JS is fine. `search(records, { query, fields, filters, since, until, limit, sort })` from `src/core/search.js` does text and filter search over loaded records.
 

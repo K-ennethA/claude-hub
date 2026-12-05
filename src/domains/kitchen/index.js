@@ -9,7 +9,7 @@
 //   deal     { date (first day), valid_until, store, item, deal, price?, unit?, words } from a store's weekly ad
 //   request  { date, text, from (a share link's name), link_id, status: open|done|dismissed, reply? }
 import { defineTool, ToolError, localDate } from '../../core/tools.js';
-import { newId } from '../../core/store.js';
+import { newId, mergeRecord } from '../../core/store.js';
 import { rankMatches } from '../food/lib.js';
 import { parseIngredient, ingredientKey, pantryCovers, addQuantity, MEALS, weekday } from './lib.js';
 import { dealWords, parsePrice, parseDealLine, dealsFor, dealLabel, currentDeals, recipeKeys, recipeOnSale, sharedIngredients, sameIngredient } from './deals.js';
@@ -133,8 +133,9 @@ const planMeals = defineTool({
     const remove = asList(args.remove);
     if (!add.length && !remove.length) throw new ToolError('Pass add (meals to plan) or remove (plan entry ids).');
     const recipes = add.length ? await recipesOf(ctx) : [];
-    const planned = [];
+    if (add.length > 60) throw new ToolError('Plan at most 60 meals at a time.');
     const unmatched = [];
+    const toSave = [];
     for (const [i, item] of add.entries()) {
       if (!item || typeof item !== 'object' || !String(item.recipe ?? '').trim()) throw new ToolError(`add[${i}] needs recipe (a recipe name or a short description like "leftovers")`);
       const date = planDate(item.date, ctx, `add[${i}].date`);
@@ -142,16 +143,18 @@ const planMeals = defineTool({
       if (!MEALS.includes(meal)) throw new ToolError(`add[${i}].meal must be one of ${MEALS.join(', ')}`);
       const rec = findRecipe(recipes, item.recipe);
       if (!rec) unmatched.push(String(item.recipe).trim());
-      const saved = await ctx.store.put(D, clean({
+      toSave.push(clean({
         id: newId('pl_'), type: 'plan', date, meal, name: rec ? rec.name : String(item.recipe).trim(), recipe_id: rec?.id,
         servings: Number.isFinite(item.servings) ? item.servings : undefined, notes: item.notes,
       }));
-      planned.push(planView(saved));
     }
-    const removed = [];
-    for (const id of remove) {
-      const p = await ctx.store.get(D, id);
-      if (p && p.type === 'plan' && (await ctx.store.remove(D, id))) removed.push(planView(p));
+    const planned = (await ctx.store.putMany(D, toSave)).map(planView);
+    let removed = [];
+    if (remove.length) {
+      const ids = new Set(remove);
+      const found = (await ctx.store.list(D, { type: 'plan' })).filter((p) => ids.has(p.id));
+      await ctx.store.removeMany(D, found.map((p) => p.id));
+      removed = found.map(planView);
     }
     if (!planned.length && !removed.length) throw new ToolError(`No plan entries with id ${remove.join(', ')}. kitchen_meal_plan lists ids.`);
     const dates = [...planned, ...removed].map((p) => p.date).sort();
@@ -259,40 +262,58 @@ const groceries = defineTool({
   handler: async (args, ctx) => {
     const changes = {};
     let state = await groceryState(ctx);
+    // Changes are made in memory and written at the end in two batched queries, so a long
+    // list (a week of recipes) stays inside D1's per-request query limit.
+    const writes = new Map();
+    const removes = new Set();
+    const stage = (rec) => {
+      writes.set(rec.id, rec);
+      removes.delete(rec.id);
+      return rec;
+    };
+    const drop = (id) => {
+      writes.delete(id);
+      removes.add(id);
+    };
 
     for (const name of asList(args.pantry_add)) {
       const key = ingredientKey(name);
       if (!key || state.pantryRecs.some((p) => p.key === key)) continue;
-      state.pantryRecs.push(await ctx.store.put(D, { id: newId('pn_'), type: 'pantry', name: name.trim(), key }));
+      state.pantryRecs.push(stage({ id: newId('pn_'), type: 'pantry', name: name.trim(), key }));
       (changes.pantry_added ||= []).push(name.trim());
     }
     for (const name of asList(args.pantry_remove)) {
       const key = ingredientKey(name);
       const p = state.pantryRecs.find((x) => x.id === name || x.key === key);
-      if (p && (await ctx.store.remove(D, p.id))) (changes.pantry_removed ||= []).push(p.name);
+      if (!p) continue;
+      drop(p.id);
+      state.pantryRecs = state.pantryRecs.filter((x) => x !== p);
+      (changes.pantry_removed ||= []).push(p.name);
     }
     const staples = () => state.pantryRecs.map((p) => p.key);
 
-    const upsert = async (parsed, forRecipe) => {
+    const replaceItem = (old, next) => {
+      state.items[state.items.indexOf(old)] = stage(next);
+    };
+    const upsert = (parsed, forRecipe) => {
       const existing = state.items.find((g) => g.key === parsed.key);
       if (existing) {
         if (forRecipe && (existing.for || []).includes(forRecipe)) return 'skipped';
         // Needed again, so it goes back on the list even if it was already picked up.
         const next = { quantity: addQuantity(existing.quantity, parsed.quantity) || null, checked: null };
         if (forRecipe) next.for = [...(existing.for || []), forRecipe];
-        const saved = await ctx.store.patch(D, existing.id, next);
-        state.items[state.items.indexOf(existing)] = saved;
+        replaceItem(existing, mergeRecord(existing, next));
         return 'merged';
       }
-      const saved = await ctx.store.put(D, clean({ id: newId('gr_'), type: 'grocery', name: parsed.name, key: parsed.key, quantity: parsed.quantity, for: forRecipe ? [forRecipe] : undefined, added_by: ctx.actor }));
-      state.items.push(saved);
+      state.items.push(stage(clean({ id: newId('gr_'), type: 'grocery', name: parsed.name, key: parsed.key, quantity: parsed.quantity, for: forRecipe ? [forRecipe] : undefined, added_by: ctx.actor })));
       return 'added';
     };
 
     if (args.from_plan) {
       const { since, until } = range(args, ctx);
-      const plans = (await weekPlan(ctx, since, until)).plans.sort((a, b) => a.date.localeCompare(b.date) || a.created_at.localeCompare(b.created_at));
-      const recipes = new Map((await recipesOf(ctx)).map((r) => [r.id, r]));
+      const [week, allRecipes] = await Promise.all([weekPlan(ctx, since, until), recipesOf(ctx)]);
+      const plans = week.plans.sort((a, b) => a.date.localeCompare(b.date) || a.created_at.localeCompare(b.created_at));
+      const recipes = new Map(allRecipes.map((r) => [r.id, r]));
       const fromPlan = { since, until, added: [], skipped_pantry: [], without_ingredients: [] };
       const seen = new Set();
       for (const p of plans) {
@@ -311,7 +332,7 @@ const groceries = defineTool({
             fromPlan.skipped_pantry.push(parsed.name);
             continue;
           }
-          const what = await upsert(parsed, r.name);
+          const what = upsert(parsed, r.name);
           if (what !== 'skipped') fromPlan.added.push(parsed.quantity ? `${parsed.quantity} ${parsed.name}` : parsed.name);
         }
       }
@@ -324,24 +345,23 @@ const groceries = defineTool({
     for (const line of asList(args.add)) {
       const parsed = parseIngredient(line);
       if (!parsed.key) continue;
-      await upsert(parsed);
+      upsert(parsed);
       (changes.added ||= []).push(line);
     }
 
-    const setChecked = async (names, checked, label) => {
+    const setChecked = (names, checked, label) => {
       for (const name of asList(names)) {
         const g = findItem(state.items, name);
         if (!g) {
           (changes.not_found ||= []).push(name);
           continue;
         }
-        const saved = await ctx.store.patch(D, g.id, { checked: checked || null });
-        state.items[state.items.indexOf(g)] = saved;
+        replaceItem(g, mergeRecord(g, { checked: checked || null }));
         (changes[label] ||= []).push(g.name);
       }
     };
-    await setChecked(args.check, true, 'checked');
-    await setChecked(args.uncheck, false, 'unchecked');
+    setChecked(args.check, true, 'checked');
+    setChecked(args.uncheck, false, 'unchecked');
 
     for (const name of asList(args.remove)) {
       const g = findItem(state.items, name);
@@ -349,17 +369,19 @@ const groceries = defineTool({
         (changes.not_found ||= []).push(name);
         continue;
       }
-      await ctx.store.remove(D, g.id);
+      drop(g.id);
       state.items = state.items.filter((x) => x !== g);
       (changes.removed ||= []).push(g.name);
     }
     if (args.clear_checked) {
       for (const g of state.items.filter((x) => x.checked)) {
-        await ctx.store.remove(D, g.id);
+        drop(g.id);
         (changes.cleared ||= []).push(g.name);
       }
     }
 
+    await ctx.store.putMany(D, [...writes.values()]);
+    await ctx.store.removeMany(D, [...removes]);
     state = await groceryState(ctx);
     return clean({ ...changes, to_buy: state.to_buy, in_cart: state.in_cart, pantry: state.pantry.map((p) => p.name) });
   },
@@ -394,16 +416,13 @@ const saveDeals = defineTool({
 
     let replaced = 0;
     if (args.replace !== false) {
-      for (const d of await ctx.store.list(D, { type: 'deal' })) {
-        if (storeKey(d.store) === storeKey(store) && (await ctx.store.remove(D, d.id))) replaced++;
-      }
+      const old = (await ctx.store.list(D, { type: 'deal' })).filter((d) => storeKey(d.store) === storeKey(store));
+      replaced = await ctx.store.removeMany(D, old.map((d) => d.id));
     }
-    for (const { item, deal } of lines) {
-      await ctx.store.put(D, clean({
-        id: newId('dl_'), type: 'deal', date: from, valid_until: until, store, item: item.slice(0, 160), deal: deal.slice(0, 120),
-        ...parsePrice(deal), words: dealWords(item),
-      }));
-    }
+    await ctx.store.putMany(D, lines.map(({ item, deal }) => clean({
+      id: newId('dl_'), type: 'deal', date: from, valid_until: until, store, item: item.slice(0, 160), deal: deal.slice(0, 120),
+      ...parsePrice(deal), words: dealWords(item),
+    })));
     const today = localDate(ctx);
     const deals = await currentDeals(ctx, today);
     const [recipes, staples] = await Promise.all([recipesOf(ctx), pantryKeys(ctx)]);

@@ -993,8 +993,8 @@ const remove = defineTool({
           `${rec.name} has ${counts}. Call again with cascade: true to delete them too${rec.type === 'place' ? ', or use food_update with status "closed" or "avoid" to keep the history' : ''}.`
         );
       }
+      await ctx.store.removeMany(DOMAIN, kids.map((k) => k.id));
       for (const k of kids) {
-        await ctx.store.remove(DOMAIN, k.id);
         const t = { dish: 'dishes', visit: 'visits', cook: 'cooked' }[k.type];
         also[t] = (also[t] || 0) + 1;
       }

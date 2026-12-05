@@ -419,8 +419,7 @@ const remove = defineTool({
     }
     const title = resolveTitle(await loadTitles(ctx), args.title);
     const watches = (await ctx.store.list(D, { type: 'watch' })).filter((w) => w.title_id === title.id);
-    for (const w of watches) await ctx.store.remove(D, w.id);
-    await ctx.store.remove(D, title.id);
+    await ctx.store.removeMany(D, [...watches.map((w) => w.id), title.id]);
     return { removed: 'title', title: shortRef(title), watch_logs_removed: watches.length };
   },
 });
