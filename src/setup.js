@@ -220,7 +220,8 @@ export async function handleSetup(request, env, { wrongPassDelayMs = 1500, fetch
   if (action === 'login') {
     if (!(await sameSecret(String(form.get('passphrase') || ''), env.OWNER_PASSPHRASE))) {
       await new Promise((r) => setTimeout(r, wrongPassDelayMs));
-      return loginPage('Wrong passphrase.');
+      // Keep where they were going, so a retry still lands there.
+      return loginPage('Wrong passphrase.', String(form.get('next') || '/setup'));
     }
     const next = String(form.get('next') || '/setup');
     return redirect(NEXT_PAGES.includes(next) ? next : '/setup', sessionCookie(await makeSession(env.OWNER_PASSPHRASE), secure, 12 * 3600));

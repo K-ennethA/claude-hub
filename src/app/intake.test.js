@@ -223,3 +223,13 @@ test('media intake: one save adds seen, watching and watchlist titles without lo
   for (const n of ['Severance', 'Inception', 'The Matrix', 'Breaking Bad', 'Up']) assert.equal(by(n)[0].watch_count, undefined, 'no viewings invented');
   assert.equal((await rows(e, 'media', 'watch')).length, watchesBefore);
 });
+
+test('a wrong passphrase keeps the page being signed in to', async () => {
+  const e = env();
+  const res = await handleSetup(new Request(`${ORIGIN}/setup`, {
+    method: 'POST', headers: { Origin: ORIGIN, 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ action: 'login', passphrase: 'wrong one', next: '/books/intake' }),
+  }), e, { wrongPassDelayMs: 0 });
+  const html = await res.text();
+  assert.match(html, /Wrong passphrase/);
+  assert.match(html, /name="next" value="\/books\/intake"/);
+});
