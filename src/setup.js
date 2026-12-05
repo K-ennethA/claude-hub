@@ -25,7 +25,7 @@ import { UPSTREAM } from './version.js';
 
 const MIN_PASSPHRASE = 12;
 
-function setupNeeded() {
+export function setupNeeded() {
   return htmlResponse(
     'Finish setting up your Claude Hub',
     `<h1>Almost there: choose a passphrase</h1>
@@ -40,13 +40,18 @@ function setupNeeded() {
   );
 }
 
-function loginPage(error) {
+// Pages the sign-in form may return to.
+const NEXT_PAGES = ['/setup', '/media', '/books', '/kitchen'];
+
+export function loginPage(error, next = '/setup') {
+  if (!NEXT_PAGES.includes(next)) next = '/setup';
   return htmlResponse(
     'Sign in to your Claude Hub',
     `<h1>Sign in to your Claude Hub</h1>
 ${error ? `<p class="warn">${esc(error)}</p>` : ''}
 <form method="post" action="/setup">
   <input type="hidden" name="action" value="login">
+  <input type="hidden" name="next" value="${esc(next)}">
   <label for="pp">Owner passphrase</label>
   <input id="pp" type="password" name="passphrase" autocomplete="current-password" required autofocus>
   <button>Sign in</button>
@@ -119,6 +124,7 @@ async function dashboard(env, origin, { newKey, fetchImpl } = {}) {
     'Your Claude Hub',
     `<h1>Your Claude Hub</h1>
 <p class="muted">Only you can see this page. Your data stays in your own Cloudflare account.</p>
+<p><a href="/media">Shows &amp; movies</a> · <a href="/books">Books</a> · <a href="/kitchen">Kitchen</a></p>
 ${weak ? `<p class="warn">Your passphrase is shorter than ${MIN_PASSPHRASE} characters. Anyone who guesses it can read your data: change <code>OWNER_PASSPHRASE</code> in Cloudflare to something longer.</p>` : ''}
 
 <h2>1. Connect Claude</h2>
@@ -168,14 +174,14 @@ if (here && box && box.value !== here) {
   );
 }
 
-function redirect(location, cookie) {
-  const headers = { Location: location, 'Cache-Control': 'no-store' };
-  if (cookie) headers['Set-Cookie'] = cookie;
+export function redirect(location, ...cookies) {
+  const headers = new Headers({ Location: location, 'Cache-Control': 'no-store' });
+  for (const c of cookies) if (c) headers.append('Set-Cookie', c);
   return new Response(null, { status: 303, headers });
 }
 
-function sessionCookie(value, secure, maxAge) {
-  return `${SESSION_COOKIE}=${value}; Path=/setup; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure ? '; Secure' : ''}`;
+function sessionCookie(value, secure, maxAge, path = '/') {
+  return `${SESSION_COOKIE}=${value}; Path=${path}; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure ? '; Secure' : ''}`;
 }
 
 /**
@@ -216,11 +222,12 @@ export async function handleSetup(request, env, { wrongPassDelayMs = 1500, fetch
       await new Promise((r) => setTimeout(r, wrongPassDelayMs));
       return loginPage('Wrong passphrase.');
     }
-    return redirect('/setup', sessionCookie(await makeSession(env.OWNER_PASSPHRASE), secure, 12 * 3600));
+    const next = String(form.get('next') || '/setup');
+    return redirect(NEXT_PAGES.includes(next) ? next : '/setup', sessionCookie(await makeSession(env.OWNER_PASSPHRASE), secure, 12 * 3600));
   }
   if (!signedIn) return loginPage('Your session ended. Sign in again.');
 
-  if (action === 'logout') return redirect('/', sessionCookie('', secure, 0));
+  if (action === 'logout') return redirect('/', sessionCookie('', secure, 0), sessionCookie('', secure, 0, '/setup'));
   if (action === 'timezone') {
     const tz = String(form.get('timezone') || '').trim();
     if (!validTimeZone(tz)) return htmlResponse('Unknown time zone', `<h1>Unknown time zone</h1><p>"${esc(tz)}" isn't a time zone name like America/Los_Angeles or Europe/London.</p><p><a href="/setup">Back</a></p>`, 400);

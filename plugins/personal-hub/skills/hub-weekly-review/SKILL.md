@@ -20,6 +20,7 @@ The last 7 days ending today, unless they say "this week" (Monday to today) or "
 | Food and training totals | `fitness_stats {period:"custom", since, until}` (or `period:"week"` for the last 7 days) |
 | Calories per day, for the chart | `fitness_search {type:"meal", since, until, limit:500}`, summing `totals.calories` per date |
 | Watching | `media_history {since, until}` |
+| Reading | `books_list {since}` (finished in the period, and what they are reading now) |
 | Eating out and cooking | `food_history {since, until}` |
 | Ideas for next week | `media_watchlist {limit:5}`, `food_search {status:"want_to_try", limit:5}`, `fitness_suggest_workout {}` |
 
@@ -35,7 +36,7 @@ Skip any area that has no data at all. Don't mention it, and don't scold.
    - workouts and minutes against the weekly goal;
    - personal records;
    - weight change, if there are at least two weigh-ins.
-3. **Watching:** what they watched or finished, and the highest-rated thing.
+3. **Watching and reading:** what they watched or finished, books finished or in progress, and the highest-rated thing.
 4. **Eating:** places visited and the best dish or rating; meals cooked.
 5. **One chart:** calories per day against the goal, as in the `hub-charts` skill (bars, a dashed
    goal line, and `null` for days not logged). If there's no nutrition data, chart workouts per

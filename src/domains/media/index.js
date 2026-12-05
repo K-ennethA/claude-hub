@@ -757,7 +757,8 @@ const recommend = defineTool({
     '"a show to watch with Alex"). Returns the owner\'s taste profile (top genres weighted by their ratings, loved titles >= 8, ' +
     'disliked <= 4, dropped), ranked watchlist candidates that fit the filters (with reasons), shows in progress to continue, ' +
     'optional rewatch candidates, recently watched titles, every title already in the library (do not suggest those as new), ' +
-    'and `guidance`. You make the picks: follow the guidance. Filters: kind, genre, platform, max_runtime_min (movie length or ' +
+    'and `guidance`. You make the picks: follow the guidance. Give at most 3 (a safe bet from their list, a good fit for the mood, ' +
+    'optionally something new, marked as new), one line each tied to their own ratings or history. Filters: kind, genre, platform, max_runtime_min (movie length or ' +
     'episode length; titles with unknown runtime/platform are kept and flagged); mood and with_whom boost matching titles.',
   input: {
     mood: str('Free text, e.g. "light and funny", "mind-bending", "something to cry to".'),

@@ -1,7 +1,7 @@
 {
   "name": "personal-hub",
-  "version": "0.1.0",
-  "description": "Charts, weekly reviews, fast logging and recommendations for your Claude Hub (fitness, food, shows and movies).",
+  "version": "0.2.0",
+  "description": "Charts, weekly reviews, fast logging and recommendations for your Claude Hub (fitness, food, shows, movies and books).",
   "author": {
     "name": "K-ennethA"
   },

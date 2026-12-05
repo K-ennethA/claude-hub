@@ -2,6 +2,7 @@
 //
 //   /                Plain "hub is running" page.
 //   /setup           Owner settings: connect Claude, time zone, API keys (src/setup.js).
+//   /media /books /kitchen  The owner's pages for adding and browsing by hand (src/app/).
 //   /mcp             MCP endpoint. OAuth (Claude app / claude.ai custom connector) or an API key.
 //   /api/tools       GET: list tools.            (API key)
 //   /api/tools/:name POST JSON args: run a tool. (API key) For iPhone Shortcuts and hooks.
@@ -12,14 +13,15 @@
 // keys are normally made on /setup). Vars: TIMEZONE (fallback; the owner can set it on /setup).
 // Tables are created on first use (src/core/schema.js), so a fresh deploy needs no commands.
 import { OAuthProvider, AuthorizationError, CimdFetchError } from '@cloudflare/workers-oauth-provider';
-import { Store } from './core/store.js';
 import { runTool, ToolError } from './core/tools.js';
 import { ensureSchema } from './core/schema.js';
-import { sameSecret, checkKey, getSettings, timeZoneOf } from './core/hub.js';
+import { sameSecret, checkKey } from './core/hub.js';
+import { toolContext } from './core/context.js';
 import { handleMcpRequest } from './mcp.js';
 import { TOOLS, serverInstructions } from './registry.js';
 import { esc, page } from './html.js';
 import { handleSetup } from './setup.js';
+import { handleApp, PAGES } from './app/index.js';
 import { VERSION } from './version.js';
 
 const SCOPE = 'hub';
@@ -38,12 +40,6 @@ function ready(env) {
 function bearer(request) {
   const h = request.headers.get('Authorization') || '';
   return h.startsWith('Bearer ') ? h.slice(7).trim() : request.headers.get('X-Hub-Key') || '';
-}
-
-async function toolContext(env, device) {
-  const store = new Store(env.DB, { device });
-  const timeZone = timeZoneOf(await getSettings(env.DB), env);
-  return { store, device, timeZone, now: () => new Date() };
 }
 
 async function mcpServer(env, device) {
@@ -175,7 +171,7 @@ const defaultHandler = {
     if (url.pathname === '/authorize') return authorize(request, env);
     if (url.pathname === '/health') return health(env, url);
     if (url.pathname.startsWith('/api/')) return handleApi(request, env, url);
-    return (await handleSetup(request, env)) || new Response('Not found', { status: 404 });
+    return (await handleApp(request, env)) || (await handleSetup(request, env)) || new Response('Not found', { status: 404 });
   },
 };
 
@@ -214,7 +210,7 @@ export default {
     // OAuth needs https. Plain-http local dev serves the API, health and setup pages only.
     if (url.protocol !== 'https:') {
       const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-      if (url.pathname.startsWith('/api/') || url.pathname === '/health' || (local && ['/', '/setup'].includes(url.pathname))) {
+      if (url.pathname.startsWith('/api/') || url.pathname === '/health' || (local && (['/', '/setup'].includes(url.pathname) || url.pathname in PAGES))) {
         return defaultHandler.fetch(request, env);
       }
       return json({ error: 'OAuth needs https; use an API key locally' }, 401);

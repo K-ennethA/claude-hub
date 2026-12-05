@@ -17,6 +17,7 @@ it's present.
      `include_rewatch` if they want comfort rewatches.
    - Eating out or cooking: `food_recommend` with `craving`, `cuisine`, `area`, `price_max`,
      `mode` (eat_out, cook or either), `time_available_min`, `occasion`, `with_whom`.
+   - Reading: `books_recommend` with `mood`, `genre`, `max_pages` ("something short" means about 300 pages).
    - For workouts, use `fitness_suggest_workout` with `focus`. It works the same way.
 2. **Pick three at most**, varied on purpose:
    - a **safe bet**: something from their watchlist, wishlist or favourites that fits right now;

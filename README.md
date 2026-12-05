@@ -2,20 +2,22 @@
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/K-ennethA/claude-hub)
 
-Your personal data hub for Claude. Talk to Claude from your phone or any machine to log meals, workouts, shows, movies and restaurants, and to search them or get recommendations from your own history. It also keeps an index of your Claude Code sessions on every machine, so "let's keep working on X" finds the right one.
+Your personal data hub for Claude. Talk to Claude from your phone or any machine to log meals, workouts, shows, movies, books and restaurants, plan the week's cooking, and to search them or get recommendations from your own history. It also keeps an index of your Claude Code sessions on every machine, so "let's keep working on X" finds the right one.
 
 ```
  iPhone: Claude app (voice) ─┐                      ┌─ fitness  (meals, macros, workouts, weight)
  claude.ai / Claude Desktop ─┼─ MCP (OAuth) ─┐      ├─ media    (TV & movies: watchlist, ratings, recommend)
- Claude Code (each machine) ─┘               ├─ Worker ─┼─ food     (restaurants, dishes, recipes, recommend)
- iPhone Shortcuts ─────────── HTTP (API key) ┤      └─ sessions (Claude Code sessions across machines)
- Claude Code session hook ─── HTTP (API key) ┘            │
+ Claude Code (each machine) ─┘               │      ├─ books    (reading list, page progress, ratings, recommend)
+ iPhone Shortcuts ─────────── HTTP (API key) ┼─ Worker ─┼─ food     (restaurants, dishes, recipes, recommend)
+ Claude Code session hook ─── HTTP (API key) ┘      ├─ kitchen  (meal plan, grocery list, pantry)
+ Your browser: /media /books /kitchen (passphrase) ─┘ └─ sessions (Claude Code sessions across machines)
                                                       D1 (SQLite)
 ```
 
 - **One Cloudflare Worker** (free tier) serves the same tools two ways: MCP at `/mcp` for Claude, and plain HTTP at `/api/tools/<name>` for Shortcuts and hooks.
 - **One D1 table** (`records`): each row is one entity, and domain fields live in JSON. Adding a field or a domain needs no migration.
 - **Recommendations:** the `*_recommend` tools return your taste profile, favourites, wishlist and recent history as data, and Claude makes the picks. No extra API key or model calls.
+- **Pages for adding by hand:** `/media`, `/books` and `/kitchen` on your hub (signed in with your passphrase) let you add shows and books, track progress, plan meals and tick off groceries from any browser, including your phone. They use the same tools as Claude, so both always see the same data.
 - **Sign-in:** the Claude connector uses OAuth with your owner passphrase. Shortcuts and the hook use API keys made on the hub's settings page.
 - **Yours alone:** every person runs their own hub in their own Cloudflare account, so nobody else (including whoever wrote this code) can see the data.
 
@@ -42,6 +44,7 @@ For a guided version for friends and family, host the one-page guide in `site/` 
 |---|---|
 | `src/index.js` | Routes, OAuth consent page, API-key API |
 | `src/setup.js` | The owner's settings page: connect Claude, time zone, API keys |
+| `src/app/` | The owner's pages: shows and movies, books, kitchen (meal plan, groceries, recipes, pantry) |
 | `src/mcp.js` | Stateless MCP over HTTP (tools only) |
 | `src/core/` | Storage (`store.js`), search, tools, tables created on first use (`schema.js`), keys and settings (`hub.js`) |
 | `src/domains/<name>/` | One folder per domain: tools and tests |

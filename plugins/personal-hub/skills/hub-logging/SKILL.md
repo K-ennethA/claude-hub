@@ -18,7 +18,9 @@ briefly. Don't interview them.
 | Trained | `fitness_log_workout` |
 | Weighed in | `fitness_log_weight` |
 | Watched something | `media_log_watch` (`media_add_title` for "add to my watchlist") |
-| Rated a dish, place, show or movie | `food_rate_dish`, `food_update`, `media_rate` |
+| Reading: started, on page N, finished | `books_update` (`books_add` for a new book or "add to my reading list") |
+| Plan a meal, add to the grocery list | `kitchen_plan_meals`, `kitchen_groceries` |
+| Rated a dish, place, show, movie or book | `food_rate_dish`, `food_update`, `media_rate`, `books_update` |
 | Wants to try a place | `food_add_place` (no rating, so it becomes `want_to_try`) |
 
 ## Meals
@@ -60,7 +62,7 @@ a logging streak or a goal reached, briefly. No advice unless asked.
 "Change that", "it was two eggs" or "delete the last one":
 - Fitness: `fitness_update_entry` or `fitness_delete_entry` with `id: "last"` (add `type` if
   needed). For meals, pass the full corrected `items` list.
-- Food: `food_update`, `food_remove`. Media: `media_update_title`, `media_remove`.
+- Food: `food_update`, `food_remove`. Media: `media_update_title`, `media_remove`. Books: `books_update`, `books_remove`.
 - Older entries: find the id with `fitness_search`, `food_search` or `media_search` first.
 
 ## Don't
