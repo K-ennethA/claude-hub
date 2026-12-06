@@ -4,7 +4,8 @@
 // Records (domain 'media'):
 //   title  { name, kind: movie|tv, year?, genres[], tags[], creators[], cast[], platform?, status,
 //            rating? (0-10), progress? {season, episode?, season_done?}, seasons?, runtime_min?,
-//            priority? high|normal|low, added_from?, notes?, added_date, started_date?, finished_date?, date_estimated? }
+//            priority? high|normal|low, added_from?, notes?, added_date, started_date?, finished_date?, date_estimated?,
+//            owned? [formats the owner owns it in: 4k, blu-ray, dvd, digital, vhs, or 'owned' when the format is not known] }
 //            date_estimated: true when finished_date is a guess (the intake page's "seen it recently"). A title seen
 //            before the owner used the hub has no finished_date and the tag SEEN_BEFORE_HUB; neither logs a watch.
 //            watch_count?, last_watched?   (running totals, see below)
@@ -33,7 +34,7 @@ import { withInput, withPeople, recommendedBy, putWithPeople, newPeople, records
 import { tripInput, onTrip, listInput, onLists, addedTo } from '../../core/lists.js';
 import {
   resolveTitle, nameScore, canonGenre, toList, genreMatches, platformKey, parseDay, addDays, daysBetween,
-  checkRating, checkYear, prune, progressKey, progressLabel, nextUp, normalizeName, AUTO_MATCH,
+  checkRating, checkYear, prune, progressKey, progressLabel, nextUp, normalizeName, AUTO_MATCH, ownedList, ownedMatches,
 } from './util.js';
 import { recap } from './recap.js';
 
@@ -74,6 +75,7 @@ function view(t) {
     rating: t.rating,
     genres: t.genres,
     platform: t.platform,
+    owned: t.owned,
     progress: t.kind === 'tv' ? progressLabel(t.progress) : undefined,
     next: nextUp(t),
     seasons: t.seasons,
@@ -150,6 +152,7 @@ const META_INPUT = {
   creators: list('Directors/showrunners (optional, from your knowledge).'),
   cast: list('Main cast (optional).'),
   platform: str('Where they watch it, e.g. "Netflix", "Apple TV+", "theater".'),
+  owned: { type: ['array', 'string', 'boolean', 'null'], items: { type: 'string' }, description: 'Formats the owner owns it in: 4k, blu-ray, dvd, digital, vhs (synonyms like "UHD" or "Movies Anywhere" work); true if the format is not known. media_update_title replaces the list; null or [] clears it.' },
   runtime_min: { type: 'integer', description: 'Movie runtime, or typical episode length for tv, in minutes (from your knowledge). Used for "short" filters and hours stats.' },
   seasons: { type: 'integer', description: 'tv: number of seasons released so far, if known.' },
   added_from: str('Where the idea came from, e.g. "trailer", "Reddit thread".'),
@@ -211,6 +214,7 @@ function metaChanges(args) {
   if (args.creators !== undefined) c.creators = toList(args.creators);
   if (args.cast !== undefined) c.cast = toList(args.cast);
   if (args.platform !== undefined) c.platform = args.platform?.trim() || null;
+  if (args.owned !== undefined) c.owned = ownedList(args.owned);
   if (args.runtime_min !== undefined) c.runtime_min = args.runtime_min;
   if (args.seasons !== undefined) c.seasons = args.seasons;
   if (args.added_from !== undefined) c.added_from = args.added_from;
@@ -582,7 +586,7 @@ const updateTitle = defineTool({
   name: 'media_update_title',
   description:
     'Change a title in the library: status (watchlist, watching, finished, dropped "I gave up on it", paused "taking a break"), ' +
-    'rating, platform, genres/tags (replace the whole list), notes (replace), priority, progress (season/episode, e.g. "I\'m on ' +
+    'rating, platform, owned (formats they own it in), genres/tags (replace the whole list), notes (replace), priority, progress (season/episode, e.g. "I\'m on ' +
     'season 3 episode 2 of X"), rename, or fix kind/year. Name can be partial/fuzzy or an id. Set rating or platform to null to ' +
     'clear it. Returns the updated title and which fields changed.',
   input: {
@@ -680,6 +684,7 @@ function passesFilters(t, f, { lenientUnknown = false } = {}) {
     } else if (!platformKey(t.platform).includes(platformKey(f.platform))) return false;
   }
   if (f.tag && !(t.tags || []).some((x) => x.includes(String(f.tag).toLowerCase()))) return false;
+  if (f.owned !== undefined && !ownedMatches(t, f.owned)) return false;
   if (f.min_rating !== undefined && !(t.rating >= f.min_rating)) return false;
   if (f.max_runtime_min !== undefined) {
     if (t.runtime_min === undefined) {
@@ -701,14 +706,15 @@ const searchTool = defineTool({
   name: 'media_search',
   description:
     'Search the owner\'s movie/TV library: free text (matches title names, even misheard or partial, plus genres, tags, ' +
-    'creators, cast, notes) and filters (kind, status, genre, platform, tag, min_rating), and/or titles watched within a date ' +
-    'range. Use for "have I seen X?", "what sci-fi have I rated 8+?", "what did Sam recommend?". Returns titles with rating, ' +
+    'creators, cast, notes, owned formats) and filters (kind, status, genre, platform, tag, min_rating, owned), and/or titles watched within a date ' +
+    'range. Use for "have I seen X?", "what sci-fi have I rated 8+?", "what did Sam recommend?", "what do we own on Blu-ray?" (owned "blu-ray"). Returns titles with rating, ' +
     'status, progress, last_watched and watch_count. Default limit 25.',
   input: {
     query: str('Free text.'),
     ...FILTER_INPUT,
     status: { type: 'string', enum: STATUSES },
     tag: str('Tag to filter by.'),
+    owned: { type: ['string', 'boolean'], description: 'Only titles owned in this format ("blu-ray", "4k", "dvd", "digital"); true for owned in any format, false for not owned.' },
     min_rating: { type: 'number', description: '0-10' },
     watched_since: str('Only titles with a watch on/after this day (YYYY-MM-DD).'),
     watched_until: str('Only titles with a watch on/before this day (YYYY-MM-DD).'),
@@ -733,7 +739,7 @@ const searchTool = defineTool({
     const scores = new Map();
     const query = args.query?.trim();
     if (query) {
-      const text = search(pool, { query, fields: ['name', 'genres', 'tags', 'creators', 'cast', 'notes', 'platform', 'added_from'], limit: 100000 });
+      const text = search(pool, { query, fields: ['name', 'genres', 'tags', 'creators', 'cast', 'notes', 'platform', 'owned', 'added_from'], limit: 100000 });
       for (const r of text) scores.set(r.id, r._score * 0.9);
       for (const t of pool) {
         const s = nameScore(query, t.name);
@@ -772,6 +778,7 @@ function searchRow(t) {
     rating: t.rating,
     genres: t.genres,
     platform: t.platform,
+    owned: t.owned,
     progress: t.kind === 'tv' && t.status !== 'finished' ? progressLabel(t.progress) : undefined,
     added_from: t.added_from,
     last_watched: t.last_watched,
@@ -850,6 +857,7 @@ function listRow(t) {
     year: t.year,
     genres: t.genres,
     platform: t.platform,
+    owned: t.owned,
     runtime_min: t.runtime_min,
     priority: t.priority && t.priority !== 'normal' ? t.priority : undefined,
     added_from: t.added_from,
@@ -953,7 +961,7 @@ function streaks(runs, end) {
   return prune({ current_days: current, longest_days: runs.longest.days, longest_ended: runs.longest.last });
 }
 
-const STAT_FIELDS = ['name', 'kind', 'year', 'status', 'rating', 'genres', 'platform', 'runtime_min'];
+const STAT_FIELDS = ['name', 'kind', 'year', 'status', 'rating', 'genres', 'platform', 'runtime_min', 'owned'];
 const avg1 = (xs) => (xs.length ? +(xs.reduce((a, b) => a + b, 0) / xs.length).toFixed(1) : undefined);
 
 /** Counts for ratings 0..10 (8.5 counts as 8), with the average and spread (standard deviation), from [rating, count] pairs. */
@@ -1139,10 +1147,18 @@ const stats = defineTool({
       genres: topGenres,
       genres_by_rating: byRating,
       platforms: count(titles.filter((t) => t.platform), (t) => t.platform),
+      owned: ownedCounts(titles),
       watching,
     });
   },
 });
+
+/** Titles owned per format ({ 'blu-ray': 12, dvd: 4 }), or undefined when none are. */
+function ownedCounts(titles) {
+  const out = {};
+  for (const t of titles) for (const f of t.owned || []) out[f] = (out[f] || 0) + 1;
+  return Object.keys(out).length ? out : undefined;
+}
 
 // ---------------------------------------------------------------- media_recommend
 

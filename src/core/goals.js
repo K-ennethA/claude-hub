@@ -19,11 +19,13 @@
 // period?, unit? }`. Fitness keeps workouts_per_week and target_weight on its goals record. That
 // setting is the goal's target and setting the goal writes it, so there is one source of truth;
 // the goal record keeps only what the setting has no room for (a weight goal's milestones).
-// An entry with `level: { field, unit }` is a level goal (weight): progress is the latest record
-// against the target, not a count.
+// An entry with `level: { field, unit, current? }` is a level goal (weight): progress is where the
+// level stands against the target, not a count: `current` when the entry has one (fitness: the
+// trend weight from a bounded window of weigh-ins), else the latest record.
 //
 // Progress is counted in SQL: one group() per goal over the current period and a few before it
-// (8 weeks, 6 months or 2 years), a few dozen rows at most; a level goal reads one record.
+// (8 weeks, 6 months or 2 years), a few dozen rows at most; a level goal is one query (the trend
+// weight: the 63 days of weigh-ins fitness reads, a few dozen rows).
 import { ToolError, localDate } from './tools.js';
 
 export const GOALS = 'goals';
@@ -122,14 +124,30 @@ export function goalLabel(g) {
   return `${what}: ${g.target}${g.measure && g.measure !== 'count' ? ` ${g.measure}` : ''} a ${g.period}`;
 }
 
-/** Progress of a level goal (weight): the latest record against the target and milestones. One query. */
-async function levelProgress(store, g, entry) {
-  const latest = await store.latest(g.of.domain, { type: g.of.type });
+/**
+ * Where a level goal stands on `until`, in the goal's unit: { value, date, latest? }. An entry's
+ * `level.current(store, { until, unit })` gives a smoothed value (fitness: the trend weight, with
+ * the latest weigh-in as `latest`); without one, or when it has nothing, the latest record. One query.
+ */
+export async function levelNow(store, g, entry, until) {
+  const now = entry.level.current ? await entry.level.current(store, { until, unit: g.unit }) : null;
+  if (now) return now;
+  const latest = await store.latest(g.of.domain, { type: g.of.type, until, fields: [entry.level.field, entry.level.unit] });
+  return latest ? { value: r1(convert(latest[entry.level.field], latest[entry.level.unit], g.unit)), date: String(latest.date).slice(0, 10) } : null;
+}
+
+/** Progress of a level goal (weight): where it stands (levelNow) against the target and milestones. One query. */
+async function levelProgress(store, g, entry, today) {
+  const now = await levelNow(store, g, entry, today);
   const out = { goal: goalLabel(g) };
-  if (!latest) return { ...out, note: 'Nothing logged yet.' };
-  const value = r1(convert(latest[entry.level.field], latest[entry.level.unit], g.unit));
+  if (!now) return { ...out, note: 'Nothing logged yet.' };
+  const value = now.value;
   const toGo = r1(value - g.target);
-  out.latest = `${value}${g.unit ? ` ${g.unit}` : ''} on ${String(latest.date).slice(0, 10)}`;
+  const at = (v, d) => `${v}${g.unit ? ` ${g.unit}` : ''} on ${d}`;
+  if (now.latest) {
+    out.trend = at(value, now.date);
+    out.latest = at(now.latest.value, now.latest.date);
+  } else out.latest = at(value, now.date);
   out.to_go = Math.abs(toGo);
   const start = g.start ? r1(convert(g.start.value, g.start.unit, g.unit)) : undefined;
   const losing = start !== undefined ? start > g.target : value > g.target;
@@ -148,7 +166,7 @@ async function levelProgress(store, g, entry) {
 
 /** Progress of one goal for the period containing `today`, and how the periods before it went. One query. */
 export async function goalProgress(store, g, entry, today) {
-  if (entry.level) return levelProgress(store, g, entry);
+  if (entry.level) return levelProgress(store, g, entry, today);
   const { period, target } = g;
   const field = g.measure && g.measure !== 'count' ? entry.measures?.[g.measure] : undefined;
   const start = periodStart(today, period);

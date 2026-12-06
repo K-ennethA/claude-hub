@@ -225,6 +225,12 @@ test('getMany, latest, children, count and group', async () => {
   assert.deepEqual((await store.group('media', { type: 'watch', by: ['parent', 'month'], top: 1 })).map((g) => g.key), [['t2', '2026-11']]);
   const [all] = await store.group('media', { type: 'watch', days: true });
   assert.deepEqual([all.count, all.days], [31, 31]);
+  // A total over one type only, named with `as`, next to totals over every type.
+  const [mixed] = await store.group('media', { type: ['title', 'watch'], max: ['date', { field: 'date', type: 'title', as: 'title_date' }], sum: [{ field: 'minutes', type: 'watch', as: 'watch_minutes' }] });
+  assert.equal(mixed.max.date, '2026-11-30');
+  assert.equal(mixed.max.title_date, null, 'titles have no date');
+  assert.equal(mixed.sum.watch_minutes, 1020);
+  await assert.rejects(store.group('media', { type: 'watch', min: [{ field: 'date', type: "x' OR 1" }] }), /bad typed aggregate/);
 });
 
 test('find(): words prefiltered in SQL, plurals trimmed', async () => {

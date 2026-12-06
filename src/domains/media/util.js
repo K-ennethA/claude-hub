@@ -166,6 +166,39 @@ export function toList(v, canon = (x) => String(x).trim()) {
 
 export const platformKey = (p) => normalizeName(p).replace(/ /g, '');
 
+// ---------------------------------------------------------------- owned media
+
+// Formats a title can be owned in: 4k, blu-ray, dvd, digital, vhs; `owned` alone when the format is not known.
+const FORMAT_SYNONYMS = [
+  [/^(4k|uhd|4kuhd|uhd4k|4kbluray|4kuhdbluray|uhdbluray|ultrahd|ultrahdbluray)$/, '4k'],
+  [/^(bluray|blueray|bd|blurays)$/, 'blu-ray'],
+  [/^(dvd|dvds)$/, 'dvd'],
+  [/^(digital|digitalcopy|digitally|moviesanywhere|itunes|vudu|fandango|fandangoathome|kaleidescape|googleplay|amazon|primevideo|appletv|apple|download|digitalhd|digital4k)$/, 'digital'],
+  [/^(vhs|tape|videotape)$/, 'vhs'],
+  [/^(owned|own|yes|true|physical|disc|disk)$/, 'owned'],
+];
+/** One owned format, synonyms mapped ("Blu ray", "UHD", "Movies Anywhere"); other words kept, lowercase. */
+export function ownedFormat(v) {
+  const s = String(v ?? '').trim().toLowerCase();
+  const k = s.replace(/[^a-z0-9]+/g, '');
+  if (!k) return undefined;
+  return FORMAT_SYNONYMS.find(([re]) => re.test(k))?.[1] ?? s;
+}
+/** A title's `owned` list from an argument: formats, true (format unknown), or null/false/[]/"none" to clear (null). */
+export function ownedList(v) {
+  if (v === true) return ['owned'];
+  if (v === null || v === false || /^\s*(none|no|false|not owned)?\s*$/i.test(Array.isArray(v) ? v.join('') : String(v))) return null;
+  const list = toList(Array.isArray(v) ? v : String(v).split(/,|\/|;|&|\+|\band\b/i), ownedFormat);
+  return list.length > 1 ? list.filter((f) => f !== 'owned') : list;
+}
+/** Whether a title passes an `owned` filter: true or "any" (owned at all), false (not owned), or a format. */
+export function ownedMatches(t, want) {
+  const have = t.owned || [];
+  if (want === false || /^(no|none|false|not owned)$/i.test(String(want).trim())) return !have.length;
+  if (want === true || /^(any|all|yes|true|owned)$/i.test(String(want).trim())) return have.length > 0;
+  return have.includes(ownedFormat(want));
+}
+
 // ---------------------------------------------------------------- dates
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;

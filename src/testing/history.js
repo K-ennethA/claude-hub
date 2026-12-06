@@ -208,7 +208,7 @@ function fitnessDetails(recs) {
     measurements.push(m);
   }
   const goals = recs.find((x) => x.id === 'goals');
-  Object.assign(goals, { weekly_rate: -0.5, by_weekday: { sat: { calories: 2600 }, sun: { calories: 2600 } } });
+  Object.assign(goals, { weekly_rate: -0.5, by_weekday: { sat: { calories: 2600 }, sun: { calories: 2600 } }, fasting_hours: 12 });
   return [...routines, ...measurements];
 }
 
@@ -432,6 +432,20 @@ function adaptations(titles, bks) {
     const t = titles[63 + n * 10];
     if (t) t.based_on = `${b.title} by ${b.author}`;
   });
+}
+
+/**
+ * Owned media (phase 7 leftovers): about a third of the finished or highly rated movies and a few
+ * shows are owned on disc or digitally. Its own random numbers, so the rest of the history stays the same.
+ */
+function ownedMedia(titles) {
+  let s = 2468013;
+  const r = () => (s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+  const FORMATS = [['blu-ray'], ['digital'], ['dvd'], ['4k', 'blu-ray'], ['4k'], ['blu-ray', 'digital']];
+  for (const t of titles) {
+    const odds = t.kind === 'movie' ? (t.rating >= 8 ? 0.5 : t.status === 'finished' ? 0.25 : 0.03) : t.status === 'finished' ? 0.08 : 0;
+    if (r() < odds) t.owned = FORMATS[Math.floor(r() * FORMATS.length)];
+  }
 }
 
 const isbnFor = (i) => {
@@ -877,6 +891,7 @@ export async function historyContext() {
   const ses = sessions();
   const shares = people(med, fd);
   adaptations(med.titles, bks);
+  ownedMedia(med.titles);
   foodVariety(fit);
   const readingLog = readingHistory(bks);
   fit.push(...fitnessDetails(fit));

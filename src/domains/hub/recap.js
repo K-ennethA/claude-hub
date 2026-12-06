@@ -10,7 +10,7 @@ import { ToolError, localDate } from '../../core/tools.js';
 import { batchedReads } from '../../core/batch.js';
 import { PEOPLE, splitNames } from '../../core/people.js';
 import { LISTS, DATED } from '../../core/lists.js';
-import { loadGoals, goalLabel } from '../../core/goals.js';
+import { loadGoals, goalLabel, levelNow } from '../../core/goals.js';
 import { num, listTop } from '../../core/recap.js';
 import { clean, timelineEntries, entryKey } from './lines.js';
 import { parseDay, addDays, daysBetween } from '../media/util.js';
@@ -124,18 +124,18 @@ async function tripsRecap(store, p) {
 const PER = { week: 7, month: 365.25 / 12, year: 365.25 };
 const r1 = (n) => Math.round(n * 10) / 10;
 
-/** How one goal went over the period: one group() (a level goal: the latest record). */
+/** How one goal went over the period: one group() (a level goal: where it stood at the end, levelNow). */
 async function goalRecap(store, g, e, p) {
   if (e.level) {
-    const latest = await store.latest(g.of.domain, { type: g.of.type, until: p.until, fields: [e.level.field, e.level.unit] });
-    if (!latest || g.target === undefined) return undefined;
-    const lb = 2.20462;
-    const from = latest[e.level.unit];
-    const v = r1(!from || !g.unit || from === g.unit ? latest[e.level.field] : from === 'kg' ? latest[e.level.field] * lb : latest[e.level.field] / lb);
+    if (g.target === undefined) return undefined;
+    const now = await levelNow(store, g, e, p.until);
+    if (!now) return undefined;
+    const v = now.value;
     const losing = g.start ? g.start.value > g.target : v > g.target;
     const reached = (x) => (losing ? v <= x : v >= x);
     const ms = (g.milestones || []).filter(reached);
-    return `${goalLabel(g)}: ${v} on ${String(latest.date).slice(0, 10)}${reached(g.target) ? ', reached' : `, ${r1(Math.abs(v - g.target))} to go`}${ms.length ? `; milestones reached: ${ms.join(', ')}` : ''}`;
+    const at = now.latest ? `trend ${v} on ${now.date} (latest ${now.latest.value} on ${now.latest.date})` : `${v} on ${now.date}`;
+    return `${goalLabel(g)}: ${at}${reached(g.target) ? ', reached' : `, ${r1(Math.abs(v - g.target))} to go`}${ms.length ? `; milestones reached: ${ms.join(', ')}` : ''}`;
   }
   const since = g.since && g.since > p.since ? g.since : p.since;
   if (since > p.until) return undefined; // set after this period

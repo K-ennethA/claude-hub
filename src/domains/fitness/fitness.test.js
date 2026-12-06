@@ -787,3 +787,49 @@ test('e1RM records on a hub that built its PRs before them: the backfill adds on
   }
   assert.deepEqual(await prs(hub), want);
 });
+
+test('fasting: eating window and hours fasted from meal times, in day summaries and stats, against a 16:8 target', async () => {
+  const ctx = testContext();
+  const meal = (date, time, m) => run('fitness_log_meal', { date, ...(time ? { time } : {}), meal: m, items: [{ name: 'oats', calories: 300 }] }, ctx);
+  await run('fitness_set_goals', { fasting: '16:8' }, ctx);
+  assert.equal((await run('fitness_get_goals', {}, ctx)).goals.fasting_hours, 16);
+  await assert.rejects(run('fitness_set_goals', { fasting: '16:6' }, ctx), /fasting must be like "16:8"/);
+  await meal('2026-11-27', null, 'lunch'); // a past day without times
+  await meal('2026-11-27', null, 'dinner');
+  await meal('2026-11-28', '08:00', 'breakfast');
+  await meal('2026-11-28', '20:00', 'dinner');
+  await meal('2026-11-29', '12:00', 'lunch');
+  await meal('2026-11-29', '15:00', 'snack');
+  await meal('2026-11-29', '19:30', 'dinner');
+  await meal('2026-11-30', '11:00', 'lunch');
+  await meal('2026-11-30', '18:00', 'dinner');
+  const day = async (date) => (await run('fitness_day_summary', { date }, ctx)).fasting;
+  assert.deepEqual(await day('2026-11-27'), { note: 'meal times needed: at least two meals with a time' });
+  // No fast before the first meal when the day before has no window: met by the eating window.
+  assert.deepEqual(await day('2026-11-28'), { first_meal: '08:00', last_meal: '20:00', eating_window_h: 12, target: '16:8', met: false });
+  assert.deepEqual(await day('2026-11-29'), { first_meal: '12:00', last_meal: '19:30', eating_window_h: 7.5, fasted_h: 16, target: '16:8', met: true });
+  assert.deepEqual(await day('2026-11-30'), { first_meal: '11:00', last_meal: '18:00', eating_window_h: 7, fasted_h: 15.5, target: '16:8', met: false });
+  // Today (10:00): the fast is known once the first meal is logged; the window is not over yet.
+  assert.equal(await day('today'), undefined);
+  await run('fitness_log_meal', { meal: 'breakfast', items: [{ name: 'eggs', calories: 200 }] }, ctx);
+  assert.deepEqual(await day('today'), { first_meal: '10:00', fasted_h: 16, target: '16:8', met: true });
+
+  const s = await run('fitness_stats', { since: '2026-11-27', until: '2026-12-01' }, ctx);
+  assert.deepEqual(s.nutrition.fasting, {
+    days: 3, avg_first_meal: '10:20', avg_last_meal: '19:10', avg_eating_window_h: 8.8, avg_fasted_h: 15.8, target: '16:8', days_met: 1, days_without_times: 1,
+  });
+  // Without any meal times: said so.
+  const none = await run('fitness_stats', { since: '2026-11-27', until: '2026-11-27' }, ctx);
+  assert.deepEqual(none.nutrition.fasting, { days: 0, note: 'meal times needed: at least two meals a day with a time' });
+  await run('fitness_set_goals', { fasting: null }, ctx);
+  assert.equal((await day('2026-11-29')).target, undefined);
+});
+
+test('timeline: measurements are a line on their day, like weigh-ins', async () => {
+  const ctx = testContext();
+  await run('fitness_log_weight', { measurements: { waist: 34.5, hips: 40 }, body_fat_pct: 18 }, ctx);
+  const entry = domain.timeline.find((e) => e.type === 'measurement');
+  const [m] = await ctx.store.list('fitness', { type: 'measurement', limit: 1 });
+  assert.equal(entry.line(m), 'Measured waist 34.5 in, hips 40 in, body fat 18%');
+  assert.equal(entry.suggest, false);
+});

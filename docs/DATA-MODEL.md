@@ -558,7 +558,7 @@ Each phase is shippable on its own and leaves every hub working.
   minutes), optionally of one `kind` (runs). Progress is one `group()` per goal in SQL: done this period, expected by
   today, ahead or behind by N, what is left, and how recent periods went. Settings that already held a goal stay the
   source of truth: fitness's `workouts_per_week` and `target_weight`. A weight goal adds milestones and where it
-  started, against the latest weigh-in (no trend smoothing or ETA yet).
+  started, against the latest weigh-in (the trend since the phase 7 leftovers).
 - Goals appear in `books_list` and `food_history` and in the weekly review skill (`hub_goals`).
 - New tools: `hub_lists` (all lists, trips and occasions; one with its items or its days and suggestions; create,
   edit, add, remove, reorder, delete) and `hub_goals` (progress; set, change, remove). `hub_timeline` takes `trip`.
@@ -615,7 +615,7 @@ Each phase is shippable on its own and leaves every hub working.
   and adds what crosses domains: who the owner did the most with (`linkCounts` of `with`, then the top three by
   kind), trips and occasions overlapping the period with how many things are on each, and each goal over the period
   (one `group()` each: the average per week or month against the target, or the total against what these days
-  expect; a goal set after the period is left out; the weight goal reads the latest weigh-in and its milestones).
+  expect; a goal set after the period is left out; the weight goal reads the trend weight at its end, since the phase 7 leftovers, and its milestones).
 - Firsts, bests and comparisons where they are one more total: new restaurants and places (their `first_visited`),
   the best meal out, the best rated books and titles, the heaviest PRs, the longest run or ride, the most read
   author, and the period before for every headline count.
@@ -689,8 +689,34 @@ Each phase is shippable on its own and leaves every hub working.
   budget case; the costliest new one is `fitness_stats` (a past month) at 9 queries, 148 rows, 745 tokens.
 - Different from the plan: no new tools and nothing added to the server instructions; routines are listed by
   `fitness_suggest_workout` rather than a list argument; per-exercise history is an argument on `fitness_stats`
-  rather than `fitness_search`. Not done: the fasting window, measurements on `hub_timeline`, and `hub_goals`'s
-  weight goal still reads the latest weigh-in, not the trend. The monthly report is the recap work.
+  rather than `fitness_search`. Not done here, done below (phase 7 leftovers): the fasting window, measurements on
+  `hub_timeline`, and the weight goal on the trend. The monthly report is the recap work.
+
+**Phase 7 leftovers (fasting, owned media, measurements, weight goal on the trend): Done.**
+- Fasting window: each day's first and last meal time come from `dailyActivity`'s one query (`Store.group` gains
+  `{ field, type, as }` totals: MIN/MAX of `time` over meals only, next to the workouts of the same days), so
+  `fitness_stats` adds no query and no row (`nutrition.fasting`: average first and last meal, eating window, hours
+  fasted since the day before's last meal, `days_met`, `days_without_times`). `fitness_day_summary` reads the day
+  before's first and last time with one `group` (1 row). A day counts with two meal times at least; the fast also
+  needs the day before to count. Target: `fitness_set_goals` `fasting` ("16:8" or 16) as `fasting_hours`; `met`
+  is the fast against it, else the eating window. A fitness setting, not a `hub_goals` metric: it is a daily
+  shape rather than a count per period.
+- Owned media: `owned` on a title, a list of formats (`4k`, `blu-ray`, `dvd`, `digital`, `vhs`, synonyms mapped;
+  `owned` alone when unknown), set by `media_add_title` (merged) and `media_update_title` (replaced, null clears).
+  `media_search` `owned` filters it (a format, true, false) and finds it as text; `media_stats` counts per format.
+  Titles are a catalog read whole, so no query is added.
+- Measurements on `hub_timeline`: a `measurement` timeline entry ("Measured waist 34.5 in, hips 40 in"), counted
+  in the totals; not offered as a trip suggestion.
+- Weight goal on the trend: a level timeline entry may give `level.current(store, { until, unit })`; fitness's
+  reads the 63 days of weigh-ins ending `until` (one query, as fitness does) and returns the trend weight and its
+  date, with the latest weigh-in. `hub_goals` shows `trend` (compared with the target, milestones and `done`) and
+  `latest`; the recap's goals line says "trend 181.7 on 2026-11-30 (latest 181.1 on 2026-11-30)". With no
+  weigh-in in the window it falls back to the latest weigh-in, as before.
+- Budgets: `fitness_stats` (a month, fasting vs target) 9 queries, 153 rows, 853 tokens; `fitness_day_summary`
+  3 queries (was 2); `media_search` (every owned movie, 50) 1 query, 1,207 tokens; `hub_timeline` (fitness, 31
+  days) 4 queries, 67 rows, 783 tokens; `hub_goals` 9 queries, 150 rows (was 124: the trend window), the year
+  recap 3 queries, 324 rows (was 298).
+- No new tools, no migration, nothing added to the server instructions.
 
 **Later, opt-in:** photo attachments (R2), live USDA and barcode lookups, sharing between hubs.
 

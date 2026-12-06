@@ -86,7 +86,7 @@ test('a weight goal: the fitness target weight, with milestones and where it sta
   await call(ctx, 'fitness_log_weight', { weight: 186.5 });
   const { goals: [w] } = await call(ctx, 'hub_goals');
   assert.deepEqual(w, {
-    goal: 'weight: 176.4 lb', latest: '186.5 lb on 2026-12-01', to_go: 10.1, start: '192 lb on 2026-10-01', done: '35%',
+    goal: 'weight: 176.4 lb', trend: '186.5 lb on 2026-12-01', latest: '186.5 lb on 2026-12-01', to_go: 10.1, start: '192 lb on 2026-10-01', done: '35%',
     milestones: { reached: [187.4], next: 183 },
   });
   // Changing the target keeps the milestones and the start.
@@ -96,4 +96,27 @@ test('a weight goal: the fitness target weight, with milestones and where it sta
   await call(ctx, 'hub_goals', { metric: 'weight', remove: true });
   assert.deepEqual((await call(ctx, 'hub_goals')).goals, []);
   assert.equal((await call(ctx, 'fitness_get_goals')).goals?.target_weight, undefined);
+});
+
+test('the weight goal compares the trend weight, with the latest weigh-in as context; the recap too', async () => {
+  const ctx = testContext();
+  // A weigh-in long ago is outside the trend's 63 days: alone, the goal reads it as before.
+  await call(ctx, 'fitness_log_weight', { weight: 200, date: '2026-01-05' });
+  await call(ctx, 'hub_goals', { metric: 'weight', target: 180 });
+  assert.deepEqual((await call(ctx, 'hub_goals')).goals[0].latest, '200 lb on 2026-01-05');
+  assert.equal((await call(ctx, 'hub_goals')).goals[0].trend, undefined);
+  // Daily weigh-ins slowly going down, then a low one today: the trend lags behind it.
+  for (let i = 0; i < 20; i++) await call(ctx, 'fitness_log_weight', { weight: 190 - i * 0.2, date: `2026-11-${String(11 + i).padStart(2, '0')}` });
+  await call(ctx, 'fitness_log_weight', { weight: 184 });
+  const [w] = (await call(ctx, 'hub_goals')).goals;
+  const { trend } = await call(ctx, 'fitness_get_goals');
+  assert.equal(w.trend, `${trend.weight} lb on 2026-12-01`, 'the same trend fitness gives');
+  assert.ok(trend.weight > 186, 'smoothed, above today\'s weigh-in');
+  assert.equal(w.latest, '184 lb on 2026-12-01');
+  assert.equal(w.to_go, Math.round((trend.weight - 180) * 10) / 10);
+  const recap = await call(ctx, 'hub_timeline', { recap: 'this month' });
+  assert.ok(recap.goals.some((g) => g === `weight: 180 lb: trend ${trend.weight} on 2026-12-01 (latest 184 on 2026-12-01), ${w.to_go} to go`), JSON.stringify(recap.goals));
+  // The recap of November: the trend as it was on November 30.
+  const nov = await call(ctx, 'hub_timeline', { recap: '2026-11' });
+  assert.match(nov.goals.find((g) => g.startsWith('weight')), /^weight: 180 lb: trend 18\d\.\d on 2026-11-30 \(latest 186.2 on 2026-11-30\)/);
 });
