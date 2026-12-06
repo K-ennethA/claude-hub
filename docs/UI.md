@@ -48,6 +48,19 @@ patterns were taken: no names, artwork, colours or layouts were copied.
   different episode is one step further away.
 - Recently watched reads like a diary: date first, then the title and the rating.
 
+**Edit or delete** (recipes on `/kitchen`, books on `/books`, shows and movies on `/media`):
+- Each item has an "Edit or delete" fold under it, closed by default, so fixing a detail never
+  crowds the everyday buttons. The form starts with what is saved, and saving goes through the
+  domain's own update tool (`food_update`, `books_update`, `media_update_title`), so every change
+  is logged and can be undone. On `/books` and `/media` only the fields that changed are sent
+  (`call(..., { keepEmpty: true })`), and an emptied field clears it. Books cannot change their
+  dates or clear a page count here, and titles cannot clear a year: those tools have no way to.
+- The page reads the fields its forms need for every item shown in one query, never one per item.
+  A title shows its form once, on its Watching or Want to watch row, or else on its latest
+  Recently watched row.
+- Delete asks first and says what goes with it ("Delete Severance and its 12 watch logs?").
+  Books and titles add that Claude can bring them back with "undo that" (`hub_changes`).
+
 **Quick add** (`/books/intake`, `/media/intake`), as in the "rate books you've read" and "pick
 titles you've seen" onboarding steps of StoryGraph, Goodreads, Letterboxd and TV Time:
 - About 100 well-known titles (`src/domains/books/popular.js`, `src/domains/media/popular.js`),

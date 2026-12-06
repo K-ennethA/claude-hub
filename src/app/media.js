@@ -93,14 +93,14 @@ export const intake = {
   },
 };
 
-function watchingRow(t) {
+function watchingRow(t, edit = '') {
   const next = /^S(\d+)E(\d+)$/.exec(t.next || '') || (!t.progress ? [null, '1', '1'] : null);
   const label = next ? `S${next[1]}E${next[2]}` : '';
   const info = `<div class="what">${kindTag(t)}<b>${esc(t.name)}</b><div class="meta">${meta(
     t.progress && `at ${t.progress}`, t.next && !/^S\d+E\d+$/.test(t.next) ? t.next : '', t.platform,
     t.last_watched && `last ${fmtDay(t.last_watched)}`
   )}</div>${label ? `<div style="margin-top:.2rem">Next: <b>${esc(label)}</b></div>` : ''}</div>`;
-  if (t.kind !== 'tv') return `<li>${info}<div class="acts">${act('finish', { id: t.id }, 'Watched it', { cls: 'primary' })}</div></li>`;
+  if (t.kind !== 'tv') return `<li>${info}<div class="acts">${act('finish', { id: t.id }, 'Watched it', { cls: 'primary' })}</div>${edit}</li>`;
   // One tap marks the next episode; any other episode is one step further.
   return `<li>${info}<div class="acts">
 ${label ? `<form class="inline" method="post">${hidden({ action: 'episode', id: t.id, season: next[1], episode: next[2] })}<button class="primary">Watched ${esc(label)}</button></form>` : ''}
@@ -109,24 +109,57 @@ ${act('finish', { id: t.id }, 'Finished show', { cls: 'ghost', label: `Finished 
 <form class="inline" method="post">${hidden({ action: 'episode', id: t.id })}
   <label class="sr" for="s-${esc(t.id)}">Season</label><span class="meta" aria-hidden="true">S</span><input class="num" id="s-${esc(t.id)}" name="season" type="number" min="1" max="99" value="${next ? next[1] : 1}" inputmode="numeric">
   <label class="sr" for="e-${esc(t.id)}">Episode</label><span class="meta" aria-hidden="true">E</span><input class="num" id="e-${esc(t.id)}" name="episode" type="number" min="1" max="999" value="${next ? next[2] : 1}" inputmode="numeric">
-  <button>Watched</button></form></details></li>`;
+  <button>Watched</button></form></details>${edit}</li>`;
 }
 
-function watchlistRow(t) {
+function watchlistRow(t, edit = '') {
   const start = t.kind === 'tv'
     ? act('start', { id: t.id }, 'Start watching', { label: `Start watching ${t.name}` })
     : `<form class="inline" method="post">${hidden({ action: 'finish', id: t.id })}${ratingSelect('rating', undefined, 'Rate', `Rate ${t.name}`)}<button aria-label="Watched ${esc(t.name)}">Watched</button></form>`;
   return `<li><div class="what">${kindTag(t)}<b>${esc(t.name)}</b><div class="meta">${meta(
     t.year, (t.genres || []).slice(0, 3).join(', '), t.platform, t.runtime_min && `${t.runtime_min} min`
-  )}</div></div><div class="acts">${start}${act('remove', { id: t.id }, 'Remove', { cls: 'ghost', label: `Remove ${t.name}`, confirm: `Remove ${t.name} from your library?` })}</div></li>`;
+  )}</div></div><div class="acts">${start}${act('remove', { id: t.id }, 'Remove', { cls: 'ghost', label: `Remove ${t.name}`, confirm: `Remove ${t.name} from your library?` })}</div>${edit}</li>`;
 }
 
-function watchRow(w, titles) {
+function watchRow(w, titles, edit = '') {
   const t = titles.get(w.title_id);
   const ep = w.ep || ''; // "S2E5", "S2E3-5", "S2 done"
   return `<li><div class="what"><div class="meta">${fmtDay(w.date)}</div><b>${esc(w.title)}</b><div class="meta">${meta(ep, w.finished && w.kind === 'tv' ? 'finished' : '', w.with_whom && `with ${w.with_whom}`)}</div></div>
-<div class="acts"><form class="inline" method="post">${hidden({ action: 'rate', id: w.title_id })}${ratingSelect('rating', t?.rating ?? w.rating, 'Rate', `Rate ${w.title}`)}<button>Save</button></form></div></li>`;
+<div class="acts"><form class="inline" method="post">${hidden({ action: 'rate', id: w.title_id })}${ratingSelect('rating', t?.rating ?? w.rating, 'Rate', `Rate ${w.title}`)}<button>Save</button></form></div>${edit}</li>`;
 }
+
+// The fields the edit form shows (and the watch count for the delete warning), read once for every title on the page.
+const EDIT_FIELDS = ['name', 'kind', 'year', 'status', 'rating', 'genres', 'platform', 'notes', 'watch_count'];
+const STATUS_LABELS = [['watchlist', 'Want to watch'], ['watching', 'Watching'], ['paused', 'Paused'], ['finished', 'Watched'], ['dropped', 'Stopped (gave up)']];
+const SECTION_OF = { watchlist: 'watchlist', watching: 'watching', paused: 'watching', finished: 'recent', dropped: 'recent' };
+const plural = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
+
+/** Edit and delete for one title, folded away under its row. `t` is the stored title. */
+function titleEdit(t) {
+  const id = (f) => `me-${f}-${esc(t.id)}`;
+  const watches = t.watch_count ? ` and its ${plural(t.watch_count, 'watch log')}` : '';
+  const kind = (v, l) => `<label><input type="radio" name="kind" value="${v}"${t.kind === v ? ' checked' : ''} required> ${l}</label>`;
+  return `<details class="more" style="width:100%"><summary>Edit or delete<span class="sr"> ${esc(t.name)}</span></summary>
+<form method="post" class="grid">${hidden({ action: 'edit', id: t.id })}
+  <div class="wide"><label for="${id('name')}">Name</label><input id="${id('name')}" name="name" value="${esc(t.name)}" required maxlength="200"></div>
+  <div><label>Type</label><div class="choice">${kind('tv', 'Show')}${kind('movie', 'Movie')}</div></div>
+  <div><label for="${id('year')}">Year</label><input id="${id('year')}" name="year" type="number" min="1870" max="2100" inputmode="numeric" value="${esc(t.year ?? '')}"></div>
+  <div><label for="${id('status')}">List</label><select id="${id('status')}" name="status">${STATUS_LABELS.map(([v, l]) => `<option value="${v}"${t.status === v ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
+  <div><label for="${id('rating')}">Rating</label>${ratingSelect('rating', t.rating, 'No rating', 'Rating').replace('<select ', `<select id="${id('rating')}" `)}</div>
+  <div><label for="${id('platform')}">Where</label><input id="${id('platform')}" name="platform" list="platforms" maxlength="40" value="${esc(t.platform ?? '')}"></div>
+  <div class="wide"><label for="${id('genres')}">Genres, separated by commas</label><input id="${id('genres')}" name="genres" value="${esc((t.genres || []).join(', '))}" maxlength="200"></div>
+  <div class="wide"><label for="${id('notes')}">Notes</label><textarea id="${id('notes')}" name="notes">${esc(t.notes ?? '')}</textarea></div>
+  <div class="wide"><button class="primary">Save changes</button></div>
+</form>
+${act('delete', { id: t.id, from: t.status }, 'Delete', { cls: 'ghost', label: `Delete ${t.name}`, confirm: `Delete ${t.name}${watches}? You can get ${watches ? 'them' : 'it'} back by asking Claude to "undo that".` })}
+</details>`;
+}
+
+/** Comma-separated text as a list ("" -> [], so a cleared field clears). */
+const listOf = (s) => String(s || '').split(',').map((x) => x.trim()).filter(Boolean);
+/** Form text with Windows line ends made plain, "" when empty. */
+const plain = (form, name) => (text(form, name) ?? '').replace(/\r\n?/g, '\n');
+const sameList = (a = [], b = []) => a.join('\n') === b.join('\n');
 
 export default {
   title: 'Shows & movies',
@@ -135,16 +168,26 @@ export default {
     const titles = new Map([...(lists.watching || []), ...(lists.paused || []), ...(lists.watchlist || [])].map((t) => [t.id, t]));
     const watching = [...(lists.watching || []), ...(lists.paused || [])];
     const listCount = lists.counts?.watchlist ?? 0;
-    const section = (id, title, count, sub, rows, empty) => `<section class="card" id="${id}">
+    // One edit form per title: on its Watching or Want to watch row, else on its latest recent watch.
+    // The forms need notes, genres and the watch count, which the list rows leave out: one read for all of them.
+    const ids = [...new Set([...titles.keys(), ...(recent.watches || []).map((w) => w.title_id)])];
+    const stored = new Map((await ctx.store.getMany('media', ids, { fields: EDIT_FIELDS })).map((t) => [t.id, t]));
+    const editing = new Set();
+    const edit = (id) => {
+      if (editing.has(id) || !stored.has(id)) return '';
+      editing.add(id);
+      return titleEdit(stored.get(id));
+    };
+    const section =(id, title, count, sub, rows, empty) => `<section class="card" id="${id}">
 ${sectionHead(title, { count })}${sub ? `<p class="sec-sub">${sub}</p>` : ''}
 ${rows.length ? `<ul class="rows">${rows.join('')}</ul>` : empty}</section>`;
     return `<h1>Shows &amp; movies</h1>
 <p class="lede">${watching.length} in progress · ${listCount} on your list</p>
 <nav class="jump" aria-label="Sections"><a href="#watching">Watching</a><a href="#watchlist">Want to watch</a><a href="#recent">Recently watched</a><a href="#add">Add</a></nav>
 ${addForm(!watching.length && !listCount)}
-${section('watching', 'Watching', watching.length, '', watching.map(watchingRow), emptyState('Nothing in progress', '<p>Start something from your list below.</p>'))}
-${section('watchlist', 'Want to watch', listCount, '', (lists.watchlist || []).map(watchlistRow), emptyState('Your list is empty', '<p>Add something above, or ask Claude <q>what should I watch tonight?</q></p>'))}
-${section('recent', 'Recently watched', recent.summary?.watches ?? 0, 'The last 30 days.', (recent.watches || []).map((w) => watchRow(w, titles)), emptyState('Nothing watched in the last 30 days', ''))}`;
+${section('watching', 'Watching', watching.length, '', watching.map((t) => watchingRow(t, edit(t.id))), emptyState('Nothing in progress', '<p>Start something from your list below.</p>'))}
+${section('watchlist', 'Want to watch', listCount, '', (lists.watchlist || []).map((t) => watchlistRow(t, edit(t.id))), emptyState('Your list is empty', '<p>Add something above, or ask Claude <q>what should I watch tonight?</q></p>'))}
+${section('recent', 'Recently watched', recent.summary?.watches ?? 0, 'The last 30 days.', (recent.watches || []).map((w) => watchRow(w, titles, edit(w.title_id))), emptyState('Nothing watched in the last 30 days', ''))}`;
   },
   actions: {
     async add(form, ctx) {
@@ -179,6 +222,35 @@ ${section('recent', 'Recently watched', recent.summary?.watches ?? 0, 'The last 
       if (rating === undefined) return 'recent';
       await call(ctx, 'media_rate', { title: text(form, 'id'), rating });
       return 'recent';
+    },
+    // The edit form sends every field; only the ones that differ from what is saved go to media_update_title.
+    async edit(form, ctx) {
+      const id = text(form, 'id');
+      const t = id && (await ctx.store.get('media', id));
+      if (!t || t.type !== 'title') return { flash: 'That show or movie is no longer in your library.' };
+      const args = {};
+      const name = text(form, 'name');
+      if (name && name !== t.name) args.name = name;
+      const kind = text(form, 'kind');
+      if (kind && kind !== t.kind) args.kind = kind;
+      const year = int(form, 'year'); // media_update_title cannot clear a year, so an emptied field keeps it
+      if (year !== undefined && year !== t.year) args.year = year;
+      const status = text(form, 'status');
+      if (status && status !== t.status) args.status = status;
+      const rating = num(form, 'rating') ?? null;
+      if (rating !== (t.rating ?? null)) args.rating = rating;
+      const genres = listOf(text(form, 'genres'));
+      if (!sameList(genres, t.genres)) args.genres = genres;
+      const platform = text(form, 'platform') ?? null;
+      if (platform !== (t.platform ?? null)) args.platform = platform;
+      const notes = plain(form, 'notes');
+      if (notes !== (t.notes ?? '')) args.notes = notes;
+      if (Object.keys(args).length) await call(ctx, 'media_update_title', { title: t.id, ...args }, { keepEmpty: true });
+      return SECTION_OF[args.status || t.status] || 'recent';
+    },
+    async delete(form, ctx) {
+      await call(ctx, 'media_remove', { title: text(form, 'id') });
+      return SECTION_OF[text(form, 'from')] || 'recent';
     },
   },
 };

@@ -250,11 +250,14 @@ export function sharedShell(title, body, status = 200, ico = 'pot') {
   return new Response(html, { status, headers: HEADERS });
 }
 
-/** Run one of the hub's tools, exactly as Claude would. */
-export function call(ctx, name, args) {
+/**
+ * Run one of the hub's tools, exactly as Claude would. Empty form values are left out, except with
+ * `keepEmpty` (an edit form that sends only the fields that changed, where "" clears one).
+ */
+export function call(ctx, name, args, { keepEmpty = false } = {}) {
   const tool = TOOLS.get(name);
   if (!tool) throw new Error(`no tool ${name}`);
-  const clean = Object.fromEntries(Object.entries(args).filter(([, v]) => v !== undefined && v !== ''));
+  const clean = Object.fromEntries(Object.entries(args).filter(([, v]) => v !== undefined && (keepEmpty || v !== '')));
   return runTool(tool, clean, ctx);
 }
 
@@ -296,9 +299,12 @@ export function hidden(fields) {
     .join('');
 }
 
-/** A one-button form. `button` is trusted HTML; `label` (escaped) names it for screen readers. */
+/**
+ * A one-button form. `button` is trusted HTML; `label` (escaped) names it for screen readers. `confirm`
+ * goes into the handler as a JSON string, so a name with an apostrophe (Ender's Game) still asks first.
+ */
 export function act(action, fields, button, { cls = '', confirm, label } = {}) {
-  return `<form class="inline" method="post"${confirm ? ` onsubmit="return confirm('${esc(confirm)}')"` : ''}>${hidden({ action, ...fields })}<button class="${cls}"${label ? ` aria-label="${esc(label)}"` : ''}>${button}</button></form>`;
+  return `<form class="inline" method="post"${confirm ? ` onsubmit="return confirm(${esc(JSON.stringify(confirm))})"` : ''}>${hidden({ action, ...fields })}<button class="${cls}"${label ? ` aria-label="${esc(label)}"` : ''}>${button}</button></form>`;
 }
 
 /** A section heading with an optional count and something on the right (trusted HTML). */

@@ -91,6 +91,104 @@ test('books: add, track pages, finish with a rating', async () => {
   assert.match(html, /<option value="8" selected>/);
 });
 
+const record = async (e, domain, id) => {
+  const r = await e.DB.prepare('SELECT data FROM records WHERE domain = ? AND id = ?').bind(domain, id).first();
+  return r && JSON.parse(r.data);
+};
+
+test('books: edit a book (rename, clear fields, only what changed) and delete it', async () => {
+  const e = env();
+  const { cookie } = await signIn(e);
+  await post(e, '/books', { action: 'add', title: 'Dune', author: 'Frank Herbert', pages: '600', status: 'reading' }, cookie);
+  await post(e, '/books', { action: 'add', title: "Ender's Game", author: 'Orson Scott Card', status: 'to_read' }, cookie);
+  let html = await (await get(e, '/books', cookie)).text();
+  const id = /name="action" value="edit"><input type="hidden" name="id" value="([^"]+)">\s*<div class="wide"><label for="be-title-[^"]+">Title<\/label><input [^>]*value="Dune"/.exec(html)[1];
+  assert.match(html, /<details class="more" style="width:100%"><summary>Edit or delete<span class="sr"> Dune<\/span>/, 'folded away by default');
+  // A name with an apostrophe still asks before deleting (the text is a JSON string in the handler).
+  assert.ok(html.includes('return confirm(&#34;Delete Ender&#39;s Game? You can get it back by asking Claude to \\&#34;undo that\\&#34;.&#34;)'));
+
+  // Fill in genres, notes and a rating first, then rename and clear some of it.
+  let res = await post(e, '/books', { action: 'edit', id, title: 'Dune', author: 'Frank Herbert', pages: '600', status: 'reading', rating: '9', genres: 'sci-fi, classic', notes: 'Read with Sam\r\nslow start' }, cookie);
+  assert.equal(res.headers.get('Location'), '/books#reading');
+  let saved = await record(e, 'books', id);
+  assert.equal(saved.rating, 9);
+  assert.deepEqual(saved.genres, ['sci-fi', 'classic']);
+  assert.equal(saved.notes, 'Read with Sam\nslow start');
+  html = await (await get(e, '/books', cookie)).text();
+  assert.ok(html.includes('value="sci-fi, classic"') && html.includes('>Read with Sam\nslow start</textarea>'), 'the form starts with what is saved');
+
+  const before = (await e.DB.prepare('SELECT COUNT(*) n FROM changes').first()).n;
+  await post(e, '/books', { action: 'edit', id, title: 'Dune', author: 'Frank Herbert', pages: '600', status: 'reading', rating: '9', genres: 'sci-fi, classic', notes: 'Read with Sam\nslow start' }, cookie);
+  assert.equal((await e.DB.prepare('SELECT COUNT(*) n FROM changes').first()).n, before, 'nothing changed, nothing written');
+
+  res = await post(e, '/books', { action: 'edit', id, title: 'Dune Messiah', author: '', pages: '256', status: 'finished', rating: '', genres: '', notes: '' }, cookie);
+  assert.equal(res.headers.get('Location'), '/books#finished');
+  saved = await record(e, 'books', id);
+  assert.equal(saved.title, 'Dune Messiah');
+  assert.equal(saved.pages, 256);
+  assert.equal(saved.status, 'finished');
+  assert.ok(saved.finished_date);
+  for (const k of ['author', 'rating', 'notes']) assert.equal(saved[k], undefined, `${k} cleared`);
+  assert.deepEqual(saved.genres || [], []);
+
+  // Delete, back on the section it was in.
+  res = await post(e, '/books', { action: 'delete', id, from: 'finished' }, cookie);
+  assert.equal(res.headers.get('Location'), '/books#finished');
+  assert.equal(await record(e, 'books', id), null);
+  res = await post(e, '/books', { action: 'edit', id, title: 'Ghost' }, cookie);
+  assert.match(await res.text(), /no longer in your library/);
+});
+
+test('shows and movies: edit a title and delete it with its watches', async () => {
+  const e = env();
+  const { cookie } = await signIn(e);
+  await post(e, '/media', { action: 'add', title: 'Severance', kind: 'tv', status: 'watching', platform: 'Apple TV+' }, cookie);
+  await post(e, '/media', { action: 'add', title: 'Arrival', kind: 'movie', status: 'finished', rating: '9' }, cookie);
+  let html = await (await get(e, '/media', cookie)).text();
+  const editId = (name) => new RegExp(`name="action" value="edit"><input type="hidden" name="id" value="([^"]+)">\\s*<div class="wide"><label for="me-name-[^"]+">Name</label><input [^>]*value="${name}"`).exec(html)?.[1];
+  const id = editId('Severance');
+  assert.ok(id);
+  assert.ok(editId('Arrival'), 'a watched movie can be edited from Recently watched');
+  assert.equal(html.match(/<summary>Edit or delete/g).length, 2, 'one form per title');
+
+  // Log two episodes, then edit: rename, change kind/year/status/rating/genres, clear platform and notes.
+  await post(e, '/media', { action: 'episode', id, season: '1', episode: '1' }, cookie);
+  await post(e, '/media', { action: 'episode', id, season: '1', episode: '2' }, cookie);
+  let res = await post(e, '/media', { action: 'edit', id, name: 'Severance', kind: 'tv', year: '2022', status: 'watching', rating: '', genres: 'thriller, sci-fi', platform: 'Apple TV+', notes: 'Office horror' }, cookie);
+  assert.equal(res.headers.get('Location'), '/media#watching');
+  let saved = await record(e, 'media', id);
+  assert.equal(saved.year, 2022);
+  assert.deepEqual(saved.genres, ['thriller', 'sci-fi']);
+  assert.equal(saved.notes, 'Office horror');
+  assert.equal(saved.platform, 'Apple TV+');
+
+  res = await post(e, '/media', { action: 'edit', id, name: 'Severance (US)', kind: 'tv', year: '2022', status: 'paused', rating: '8', genres: 'thriller, sci-fi', platform: '', notes: '' }, cookie);
+  assert.equal(res.headers.get('Location'), '/media#watching');
+  saved = await record(e, 'media', id);
+  assert.equal(saved.name, 'Severance (US)');
+  assert.equal(saved.status, 'paused');
+  assert.equal(saved.rating, 8);
+  assert.equal(saved.platform, undefined, 'platform cleared');
+  assert.ok(!saved.notes, 'notes cleared');
+
+  // The delete button says what goes with it.
+  html = await (await get(e, '/media', cookie)).text();
+  assert.ok(html.includes('Delete Severance (US) and its 2 watch logs? You can get them back by asking Claude to \\&#34;undo that\\&#34;.'));
+  res = await post(e, '/media', { action: 'delete', id, from: 'paused' }, cookie);
+  assert.equal(res.headers.get('Location'), '/media#watching');
+  assert.equal(await record(e, 'media', id), null);
+  const left = await e.DB.prepare("SELECT COUNT(*) n FROM records WHERE domain = 'media' AND type = 'watch'").first();
+  assert.equal(left.n, 1, 'its watches go with it (Arrival keeps its own)');
+  assert.match(await (await get(e, '/media', cookie)).text(), /Arrival/);
+
+  // "Undo that" (the owner's last change) brings the title back with its watches, as the confirm says.
+  const { Store } = await import('../core/store.js');
+  const { lastChange, undoChange } = await import('../core/changes.js');
+  await undoChange(new Store(e.DB).forCall('undo'), await lastChange(e.DB));
+  assert.equal((await record(e, 'media', id)).name, 'Severance (US)');
+  assert.equal((await e.DB.prepare("SELECT COUNT(*) n FROM records WHERE domain = 'media' AND type = 'watch'").first()).n, 3);
+});
+
 test('kitchen: recipe, plan, grocery list, pantry, cooked', async () => {
   const e = env();
   const { cookie } = await signIn(e);

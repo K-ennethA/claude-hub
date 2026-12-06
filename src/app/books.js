@@ -24,7 +24,7 @@ function addForm(open) {
 <p><a class="btn" href="/books/intake">Quick add from popular books</a> <a class="btn" href="/books/import">Import from Goodreads or StoryGraph</a></p></section>`;
 }
 
-function readingRow(b) {
+function readingRow(b, edit = '') {
   const progress = b.percent !== undefined
     ? `<div class="progress"><div class="bar" aria-hidden="true"><span style="width:${b.percent}%"></span></div><span class="pct" aria-hidden="true">${esc(b.percent)}%</span></div>`
     : '';
@@ -34,18 +34,49 @@ ${progress}<div class="meta">${esc(b.progress || (b.pages ? `${b.pages} pages` :
   <form class="inline" method="post">${hidden({ action: 'page', id: b.id })}<label class="sr" for="pg-${esc(b.id)}">Page you're on in ${esc(b.title)}</label><input class="num" id="pg-${esc(b.id)}" name="page" type="number" min="0" max="20000" value="${esc(b.page ?? '')}" placeholder="page" inputmode="numeric"><button class="primary">Update page</button></form>
   <form class="inline" method="post">${hidden({ action: 'finish', id: b.id })}${ratingSelect('rating', undefined, 'Rate', `Rate ${b.title}`)}<button>Finished</button></form>
   ${act('drop', { id: b.id }, 'Stop', { cls: 'ghost', label: `Stop reading ${b.title}`, confirm: `Stop reading ${b.title}? It stays in your history as dropped.` })}
-</div></li>`;
+</div>${edit}</li>`;
 }
 
-function toReadRow(b) {
+function toReadRow(b, edit = '') {
   return `<li><div class="what">${b.priority === 'high' ? '<span class="tag">High priority</span>' : ''}<b>${esc(b.title)}</b><div class="meta">${meta(b.author, b.pages && `${b.pages} pages`, (b.genres || []).slice(0, 3).join(', '), b.recommended_by && `from ${b.recommended_by}`)}</div></div>
-<div class="acts">${act('start', { id: b.id }, 'Start reading', { label: `Start reading ${b.title}` })}${act('remove', { id: b.id }, 'Remove', { cls: 'ghost', label: `Remove ${b.title}`, confirm: `Remove ${b.title} from your list?` })}</div></li>`;
+<div class="acts">${act('start', { id: b.id }, 'Start reading', { label: `Start reading ${b.title}` })}${act('remove', { id: b.id }, 'Remove', { cls: 'ghost', label: `Remove ${b.title}`, confirm: `Remove ${b.title} from your list?` })}</div>${edit}</li>`;
 }
 
-function finishedRow(b) {
+function finishedRow(b, edit = '') {
   return `<li><div class="what"><b>${esc(b.title)}</b><div class="meta">${meta(b.author, b.finished_date && `finished ${fmtDay(b.finished_date)}`, b.pages && `${b.pages} pages`)}</div></div>
-<div class="acts"><form class="inline" method="post">${hidden({ action: 'rate', id: b.id })}${ratingSelect('rating', b.rating, 'Rate', `Rate ${b.title}`)}<button>Save</button></form></div></li>`;
+<div class="acts"><form class="inline" method="post">${hidden({ action: 'rate', id: b.id })}${ratingSelect('rating', b.rating, 'Rate', `Rate ${b.title}`)}<button>Save</button></form></div>${edit}</li>`;
 }
+
+// The fields the edit form shows, read once for every book on the page.
+const EDIT_FIELDS = ['title', 'author', 'pages', 'status', 'rating', 'genres', 'notes', 'started_date', 'finished_date'];
+const STATUS_LABELS = [['to_read', 'Want to read'], ['reading', 'Reading'], ['finished', 'Finished'], ['dropped', 'Stopped (did not finish)']];
+const SECTION_OF = { to_read: 'to-read', reading: 'reading', finished: 'finished' };
+
+/** Edit and delete for one book, folded away under its row. `b` is the stored book. */
+function bookEdit(b) {
+  const id = (f) => `be-${f}-${esc(b.id)}`;
+  const dates = meta(b.started_date && `started ${fmtDay(b.started_date)}`, b.finished_date && `finished ${fmtDay(b.finished_date)}`);
+  return `<details class="more" style="width:100%"><summary>Edit or delete<span class="sr"> ${esc(b.title)}</span></summary>
+<form method="post" class="grid">${hidden({ action: 'edit', id: b.id })}
+  <div class="wide"><label for="${id('title')}">Title</label><input id="${id('title')}" name="title" value="${esc(b.title)}" required maxlength="200"></div>
+  <div><label for="${id('author')}">Author</label><input id="${id('author')}" name="author" value="${esc(b.author ?? '')}" maxlength="120"></div>
+  <div><label for="${id('pages')}">Pages</label><input id="${id('pages')}" name="pages" type="number" min="1" max="20000" inputmode="numeric" value="${esc(b.pages ?? '')}"></div>
+  <div><label for="${id('status')}">List</label><select id="${id('status')}" name="status">${STATUS_LABELS.map(([v, l]) => `<option value="${v}"${b.status === v ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
+  <div><label for="${id('rating')}">Rating</label>${ratingSelect('rating', b.rating, 'No rating', 'Rating').replace('<select ', `<select id="${id('rating')}" `)}</div>
+  <div class="wide"><label for="${id('genres')}">Genres, separated by commas</label><input id="${id('genres')}" name="genres" value="${esc((b.genres || []).join(', '))}" maxlength="200"></div>
+  <div class="wide"><label for="${id('notes')}">Notes</label><textarea id="${id('notes')}" name="notes">${esc(b.notes ?? '')}</textarea></div>
+  ${dates ? `<p class="wide muted">${dates}. Ask Claude to change a date.</p>` : ''}
+  <div class="wide"><button class="primary">Save changes</button></div>
+</form>
+${act('delete', { id: b.id, from: b.status }, 'Delete book', { cls: 'ghost', label: `Delete ${b.title}`, confirm: `Delete ${b.title}? You can get it back by asking Claude to "undo that".` })}
+</details>`;
+}
+
+/** Comma-separated text as a list ("" -> [], so a cleared field clears). */
+const listOf = (s) => String(s || '').split(',').map((x) => x.trim()).filter(Boolean);
+/** Form text with Windows line ends made plain, "" when empty. */
+const plain = (form, name) => (text(form, name) ?? '').replace(/\r\n?/g, '\n');
+const sameList = (a = [], b = []) => a.join('\n') === b.join('\n');
 
 // ---------------------------------------------------------------- /books/intake
 
@@ -112,6 +143,10 @@ export default {
   async render(ctx) {
     const l = await call(ctx, 'books_list', { limit: 100 });
     const finished = (l.finished || []).slice(0, 25);
+    const shown = [...(l.reading || []), ...(l.to_read || []), ...finished];
+    // The edit forms need each book's notes and genres, which the list rows leave out: one read for all of them.
+    const stored = new Map((await ctx.store.getMany('books', shown.map((b) => b.id), { fields: EDIT_FIELDS })).map((b) => [b.id, b]));
+    const edit = (b) => (stored.has(b.id) ? bookEdit(stored.get(b.id)) : '');
     const year = l.this_year || { finished: 0, pages: 0 };
     const section = (id, title, count, rows, empty) => `<section class="card" id="${id}">
 ${sectionHead(title, { count })}
@@ -120,9 +155,9 @@ ${rows.length ? `<ul class="rows">${rows.join('')}</ul>` : empty}</section>`;
 <p class="lede">${year.finished ? `${year.finished} book${year.finished === 1 ? '' : 's'} finished this year${year.pages ? `, ${year.pages.toLocaleString('en-US')} pages` : ''}.` : 'No books finished this year yet.'}</p>
 <nav class="jump" aria-label="Sections"><a href="#reading">Reading</a><a href="#to-read">Want to read</a><a href="#finished">Finished</a><a href="#add">Add</a></nav>
 ${addForm(!l.counts.reading && !l.counts.to_read)}
-${section('reading', 'Reading', l.counts.reading, (l.reading || []).map(readingRow), emptyState('Nothing on the go', '<p>Start something from your list below.</p>'))}
-${section('to-read', 'Want to read', l.counts.to_read, (l.to_read || []).map(toReadRow), emptyState('Your list is empty', '<p>Add a book above, or ask Claude <q>what should I read next?</q></p>'))}
-${section('finished', 'Finished', l.counts.finished, finished.map(finishedRow), emptyState('No finished books yet', '<p>They show up here with your ratings.</p>'))}`;
+${section('reading', 'Reading', l.counts.reading, (l.reading || []).map((b) => readingRow(b, edit(b))), emptyState('Nothing on the go', '<p>Start something from your list below.</p>'))}
+${section('to-read', 'Want to read', l.counts.to_read, (l.to_read || []).map((b) => toReadRow(b, edit(b))), emptyState('Your list is empty', '<p>Add a book above, or ask Claude <q>what should I read next?</q></p>'))}
+${section('finished', 'Finished', l.counts.finished, finished.map((b) => finishedRow(b, edit(b))), emptyState('No finished books yet', '<p>They show up here with your ratings.</p>'))}`;
   },
   actions: {
     async add(form, ctx) {
@@ -158,6 +193,33 @@ ${section('finished', 'Finished', l.counts.finished, finished.map(finishedRow), 
       const rating = num(form, 'rating');
       if (rating !== undefined) await call(ctx, 'books_update', { book: text(form, 'id'), rating });
       return 'finished';
+    },
+    // The edit form sends every field; only the ones that differ from what is saved go to books_update.
+    async edit(form, ctx) {
+      const id = text(form, 'id');
+      const b = id && (await ctx.store.get('books', id));
+      if (!b || b.type !== 'book') return { flash: 'That book is no longer in your library.' };
+      const args = {};
+      const title = text(form, 'title');
+      if (title && title !== b.title) args.title = title;
+      const author = text(form, 'author') ?? '';
+      if (author !== (b.author ?? '')) args.author = author;
+      const pages = int(form, 'pages'); // books_update cannot clear a page count, so an emptied field keeps it
+      if (pages !== undefined && pages !== b.pages) args.pages = pages;
+      const status = text(form, 'status');
+      if (status && status !== b.status) args.status = status;
+      const rating = num(form, 'rating') ?? null;
+      if (rating !== (b.rating ?? null)) args.rating = rating;
+      const genres = listOf(text(form, 'genres'));
+      if (!sameList(genres, b.genres)) args.genres = genres;
+      const notes = plain(form, 'notes');
+      if (notes !== (b.notes ?? '')) args.notes = notes;
+      if (Object.keys(args).length) await call(ctx, 'books_update', { book: b.id, ...args }, { keepEmpty: true });
+      return SECTION_OF[args.status || b.status] || 'reading';
+    },
+    async delete(form, ctx) {
+      await call(ctx, 'books_remove', { book: text(form, 'id') });
+      return SECTION_OF[text(form, 'from')] || 'reading';
     },
   },
 };
