@@ -25,6 +25,7 @@ import {
   parsePrice, parseDealLine, dealsFor, dealLabel, currentDeals, recipeKeys, recipeOnSale, sameIngredient, dealKeys, dealMatcher,
   saleRecord, matcherFromSales, storeKey,
 } from './deals.js';
+import { recap } from './recap.js';
 
 const D = 'kitchen';
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -689,4 +690,5 @@ export default {
     'Cooking at home: a meal plan (kitchen_plan_meals, kitchen_meal_plan), a grocery list from it that skips pantry staples (kitchen_groceries), store deals matched to recipes (kitchen_save_deals, kitchen_deals), and requests from people the plan is shared with (kitchen_requests). Recipes live in food.',
   tools: [planMeals, mealPlan, groceries, saveDeals, dealsTool, requestsTool],
   backfills: [dealKeysBackfill, saleIndexBackfill, planRecipeBackfill],
+  recap, // a month or year in review (recap.js)
 };

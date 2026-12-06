@@ -4,6 +4,7 @@
 import { defineTool, ToolError } from '../../core/tools.js';
 import { search, fold } from '../../core/search.js';
 import { foldBackfill } from '../../core/backfill.js';
+import { recap } from './recap.js';
 
 const DOMAIN = 'sessions';
 const TEXT_MAX = 400;
@@ -255,5 +256,6 @@ export default {
   tools: [recordEvent, find, projects, update, remove],
   backfills: [archivedFalseBackfill, foldBackfill('sessions-search-fold', DOMAIN)],
   // On the hub timeline (src/domains/hub): one line a day.
+  recap, // a month or year in review (recap.js)
   timeline: [{ type: 'session', label: 'Claude Code sessions', daily: {}, line: (g) => `Claude Code: ${g.count} session${g.count === 1 ? '' : 's'}` }],
 };

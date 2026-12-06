@@ -32,6 +32,7 @@ import {
 } from './lib.js';
 import { remember, forget, undoneMeals, foodsOf, memoryMessage, foodMemoryBackfill, foodKey, perUnitOf, scale, amountIn, parseQuantity } from '../food/memory.js';
 import { logVisit, logCooked } from '../food/index.js';
+import { recap } from './recap.js';
 
 const D = 'fitness';
 const GOALS_ID = 'goals';
@@ -1451,6 +1452,7 @@ export default {
   tools: [logMeal, logWorkout, logWeight, setGoals, getGoalsTool, daySummary, stats, searchTool, suggestWorkout, updateEntry, deleteEntry],
   backfills: [workoutFieldsBackfill, prBackfill, foldBackfill('fitness-search-fold', D), foodMemoryBackfill(D)],
   timeline: timelineEntries,
+  recap, // a month or year in review (recap.js)
   // Food memory (food_stats) is derived from meals, so an undo of meals updates it (src/core/changes.js).
   undone: undoneMeals,
 };

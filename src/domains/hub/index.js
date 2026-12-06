@@ -1,6 +1,6 @@
 // Hub: tools across every domain. A timeline of a date range, the people in the owner's life,
-// their lists, trips and occasions (lists.js), goals (goals.js), and the changes log with undo
-// (changes.js).
+// their lists, trips and occasions (lists.js), goals (goals.js), the changes log with undo
+// (changes.js), and a month or year in review from every domain's `recap` (recap.js).
 //
 // Stores nothing of its own: people are records of the 'people' domain (src/core/people.js),
 // lists and trips of the 'lists' domain (src/core/lists.js), goals of the 'goals' domain
@@ -16,6 +16,7 @@ import { clean, dayOf, timelineEntries, entryKey, itemEntries, fieldsOf, linesFo
 import { lists } from './lists.js';
 import { goals } from './goals.js';
 import { changes } from './changes.js';
+import { recap } from './recap.js';
 import { grantsBackfill } from '../../core/grants.js';
 
 /**
@@ -45,9 +46,10 @@ const timeline = defineTool({
   description:
     'Everything the owner did in a date range, across all domains, by day: meals out and cooked, shows and movies watched, ' +
     'workouts, weigh-ins, daily calories, books finished, places visited, Claude Code sessions. Use for "what did we do last weekend?", ' +
-    '"what did I do with Sam this month?" (with), "what did we do in Tokyo?" (trip), or a year in review (totals cover the whole range). Default: the last 7 days. ' +
+    '"what did I do with Sam this month?" (with), "what did we do in Tokyo?" (trip). Default: the last 7 days. ' +
     'Returns { since, until, totals (per kind, whole range), days: { "Sat 2026-11-29": [lines, in time order] }, more? }. ' +
-    'Days are listed newest first up to `limit` entries; `more` says which `until` gives earlier days. Details: the domain tools.',
+    'Days are listed newest first up to `limit` entries; `more` says which `until` gives earlier days. Details: the domain tools. ' +
+    'recap: a month or year in review instead ("how was my year"): per area a headline and highlights vs the period before, who they spent it with, trips, goals.',
   input: {
     since: { type: 'string', description: 'First day (YYYY-MM-DD, "yesterday", "N days ago"). Default: 6 days before until.' },
     until: { type: 'string', description: 'Last day, inclusive. Default today.' },
@@ -56,9 +58,11 @@ const timeline = defineTool({
     trip: { type: 'string', description: 'Only what is on this trip or occasion (name or id); the range defaults to its dates.' },
     domains: { type: ['array', 'string'], items: { type: 'string' }, description: 'Only these: food, media, fitness, books, places, sessions.' },
     limit: { type: 'integer', minimum: 1, maximum: 80, description: 'Entries listed (default 40); daily totals lines are extra.' },
+    recap: { type: 'string', description: '"2026", "2026-11", "this month", "last month", "this year", "last year", or "range" (since/until, up to a year).' },
   },
   readOnly: true,
   handler: async (args, ctx) => {
+    if (args.recap !== undefined) return recap(args, ctx);
     if (args.with && args.trip) throw new ToolError('Pass with or trip, not both.');
     const trip = args.trip ? await requireTrip(ctx, args.trip) : undefined;
     const ownRange = !trip || args.since || args.until || args.days;

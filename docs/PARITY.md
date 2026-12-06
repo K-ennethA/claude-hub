@@ -55,7 +55,7 @@ why owning your own data matters.
 | Warm-up and plate calculators | ⓒ |
 | Body measurements | ◐ body fat only; P7 measurements |
 | Progress photos | later (R2) |
-| Monthly report, year in review | P7 |
+| Monthly report, year in review | ✅ `hub_timeline {recap}` (with food, media, books and the rest) |
 | Training load and fatigue (Strava) | later |
 | Rest timer, watch app | — |
 
@@ -82,7 +82,7 @@ why owning your own data matters.
 | Custom lists, ranked | P5 |
 | Import from Goodreads and StoryGraph (custom shelves become tags) | P4 |
 | Stats: pages per year or month, by genre, length, mood; ratings spread | P7 |
-| Year in review | P7 |
+| Year in review | ✅ `hub_timeline {recap: "2026"}`, across every area |
 | Quotes and highlights | P7 (small) |
 | Reading streaks | P7 (small, `runs`) |
 | Share the reading list or a list with someone (view, or add to it) | ✅ `hub_lists` share, `/s/` page |
@@ -102,7 +102,7 @@ why owning your own data matters.
 | Import from Letterboxd (diary, rewatches, tags, ratings) | P4 |
 | Custom lists, ranked | P5 |
 | Stats: hours watched, ratings spread, by year or month | ◐ `media_stats`; P7 hours and spread |
-| Year in review | P7 |
+| Year in review | ✅ `hub_timeline {recap: "2026"}`, across every area |
 | Calendar of upcoming episodes, new-season alerts | later (TMDB), or ⓒ on request via web search |
 | Share the watchlist or a list with someone (view, or add and mark watched) | ✅ `hub_lists` share, `/s/` page |
 | Where to stream, "now on your services" alerts | later |
@@ -121,7 +121,7 @@ why owning your own data matters.
 | Natural-language search over your own places | ✅ ⓒ |
 | **Ranking by head-to-head comparison** into a 0–10 score | P8 |
 | Map of your places | P8 (map links on a `/food` page) |
-| Year recap | P7 |
+| Year recap | ✅ `hub_timeline {recap}`: visits, new places, top places and cuisines |
 | Share a list or a trip's places with someone (view, or suggest places) | ✅ `hub_lists` share, `/s/` page |
 | Friends' match score, feed | — |
 | Quick start: tap chains you've been to, with a rating and your usual order | ✅ `/food/intake` |
@@ -168,8 +168,8 @@ existing tools, computed in SQL, with budget cases:
   PRs, per-exercise series, weekly sets per muscle group, measurements.
 - Books stats (pages, genres, length, mood, ratings spread), quotes, reading streaks; media
   hours watched and ratings spread.
-- A month or year in review across every area (one tool or a `recap` argument on
-  `hub_timeline`).
+- A month or year in review across every area. Done: `recap` on `hub_timeline` (DATA-MODEL.md,
+  phase 7); the new numbers above join it through each domain's `recap` hook.
 
 **Phase 8: kitchen and restaurants (medium).**
 - Pantry quantities and expiry, added back to the list when used up.

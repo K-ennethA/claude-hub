@@ -26,6 +26,7 @@ import { goalsFor } from '../../core/goals.js';
 import { canonGenre, genreList, genreMatches, genreBackfill } from '../../core/genres.js';
 import { titleKey, splitBookRef, creatorChanges, seriesChanges, seriesOf, seriesPosition, nextInSeries, creatorsBackfill } from '../../core/works.js';
 import { loadShelves, tasteProfile, lovedCreatorOf, bookLabel, titleLabel } from '../../core/taste.js';
+import { recap } from './recap.js';
 
 export { titleKey };
 
@@ -723,5 +724,6 @@ export default {
     adaptationsBackfill,
   ],
   timeline: timelineEntries,
+  recap, // a month or year in review (recap.js)
   listable: ['book'], // what hub_lists can find by name to put on a list or a trip
 };

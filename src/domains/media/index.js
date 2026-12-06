@@ -35,6 +35,7 @@ import {
   resolveTitle, nameScore, canonGenre, toList, genreMatches, platformKey, parseDay, addDays, daysBetween,
   checkRating, checkYear, prune, progressKey, progressLabel, nextUp, normalizeName, AUTO_MATCH,
 } from './util.js';
+import { recap } from './recap.js';
 
 const D = 'media';
 const STATUSES = ['watchlist', 'watching', 'finished', 'dropped', 'paused'];
@@ -1388,5 +1389,6 @@ export default {
     titleKeysBackfill, genreBackfill('media-genres', D, 'title'), creatorsBackfill('media-creators', D, 'title', 'creators', (t) => roleOf(t.kind)),
   ],
   timeline: timelineEntries,
+  recap, // a month or year in review (recap.js)
   listable: ['title'], // what hub_lists can find by name to put on a list or a trip
 };

@@ -24,8 +24,8 @@ const BIG = /_recommend$|_stats$|^kitchen_meal_plan$|^kitchen_groceries$|^kitche
 // hub_goals and hub_changes list things and only write when asked to change one.
 const REPORTING_WRITES = new Set(['kitchen_save_deals', 'kitchen_groceries', 'hub_people', 'hub_lists', 'hub_goals', 'hub_changes']);
 
-function kindOf(tool) {
-  if (BIG.test(tool.name)) return 'big';
+function kindOf(tool, args = {}) {
+  if (BIG.test(tool.name) || args.recap) return 'big'; // a recap is a summary, like *_stats
   if (tool.annotations.readOnlyHint || REPORTING_WRITES.has(tool.name)) return 'read';
   return 'write';
 }
@@ -175,6 +175,9 @@ function cases(S) {
     ['hub_timeline', { with: 'Sam', days: 90 }, 'with Sam, 90 days'],
     ['hub_timeline', { domains: ['food', 'media'], days: 30, limit: 80 }, 'food and media, 30 days, limit 80'],
     ['hub_timeline', { trip: 'Tokyo' }, 'a trip'],
+    ['hub_timeline', { recap: '2026' }, 'recap, a year'],
+    ['hub_timeline', { recap: 'last month' }, 'recap, a month'],
+    ['hub_timeline', { recap: 'range', since: '2025-12-02', until: '2026-12-01' }, 'recap, 365 days'],
     ['hub_lists', {}],
     ['hub_lists', { name: 'Tokyo trip' }, 'a trip'],
     ['hub_lists', { name: 'comfort movies' }, 'a list'],
@@ -219,7 +222,7 @@ test('every tool stays inside its budgets with three years of history', { timeou
   for (const [name, args, variant = ''] of all) {
     if (only && !only.some((p) => name.startsWith(p))) continue;
     const tool = TOOLS.get(name);
-    const kind = kindOf(tool);
+    const kind = kindOf(tool, args);
     const q0 = ctx.queries();
     const r0 = ctx.rows();
     const t0 = performance.now();
