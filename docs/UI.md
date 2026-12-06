@@ -64,10 +64,14 @@ titles you've seen" onboarding steps of StoryGraph, Goodreads, Letterboxd and TV
   `seen before hub`. A rating on its own counts as read or seen. No watch is logged for movies or
   shows: only real viewings go in the watch history.
 
-**Shared page**, as in Bring! and OurGroceries share links:
-- No account and no jargon. It opens with tonight's meal, then the week, then the list
+**Shared pages**, as in Bring! and OurGroceries share links:
+- No account and no jargon. The kitchen's opens with tonight's meal, then the week, then the list
   grouped by section with large checkboxes, then a plain "Ask for a change" box.
-- Owner-only things (ratings, pantry, deals overview, sharing) are not shown.
+- A watchlist, reading list, list or trip link shows just that, with one add box on an edit
+  link (and "Watched it" on the watchlist), and a line saying what the link allows.
+- Owner-only things (ratings, notes, people, pantry, deals overview, sharing) are not shown.
+- The owner sees what was changed through each link, with an Undo button per change, under
+  Sharing on the kitchen page and on the settings page.
 
 **General mobile**:
 - On phones the page links sit in a bar at the bottom, within thumb reach. On wide screens

@@ -10,6 +10,7 @@ const ICON = {
   book: '<path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v15H6.5A1.5 1.5 0 0 0 5 19.5z"/><path d="M5 19.5A1.5 1.5 0 0 0 6.5 21H19"/>',
   pot: '<path d="M4 10h16v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z"/><path d="M2 10h20M9 6.5c0-1.4 1.3-2.5 3-2.5s3 1.1 3 2.5"/>',
   sliders: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
+  list: '<path d="M9 6h11M9 12h11M9 18h11"/><path d="M4.5 6h.01M4.5 12h.01M4.5 18h.01"/>',
 };
 const icon = (name) => `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${ICON[name]}</svg>`;
 
@@ -240,10 +241,10 @@ export function appPage(title, active, body, status = 200) {
   return new Response(html, { status, headers: HEADERS });
 }
 
-/** A page for someone the owner shared something with: no owner nav, no links into the hub. */
-export function sharedShell(title, body, status = 200) {
+/** A page for someone the owner shared something with: no owner nav, no links into the hub. `ico`: tv, book, pot or list. */
+export function sharedShell(title, body, status = 200, ico = 'pot') {
   const html = `<!doctype html><html lang="en"><head>${HEAD}<title>${esc(title)}</title><style>${CSS}</style></head>
-<body><header class="top"><div class="in"><span class="brand">${icon('pot')} ${esc(title)}</span></div></header><main>${body}</main></body></html>`;
+<body><header class="top"><div class="in"><span class="brand">${icon(ICON[ico] ? ico : 'pot')} ${esc(title)}</span></div></header><main>${body}</main></body></html>`;
   return new Response(html, { status, headers: HEADERS });
 }
 

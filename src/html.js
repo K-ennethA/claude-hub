@@ -41,7 +41,8 @@ export function page(title, body) {
 export function htmlResponse(title, body, status = 200, headers = {}) {
   return new Response(page(title, body), {
     status,
-    headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', ...headers },
+    // DENY: no other site may frame these pages (clickjacking on revoke, undo and sign-in).
+    headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY', ...headers },
   });
 }
 

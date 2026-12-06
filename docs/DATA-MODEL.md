@@ -501,10 +501,39 @@ Each phase is shippable on its own and leaves every hub working.
   tool beyond the five planned, since goals are a different shape from lists, and `hub_link` was not needed: `hub_lists`
   adds and removes `part_of` and `in_list` links, and people's links are edited through the logging tools.
 
-**Phase 6: sharing and history (medium)**
-- `changes` log, "undo that", and "what changed through this link".
-- Share links become general grants: a watchlist, a reading list, a list or a trip, view or edit.
-- Migration `0008_changes.sql`.
+**Phase 6: sharing and history (medium). Done.**
+- `changes` (migration `0008_changes.sql`, `src/core/changes.js`): one row per record or link written, in the same
+  batch as the write (`Store`), so logging adds no query and no rows to the Worker; the `before` is taken by a
+  subquery inside that statement. A `tx` groups the rows of one tool call or page action (`Store.forCall`, called by
+  `runTool`), with the `actor` (`claude`, `web`, an API device, or `grant:<id>`) and `tool`. Ops: `put` and `remove`
+  (the record before, with its links for a remove), `link` (the link before, and after), `unlink` and `move` (the
+  links removed or copied). Backfills and "last opened" stamps are not logged. Kept 90 days (`CHANGES_KEEP_DAYS`)
+  and at most 10,000 rows, pruned oldest first in the background at most hourly.
+- Undo: `hub_changes` {undo: "last" or an id}. Set-based SQL over the change's own rows, in one batch: records it
+  wrote go back to their first `before` (deleted if new), records it deleted come back with their links, links it
+  made are removed and links it removed or changed are put back where both ends exist. Four reads plus that batch,
+  whatever the size (a place deleted with 180 visits returns no rows). The undo is itself a change (`undo` = the tx),
+  so undoing it redoes. Refused when a record it touched changed since (undo newest first; later changes that were
+  undone do not block), when already undone, when it revoked a share link, or when older than the log keeps whole.
+- "What changed through this link": `hub_changes` {by: "Mom"} and, with Undo buttons, the settings page and the
+  kitchen page's Sharing section. Answers group a change's rows by kind ("removed place X; removed visit X (+15 more
+  visits)"), one line per change.
+- Grants (`src/core/grants.js`): `grant` records in `shares` {name, hash, scope, target?, can_edit, last_used?},
+  linked `shared_with` the person. Scopes: `kitchen` (meal plan and groceries), `watchlist`, `reading`, `list` and
+  `trip` (a trip or occasion; both with `target`). Made and revoked with `hub_lists` {share: {with, edit}, unshare}
+  (`name` "watchlist", "reading list" or "kitchen" for the built-in scopes) and on the settings page. Each scope has
+  one guest page at `/s/<token>` showing only its own items and fields; edit links add (and tick groceries, mark a
+  watchlist title watched) through the owner's own tools, logged as `grant:<id>`. Old kitchen `link` records are
+  read as kitchen grants and turned into grants with the same id and hash (`hub-share-grants`), so sent links work.
+- Security: 24 random bytes per token, only a SHA-256 kept, compared in constant time against every grant;
+  revoking deletes the grant (next request fails); every action re-checks its scope (a list or trip comes from
+  the grant, never the form); guests see fixed error messages; Origin check on every POST, 4 KB bodies, capped
+  text, 60 changes an hour per link; `X-Frame-Options: DENY`, `Referrer-Policy: same-origin`, `no-store`.
+- Different from the plan: a `hub_changes` tool for history and undo instead of an `undo` argument on each write
+  tool (a change can span domains and tools, and one small tool costs less context than an argument on twenty);
+  `changes` also has `tx`, `tool`, `after` (for links) and `undo`, and the actor index is (actor, seq); ops are
+  `put`/`remove`/`link`/`unlink`/`move` (no `patch`: a patch is a put). Scopes are kitchen, watchlist, reading,
+  list and trip rather than "a record or a domain": each needs its own page and its own safe edits anyway.
 
 **Later, opt-in:** photo attachments (R2), live USDA and barcode lookups, sharing between hubs.
 

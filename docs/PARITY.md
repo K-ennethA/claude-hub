@@ -13,7 +13,8 @@ What we aim to match, and what we don't:
 - **Big external databases** (posters, episode air dates, where-to-stream, barcodes): later and
   opt-in, because they need outside services and keys (section 6 of DATA-MODEL.md, "Later").
 - **Social feeds, leaderboards, public reviews**: not a goal for a private hub. Showing a list or
-  plan to chosen people is, through grants (phase 6).
+  plan to chosen people is, through share links (grants, phase 6): view or add, every change
+  theirs in the hub's history and undoable.
 - **Live in-workout UI** (rest timers, watch apps): not Claude's medium.
 
 Key: ✅ done · ◐ partly · ✗ missing · P3–P8 planned phase · ⓒ Claude does it · later = opt-in
@@ -84,6 +85,7 @@ why owning your own data matters.
 | Year in review | P7 |
 | Quotes and highlights | P7 (small) |
 | Reading streaks | P7 (small, `runs`) |
+| Share the reading list or a list with someone (view, or add to it) | ✅ `hub_lists` share, `/s/` page |
 | Buddy reads, clubs, reviews feed | — |
 
 ## Movies and TV (Letterboxd, Trakt, Serializd, JustWatch)
@@ -102,6 +104,7 @@ why owning your own data matters.
 | Stats: hours watched, ratings spread, by year or month | ◐ `media_stats`; P7 hours and spread |
 | Year in review | P7 |
 | Calendar of upcoming episodes, new-season alerts | later (TMDB), or ⓒ on request via web search |
+| Share the watchlist or a list with someone (view, or add and mark watched) | ✅ `hub_lists` share, `/s/` page |
 | Where to stream, "now on your services" alerts | later |
 | Top directors and actors | later (needs credits) |
 | Owned media | P7 (small: a tag or list) |
@@ -119,6 +122,7 @@ why owning your own data matters.
 | **Ranking by head-to-head comparison** into a 0–10 score | P8 |
 | Map of your places | P8 (map links on a `/food` page) |
 | Year recap | P7 |
+| Share a list or a trip's places with someone (view, or suggest places) | ✅ `hub_lists` share, `/s/` page |
 | Friends' match score, feed | — |
 
 ## Recipes, meal planning and groceries (Paprika, AnyList, Plan to Eat, Flipp)
@@ -129,7 +133,7 @@ why owning your own data matters.
 | Recipe import from a web page, social post or cookbook photo | ⓒ Claude reads it, then `food_save_recipe` |
 | Meal-plan calendar | ✅ |
 | Grocery list from the plan, merged, pantry staples skipped | ✅ |
-| Aisle-sorted list, shared live with the household | ✅ `/kitchen`, share links |
+| Aisle-sorted list, shared live with the household | ✅ `/kitchen`, share links; what they changed is listed and undoable |
 | Weekly ads matched to the list and recipes | ✅ |
 | Recipe scaling | ◐ servings stored; ⓒ scales on request; P8 scale in the plan and list |
 | **Pantry with quantities and expiry**, back on the list when out | P8 |

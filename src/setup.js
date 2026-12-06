@@ -1,6 +1,7 @@
 // The hub's own pages:
 //   /        a plain "this hub is running" page (says nothing about the owner or the data)
-//   /setup   the owner's settings: connect Claude, time zone, API keys. Signed in with the
+//   /setup   the owner's settings: connect Claude, time zone, API keys, share links (with what
+//            was changed through each, and Undo). Signed in with the
 //            owner passphrase (the OWNER_PASSPHRASE secret, asked for by the Deploy button).
 //
 // No passphrase set = the hub is unclaimed and only shows how to set one. Nobody can claim a
@@ -22,6 +23,12 @@ import {
 } from './core/hub.js';
 import { updateStatus, normalizeRepoUrl } from './core/updates.js';
 import { UPSTREAM } from './version.js';
+import { toolContext } from './core/context.js';
+import { ToolError } from './core/tools.js';
+import { createGrant, revokeGrants, SCOPES } from './core/grants.js';
+import { undoChange } from './core/changes.js';
+import { loadGroups } from './core/lists.js';
+import { grantsWithHistory, grantWhat, historyHtml, grantMeta, grantPowers } from './app/shares.js';
 
 const MIN_PASSPHRASE = 12;
 
@@ -102,7 +109,45 @@ ${line}
 </form>`;
 }
 
-async function dashboard(env, origin, { newKey, fetchImpl } = {}) {
+/** What a new link can share: the built-in scopes, then each list, trip and occasion. */
+function shareChoices(groups) {
+  const own = Object.entries(SCOPES).filter(([, s]) => !s.target).map(([k, s]) => [k, s.label]);
+  const of = (types, scope) => groups.filter((g) => types.includes(g.type)).map((g) => [`${scope}:${g.id}`, `${g.name} (${g.type})`]);
+  return [...own, ...of(['list'], 'list'), ...of(['trip', 'occasion'], 'trip')];
+}
+
+/** Share links: each with what it shares, what was changed through it (with Undo), and Revoke. */
+async function sharingSection(env, origin, made) {
+  const ctx = await toolContext(env, 'web');
+  const [{ grants, history, targets }, groups] = await Promise.all([grantsWithHistory(ctx), loadGroups(ctx.store)]);
+  const row = (g) => `<li><b>${esc(g.name)}</b>: ${esc(grantWhat(g, targets))} <span class="muted">(${esc(grantMeta(g))})</span>
+<form class="inline" method="post" action="/setup" onsubmit="return confirm('Revoke this link? It stops working right away.')"><input type="hidden" name="action" value="share_revoke"><input type="hidden" name="id" value="${esc(g.id)}"><button aria-label="Revoke the link for ${esc(g.name)}">Revoke</button></form>
+${historyHtml(history.get(`grant:${g.id}`))}</li>`;
+  return `<h2 id="sharing">5. Share links</h2>
+<p class="muted">A private link shows one thing (the meal plan and grocery list, the watchlist, the reading list, one list or one trip) to someone without an account, and nothing else in your hub. An edit link lets them add to it; what they change is listed under the link, with Undo. Claude can make them too: "share my comfort movies list with Mom".</p>
+${made ? `<div class="box ok"><p><b>Link for ${esc(made.grant.name)}</b>: they can ${esc(grantPowers(made.grant))}. Copy it now: it is shown only once.</p>${copyField('share-url', `${origin}/s/${made.token}`)}</div>` : ''}
+${grants.length ? `<ul>${grants.map(row).join('')}</ul>` : '<p class="muted">No share links.</p>'}
+<form method="post" action="/setup">
+  <input type="hidden" name="action" value="share_create">
+  <label for="sh-what">Share</label>
+  <select id="sh-what" name="what">${shareChoices(groups).map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('')}</select>
+  <label for="sh-name">With</label>
+  <input type="text" id="sh-name" name="name" maxlength="40" required placeholder="Mom">
+  <p><label><input type="checkbox" name="can_edit" value="1"> They can add to it</label></p>
+  <button>Make a link</button>
+</form>`;
+}
+
+/** The new link's scope and target from the form's `what`, or a ToolError. */
+async function shareTarget(ctx, what) {
+  if (SCOPES[what] && !SCOPES[what].target) return { scope: what };
+  const m = /^(list|trip):(.+)$/.exec(what);
+  const g = m && (await loadGroups(ctx.store)).find((x) => x.id === m[2]);
+  if (!g) throw new ToolError('That list or trip is gone.');
+  return { scope: m[1], target: g };
+}
+
+async function dashboard(env, origin, { newKey, newGrant, fetchImpl } = {}) {
   const settings = await getSettings(env.DB);
   const tz = timeZoneOf(settings, env);
   const tzSource = validTimeZone(settings.timezone) ? 'chosen here' : validTimeZone(env.TIMEZONE) ? 'from the TIMEZONE setting' : 'default';
@@ -156,6 +201,8 @@ ${keyRows}
 ${env.HUB_API_KEY ? '<p class="muted">This hub also has a <code>HUB_API_KEY</code> secret set in Cloudflare. It keeps working until you remove it there.</p>' : ''}
 
 ${updatesSection(updates)}
+
+${await sharingSection(env, origin, newGrant)}
 
 <h2>Sign out</h2>
 <form method="post" action="/setup"><input type="hidden" name="action" value="logout"><button>Sign out</button></form>
@@ -246,6 +293,22 @@ export async function handleSetup(request, env, { wrongPassDelayMs = 1500, fetch
   if (action === 'revoke_key') {
     await revokeKey(env.DB, form.get('id'));
     return redirect('/setup');
+  }
+  if (action === 'share_create' || action === 'share_revoke' || action === 'change_undo') {
+    const ctx = await toolContext(env, 'web');
+    try {
+      if (action === 'share_create') {
+        const where = await shareTarget(ctx, String(form.get('what') || ''));
+        const made = await createGrant(ctx, { name: form.get('name'), ...where, canEdit: form.get('can_edit') === '1' });
+        return dashboard(env, origin, { fetchImpl, newGrant: made });
+      }
+      if (action === 'share_revoke') await revokeGrants(ctx, [String(form.get('id') || '')]);
+      else await undoChange(ctx.store.forCall('undo'), String(form.get('id') || ''));
+      return redirect('/setup#sharing');
+    } catch (err) {
+      if (!(err instanceof ToolError)) throw err;
+      return htmlResponse('Could not do that', `<h1>Could not do that</h1><p>${esc(err.message)}</p><p><a href="/setup#sharing">Back</a></p>`, 400);
+    }
   }
   return new Response('Unknown action', { status: 400 });
 }

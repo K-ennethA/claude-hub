@@ -22,7 +22,8 @@ Your personal data hub for Claude. Talk to Claude from your phone or any machine
 - **Quick add:** `/books/intake` and `/media/intake` list about 100 well-known books and 100 movies and shows by genre. Tap what you've read or seen (recently or a while ago), rate it, or add it to your list, and save once. A fast way to give recommendations something to go on.
 - **People and a timeline:** say who you were with ("dinner with Sam and Alex") or who recommended something, and the hub remembers them as people. `hub_timeline` shows everything you logged over some days, across fitness, food, shows, books and sessions, optionally only what you did with one person; `hub_people` lists who you spend time with and what they recommended.
 - **Trips, lists and goals:** say a meal, watch or workout was "on the Tokyo trip" (or for "Mom's 60th") and it is linked to it; `hub_lists` shows a trip day by day, suggests other things logged during its dates, and keeps ranked lists of anything (movies, books, places, recipes) with a note per item. `hub_goals` sets goals for books (count or pages), cooking, workouts (count or minutes) and weight (with milestones), and reports whether you are ahead or behind pace.
-- **Sharing the kitchen:** from `/kitchen` you can make a private link (`/s/...`) for someone in your household. It shows the meal plan and grocery list, can let them tick off and add items, and lets them send you requests. Nothing else in the hub is visible through it, only a hash of the link is stored, and you can revoke it any time.
+- **Sharing:** ask Claude ("share my comfort movies list with Mom, she can add to it") or use the settings or kitchen page to make a private link (`/s/...`) to the meal plan and grocery list, the watchlist, the reading list, one list or one trip. It shows only that, can let them add to it (tick off groceries, add titles, books or places), and the kitchen link takes requests. Only a hash of the link is stored, and you can revoke it any time.
+- **History and undo:** every change is recorded with who made it (you through Claude or the pages, or someone through a share link), kept 90 days. Ask "what did Mom change?" or "undo that", even for a deletion with everything that went with it.
 - **Sign-in:** the Claude connector uses OAuth with your owner passphrase. Shortcuts and the hook use API keys made on the hub's settings page.
 - **Yours alone:** every person runs their own hub in their own Cloudflare account, so nobody else (including whoever wrote this code) can see the data.
 
@@ -48,10 +49,10 @@ For a guided version for friends and family, host the one-page guide in `site/` 
 | Path | What |
 |---|---|
 | `src/index.js` | Routes, OAuth consent page, API-key API |
-| `src/setup.js` | The owner's settings page: connect Claude, time zone, API keys |
-| `src/app/` | The owner's pages: shows and movies, books, kitchen (meal plan, groceries, deals, recipes, pantry, requests, sharing), and the shared page at `/s/<link>` |
+| `src/setup.js` | The owner's settings page: connect Claude, time zone, API keys, share links |
+| `src/app/` | The owner's pages: shows and movies, books, kitchen (meal plan, groceries, deals, recipes, pantry, requests, sharing), and the pages seen through share links at `/s/<link>` |
 | `src/mcp.js` | Stateless MCP over HTTP (tools only) |
-| `src/core/` | Storage (`store.js`), search, tools, tables created on first use (`schema.js`), keys and settings (`hub.js`) |
+| `src/core/` | Storage (`store.js`), search, tools, tables created on first use (`schema.js`), keys and settings (`hub.js`), the change log and undo (`changes.js`), share links (`grants.js`) |
 | `src/domains/<name>/` | One folder per domain: tools and tests |
 | `hooks/` | Claude Code session hook and its installer |
 | `site/` | The static sign-up guide (no server, no data) |

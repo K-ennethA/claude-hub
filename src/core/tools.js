@@ -58,9 +58,14 @@ export function validateArgs(tool, args) {
   }
 }
 
+/**
+ * Validates and runs a tool. Its writes share one `tx` in the changes log (Store.forCall), so
+ * "undo that" undoes the whole call, and the log says which tool made them.
+ */
 export async function runTool(tool, args, ctx) {
   validateArgs(tool, args ?? {});
-  return tool.handler(args ?? {}, ctx);
+  const store = ctx.store?.forCall ? ctx.store.forCall(tool.name) : ctx.store;
+  return tool.handler(args ?? {}, { ...ctx, store });
 }
 
 /** Today's date (YYYY-MM-DD) in the owner's time zone. */

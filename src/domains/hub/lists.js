@@ -8,7 +8,12 @@
 // Reads: the lists catalog (one query), then for a list its items in order and a count; for a
 // trip what is on it (one related() query), totals (linkCounts), and the records in its dates
 // that are not on it yet (timeline() with `unlinked`), plus live names and people for the lines.
+//
+// Sharing (src/core/grants.js) is here too, rather than in a tool of its own: `share` makes a
+// private link to a list or trip, or to the watchlist, reading list or kitchen by those names;
+// `unshare` revokes. What was changed through a link is in hub_changes.
 import { defineTool, ToolError } from '../../core/tools.js';
+import { createGrant, listGrants, revokeGrants, grantsFor, grantLine, grantPowers, SCOPES } from '../../core/grants.js';
 import { LISTS, KINDS, DATED, loadGroups, matchGroup, ambiguous, newGroup, datedKind, groupKey, relFor } from '../../core/lists.js';
 import { fold } from '../../core/search.js';
 import { parseDay } from '../media/util.js';
@@ -116,7 +121,9 @@ function findCurrent(cur, p) {
 // ---------------------------------------------------------------- reading
 
 async function overview(ctx, kind, limit) {
-  const [all, counts] = await Promise.all([loadGroups(ctx.store, kind ? [kind] : KINDS), ctx.store.linkCounts(LISTS, { by: ['id'] })]);
+  const [groups, counts, grants] = await Promise.all([loadGroups(ctx.store), ctx.store.linkCounts(LISTS, { by: ['id'] }), listGrants(ctx.store)]);
+  const all = kind ? groups.filter((g) => g.type === kind) : groups;
+  const names = new Map(groups.map((g) => [g.id, g.name]));
   const n = new Map(counts.map((c) => [c.id, c.count]));
   const out = {};
   const more = [];
@@ -129,21 +136,30 @@ async function overview(ctx, kind, limit) {
   }
   return clean({
     ...out,
+    shared: grants.map((g) => grantLine(g, names.get(g.target))),
     more: more.length ? `${more.join('; ')}. Pass kind and a bigger limit for more.` : undefined,
     note: all.length ? 'Pass name to see one with what is on it.' : 'No lists, trips or occasions yet. Start one with name (and kind, or date for a trip), or with the list / trip argument of the logging tools.',
   });
 }
 
+/** Who a list or trip is shared with: "Mom: can edit, last opened ...". */
+async function sharedWith(ctx, g) {
+  const lines = (await listGrants(ctx.store)).filter((x) => x.target === g.id).map((x) => grantLine(x, g.name, { what: false }));
+  return lines.length ? lines : undefined;
+}
+
 async function showList(ctx, g, limit) {
-  const [items, counts] = await Promise.all([
+  const [items, counts, shared] = await Promise.all([
     ctx.store.related(LISTS, g.id, { dir: 'in', rel: 'in_list', order: 'position', fields: ITEM_FIELDS, limit }),
     ctx.store.linkCounts(LISTS, { ids: [g.id], rel: 'in_list' }),
+    sharedWith(ctx, g),
   ]);
   const count = counts[0]?.count || 0;
   return clean({
     list: groupView(g),
     count,
     items: items.map((r, i) => `${i + 1}. ${itemLine(r)}${r.link?.note ? ` - ${r.link.note}` : ''}`),
+    shared_with: shared,
     more: count > items.length ? `showing ${items.length} of ${count}; pass limit (up to ${MAX_LIST}) for more` : undefined,
     note: count ? undefined : 'Empty: add things with add (names of titles, books, places, recipes).',
   });
@@ -157,11 +173,12 @@ async function showTrip(ctx, g, limit) {
   const fields = [...new Set([...fieldsOf(items), ...ITEM_FIELDS])];
   const range = tripRange(g);
   const unlinked = { rel: 'part_of', to: [LISTS, g.id] };
-  const [linked, counts, suggested, notOn] = await Promise.all([
+  const [linked, counts, suggested, notOn, shared] = await Promise.all([
     ctx.store.related(LISTS, g.id, { dir: 'in', rel: 'part_of', fields, limit: limit + 1 }),
     ctx.store.linkCounts(LISTS, { ids: [g.id], rel: 'part_of', by: ['domain', 'type'] }),
     range ? ctx.store.timeline({ kinds: suggestKinds(entries), ...range, unlinked, fields, limit: SUGGEST_SHOWN }) : [],
     range ? ctx.store.timelineTotals({ kinds: suggestKinds(entries), ...range, unlinked }) : [],
+    sharedWith(ctx, g),
   ]);
   // Totals of what happened on it; what is for it (places, books) is listed under for_it.
   const totals = {};
@@ -184,6 +201,7 @@ async function showTrip(ctx, g, limit) {
     totals,
     days: byDay(onIt),
     for_it: things.map(itemLine),
+    shared_with: shared,
     more: total > shown.length ? `showing ${shown.length} of ${total}; hub_timeline {trip: "${g.name}"} lists them all by day` : undefined,
     suggested: notOnCount
       ? {
@@ -208,7 +226,9 @@ export const lists = defineTool({
     'what is for it (places, books, titles), and `suggested`: things logged in its dates that are not on it yet (offer them; add_suggested adds them). ' +
     'With name and changes: starts it if new (kind, or dates for a trip), renames, sets dates/place/description, adds or removes items ' +
     '(names of titles, books, places, recipes or dishes; "book: Dune" when a name is both; "domain:id" for anything else), reorders (move), or deletes it. ' +
-    'Logging tools add to trips and lists themselves (their trip / list arguments).',
+    'Logging tools add to trips and lists themselves (their trip / list arguments). ' +
+    'share: {with: "Mom", edit?} makes a private link to it for someone, shown once in the answer; name may also be "watchlist", "reading list" or "kitchen" (meal plan and grocery list). ' +
+    'View links only see it; edit links can add to it (and tick groceries, mark watchlist titles watched). unshare: who (or "all") revokes. hub_changes {by} shows what a link changed.',
   input: {
     name: { type: 'string', description: 'A list, trip or occasion (name or id). Omit to see them all.' },
     kind: { type: 'string', enum: KINDS, description: 'For a new one (default: from the name and dates), or to see only these.' },
@@ -226,17 +246,28 @@ export const lists = defineTool({
     },
     add_suggested: { type: 'boolean', description: 'Trip/occasion: put everything logged in its dates on it.' },
     delete: { type: 'boolean', description: 'Delete the list, trip or occasion itself (what was on it stays in the hub).' },
+    share: {
+      type: 'object',
+      properties: { with: { type: 'string' }, edit: { type: 'boolean' } },
+      description: 'Make a private link: {with: who it is for, edit: true to let them add (default view only)}.',
+    },
+    unshare: { type: 'string', description: 'Revoke the links to it for this person (or a link id, or "all").' },
     limit: { type: 'integer', minimum: 1, maximum: MAX_LIST, description: 'Items or lines shown (default 25; 20 per kind without name).' },
   },
   handler: async (args, ctx) => {
     const editing = ['date', 'end_date', 'place', 'description', 'rename', 'add', 'remove', 'move', 'add_suggested', 'delete'].filter((k) => args[k] !== undefined && args[k] !== false);
+    const sharing = args.share !== undefined || args.unshare !== undefined;
     if (!args.name) {
-      if (editing.length) throw new ToolError('Pass name: the list, trip or occasion to change.');
+      if (editing.length || sharing) throw new ToolError('Pass name: the list, trip or occasion to change.');
       return overview(ctx, args.kind, args.limit ?? 20);
     }
+    if (sharing && editing.length) throw new ToolError('Share or unshare in a call of its own.');
     const all = await loadGroups(ctx.store);
     const m = matchGroup(args.kind ? all.filter((g) => g.type === args.kind) : all, args.name);
     if (m.candidates) throw ambiguous(args.name, m.candidates);
+    const builtin = m.group ? undefined : builtinScope(args.name);
+    if (sharing) return share(ctx, m.group, builtin, args);
+    if (builtin) throw new ToolError(`The ${SCOPES[builtin].label} is not a list here: hub_lists only shares it (share / unshare). Its own tools show and change it.`);
     let g = m.group;
     const created = !g;
     if (created) {
@@ -355,4 +386,45 @@ async function edit(ctx, g, all, args, created) {
     added_suggested: linkedSuggested,
     more_suggested: linkedSuggested === SUGGEST_LINKED ? 'There may be more: call again with add_suggested.' : undefined,
   });
+}
+
+// ---------------------------------------------------------------- sharing
+
+// Names that mean something shared that is not a list record.
+const BUILTIN = [
+  [/^(my |our |the )?(watch ?list|shows and movies to watch)$/i, 'watchlist'],
+  [/^(my |our |the )?(reading list|to[- ]read( list)?|books to read|tbr)$/i, 'reading'],
+  [/^(my |our |the )?(kitchen|meal plan|meal plan (and|&) (grocery list|groceries)|grocery list|groceries|shopping list)$/i, 'kitchen'],
+];
+
+/** The scope a name means when it is not a list, trip or occasion: watchlist, reading or kitchen. */
+export function builtinScope(name) {
+  const n = String(name ?? '').trim().replace(/\s+/g, ' ');
+  return BUILTIN.find(([re]) => re.test(n))?.[1];
+}
+
+/** share / unshare: a private link to a list, trip or occasion (`g`), or to a built-in scope. */
+async function share(ctx, g, scope, args) {
+  if (!g && !scope) throw new ToolError(`No list, trip or occasion called "${args.name}". To share the watchlist, reading list or meal plan, use those names.`);
+  const s = g ? (g.type === 'list' ? 'list' : 'trip') : scope;
+  const what = g ? `${g.name} (${g.type})` : `the ${SCOPES[s].label}`;
+  const mine = (await listGrants(ctx.store)).filter((x) => x.scope === s && (!g || x.target === g.id));
+  if (args.unshare !== undefined) {
+    const who = String(args.unshare).trim();
+    const found = /^all$/i.test(who) ? mine : grantsFor(mine, who);
+    if (!found.length) throw new ToolError(`No link to ${what} for "${who}".${mine.length ? ` Links: ${mine.map((x) => x.name).join(', ')}.` : ''}`);
+    await revokeGrants(ctx, found.map((x) => x.id));
+    return { revoked: found.map((x) => `${x.name}'s link to ${what}`), note: 'They stop working right away.' };
+  }
+  const who = String(args.share?.with ?? '').trim();
+  if (!who) throw new ToolError('share needs with: who the link is for, e.g. {with: "Mom"}.');
+  const { grant, token } = await createGrant(ctx, { name: who, scope: s, target: g, canEdit: args.share.edit === true });
+  return {
+    shared: `${what} with ${grant.name}: they can ${grantPowers(grant)}`,
+    link: `${ctx.origin || ''}/s/${token}`,
+    note:
+      `Shown only this once: give the link to ${grant.name} privately (anyone with it can open it, no sign-in).` +
+      `${ctx.origin ? '' : ' It goes after your hub\'s address.'} Revoke it with unshare; hub_changes {by: "${grant.name}"} shows what they change.`,
+    others: mine.length ? mine.map((x) => grantLine(x, g?.name)) : undefined,
+  };
 }
