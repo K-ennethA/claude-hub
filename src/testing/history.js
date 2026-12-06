@@ -581,6 +581,51 @@ function people(med, fd) {
   ];
 }
 
+// ======================================================================= lists, trips and goals
+// Made after the backfills, from what is already there, without random numbers (so the rest of
+// the seed stays the same): two past trips with part of what happened on them linked (the rest
+// is what hub_lists suggests), a planned trip, an occasion, three lists and a few goals.
+async function occasions(store) {
+  const kinds = [['food', 'visit'], ['food', 'cook'], ['media', 'watch'], ['fitness', 'workout']];
+  const during = (since, until) => store.timeline({ kinds, since, until, fields: [], limit: 200 });
+  const put = [];
+  const link = [];
+  const on = (recs, to, every = 1) => recs.forEach((r, i) => { if (i % every === 0) link.push({ from: [r.domain, r.id], rel: 'part_of', to: ['lists', to] }); });
+  put.push({ id: 'tr_tokyo', type: 'trip', name: 'Tokyo trip', aliases: ['Japan'], date: '2026-04-02', end_date: '2026-04-11', place: 'Tokyo' });
+  on(await during('2026-04-02', '2026-04-11'), 'tr_tokyo', 2);
+  put.push({ id: 'tr_portland-weekend', type: 'trip', name: 'Portland weekend', aliases: [], date: '2025-08-15', end_date: '2025-08-17', place: 'Portland' });
+  on(await during('2025-08-15', '2025-08-17'), 'tr_portland-weekend');
+  const [bday] = await store.list('food', { type: 'visit', since: '2026-06-01', order: { by: 'when', desc: false }, fields: [], limit: 1 });
+  put.push({ id: 'oc_moms-60th', type: 'occasion', name: "Mom's 60th", aliases: [], date: bday.date, end_date: bday.date });
+  link.push({ from: ['food', bday.id], rel: 'part_of', to: ['lists', 'oc_moms-60th'] });
+  put.push({ id: 'tr_lisbon', type: 'trip', name: 'Lisbon trip', aliases: [], date: '2027-03-10', end_date: '2027-03-20', place: 'Lisbon' });
+  const [book] = await store.list('books', { type: 'book', where: { status: 'to_read' }, order: { by: 'id', desc: false }, fields: [], limit: 1 });
+  link.push({ from: ['books', book.id], rel: 'part_of', to: ['lists', 'tr_lisbon'] });
+
+  const list = (id, name, recs, domain, { description, ranked = 0, notes = {} } = {}) => {
+    put.push({ id, type: 'list', name, aliases: [], ...(description ? { description } : {}) });
+    recs.forEach((r, i) => link.push({ from: [domain, r.id], rel: 'in_list', to: ['lists', id], position: i < ranked ? i + 1 : undefined, data: notes[i] ? { note: notes[i] } : undefined }));
+  };
+  const comfort = await store.list('media', { type: 'title', where: { kind: 'movie', status: 'finished', rating: { gte: 8 } }, order: { by: 'id', desc: false }, fields: ['name'], limit: 12 });
+  const dateNight = await store.list('food', { type: 'place', where: { status: 'visited' }, order: { by: 'visit_count' }, fields: ['name'], limit: 8 });
+  list('li_comfort-movies', 'Comfort movies', comfort, 'media', { ranked: 5, notes: { 0: 'the one for sick days' } });
+  list('li_date-night', 'Date night', dateNight, 'food', { description: 'places for the two of us' });
+  list('li_books-to-gift', 'Books to gift', await store.list('books', { type: 'book', where: { status: 'finished', rating: { gte: 8 } }, order: { by: 'id', desc: false }, fields: [], limit: 5 }), 'books', { notes: { 0: 'for Dad', 2: 'for Sam' } });
+  await store.commit({ put: { lists: put }, link });
+  const samples = { listMovie: comfort[3].name, listPlace: dateNight[2].name };
+
+  // Goals. Workouts per week (4) and the target weight (178 lb) are already fitness settings.
+  await store.putMany('goals', [
+    { id: 'go_books_finished_year', type: 'goal', metric: 'books_finished', of: { domain: 'books', type: 'book' }, when: 'finished_date', period: 'year', target: 24, since: '2026-01-01' },
+    { id: 'go_books_finished_year_pages', type: 'goal', metric: 'books_finished', of: { domain: 'books', type: 'book' }, when: 'finished_date', period: 'year', target: 8000, measure: 'pages', since: '2026-01-01' },
+    { id: 'go_meals_cooked_week', type: 'goal', metric: 'meals_cooked', of: { domain: 'food', type: 'cook' }, period: 'week', target: 3, since: '2026-01-01' },
+    { id: 'go_workouts_week_run', type: 'goal', metric: 'workouts', of: { domain: 'fitness', type: 'workout' }, period: 'week', target: 2, kind: 'run', since: '2026-01-01' },
+    { id: 'go_workouts_month_minutes', type: 'goal', metric: 'workouts', of: { domain: 'fitness', type: 'workout' }, period: 'month', target: 900, measure: 'minutes', since: '2026-01-01' },
+    { id: 'go_weight', type: 'goal', metric: 'weight', of: { domain: 'fitness', type: 'weight' }, unit: 'lb', milestones: [188, 184, 180], start: { value: 192, unit: 'lb', date: '2023-12-04' } },
+  ]);
+  return samples;
+}
+
 // ======================================================================= main
 export async function historyContext() {
   seedState = 1234567; // same data on every call
@@ -628,9 +673,11 @@ export async function historyContext() {
     if (r.errors.length) throw new Error(`backfill failed: ${JSON.stringify(r.errors)}`);
   }
 
+  const listed = await occasions(ctx.store);
+
   const count = (dom) => Object.fromEntries(db.prepare('SELECT type, COUNT(*) n FROM records WHERE domain = ? GROUP BY type').all(dom).map((r) => [r.type, r.n]));
   const volumes = {};
-  for (const dom of ['fitness', 'media', 'books', 'food', 'kitchen', 'sessions', 'people', 'shares']) volumes[dom] = count(dom);
+  for (const dom of ['fitness', 'media', 'books', 'food', 'kitchen', 'sessions', 'people', 'shares', 'lists', 'goals']) volumes[dom] = count(dom);
   volumes.links = Object.fromEntries(db.prepare('SELECT rel, COUNT(*) n FROM links GROUP BY rel').all().map((r) => [r.rel, r.n]));
   volumes.food_dish_ratings = fd.counts.dish_ratings;
   volumes.media_episodes = med.watches.filter((w) => w.kind === 'tv').reduce((n, w) => n + (w.episodes || 1), 0);
@@ -648,6 +695,7 @@ export async function historyContext() {
     visit: fd.visits.at(-1),
     session: ses[0],
   };
+  Object.assign(samples, listed);
   samples.placeDish = fd.entities.find((r) => r.type === 'dish' && r.place_id === samples.place.id);
   return { ctx, volumes, samples };
 }

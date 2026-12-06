@@ -163,3 +163,32 @@ test('timeline: chosen kinds of every domain in a date range, newest first, on a
   const q = plan(d1, "SELECT domain, id FROM records WHERE COALESCE(date, created_at) >= ? AND COALESCE(date, created_at) < ? AND (domain, type) IN (VALUES (?, ?), (?, ?)) ORDER BY COALESCE(date, created_at) DESC, created_at DESC, rowid DESC LIMIT 10", '2026-11-01', '2026-12-01', 'food', 'visit', 'media', 'watch');
   assert.match(q, /idx_records_(timeline|when)/, q);
 });
+
+test('lists: items in the links\' order, keep leaves a link as it is, and timeline leaves out what is linked', async () => {
+  const { store } = setup();
+  await store.putMany('lists', [{ id: 'li_a', type: 'list', name: 'A' }, { id: 'tr_t', type: 'trip', name: 'T', date: '2026-11-01', end_date: '2026-11-03' }]);
+  await store.putMany('media', ['t1', 't2', 't3'].map((id) => ({ id, type: 'title', name: id })));
+  await store.putMany('food', [{ id: 'v1', type: 'visit', date: '2026-11-02' }, { id: 'v2', type: 'visit', date: '2026-11-03' }, { id: 'v3', type: 'visit', date: '2026-11-09' }]);
+  const to = ['lists', 'li_a'];
+  // Added in order t3, t1; t2 gets a position, so it comes first.
+  await store.link([{ from: ['media', 't3'], rel: 'in_list', to, data: { note: 'first added' } }]);
+  await store.link([{ from: ['media', 't1'], rel: 'in_list', to }]);
+  await store.link([{ from: ['media', 't2'], rel: 'in_list', to, position: 1 }]);
+  const order = async () => (await store.related('lists', 'li_a', { dir: 'in', rel: 'in_list', order: 'position' })).map((r) => r.id);
+  assert.deepEqual(await order(), ['t2', 't3', 't1']);
+  // keep: an existing link keeps its note and place; a new one is added
+  await store.link([{ from: ['media', 't3'], rel: 'in_list', to, keep: true }]);
+  const [t3] = (await store.related('lists', 'li_a', { dir: 'in', rel: 'in_list', order: 'position' })).filter((r) => r.id === 't3');
+  assert.deepEqual(t3.link, { note: 'first added' });
+  // Without keep, writing it again replaces position and data.
+  await store.link([{ from: ['media', 't3'], rel: 'in_list', to, position: 0 }]);
+  assert.deepEqual(await order(), ['t3', 't2', 't1']);
+
+  await store.link([{ from: ['food', 'v1'], rel: 'part_of', to: ['lists', 'tr_t'] }]);
+  const unlinked = { rel: 'part_of', to: ['lists', 'tr_t'] };
+  const range = { kinds: [['food', 'visit']], since: '2026-11-01', until: '2026-11-03' };
+  assert.deepEqual((await store.timeline({ ...range, unlinked })).map((r) => r.id), ['v2']);
+  assert.deepEqual((await store.timelineTotals({ ...range, unlinked })).map((t) => t.count), [1]);
+  assert.deepEqual((await store.timeline({ ...range, unlinked: { rel: 'part_of' } })).map((r) => r.id), ['v2'], 'linked to anything that way');
+  assert.equal((await store.timeline(range)).length, 2);
+});

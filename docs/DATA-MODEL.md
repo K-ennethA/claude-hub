@@ -142,9 +142,9 @@ a person.
 |---|---|---|
 | `people` | `person` | name, aliases[], relation (household, family, friend), notes |
 | `food` | `food` | name, aliases[], kind (generic, home, restaurant, packaged), unit, grams_per_unit, per_unit nutrition, nutrition_source |
-| `events` | `trip`, `occasion` | name, date (start), end_date, place, notes |
-| `lists` | `list` | name, description, domains[] |
-| `goals` | `goal` | domain, metric (books_finished, cooked_meals, workouts), target, period |
+| `lists` | `trip`, `occasion` | name, aliases[], date (start), end_date, place, notes, auto_dates |
+| `lists` | `list` | name, aliases[], description |
+| `goals` | `goal` | metric (books_finished, meals_cooked, workouts, weight...), of { domain, type }, target, period, measure?, kind?; weight: milestones[], start |
 | `media`, `books` | `series` | name, kind, total? |
 | `shares` | `grant` | name, hash, scope (kitchen, list, record, domain), target, can_edit, last_used |
 
@@ -471,10 +471,35 @@ Each phase is shippable on its own and leaves every hub working.
   TMDB id.
 - Migration `0007_external_ids.sql`.
 
-**Phase 5: occasions, lists and goals (medium)**
-- `trip`, `occasion`, `list` and `goal` records with `part_of` and `in_list` links.
-- Records within a trip's dates are suggested for it.
-- Goals for books, cooking and workouts, reported in the weekly review.
+**Phase 5: occasions, lists and goals (medium). Done.**
+- `trip`, `occasion` and `list` records in one `lists` domain (`src/core/lists.js`), ids `tr_`, `oc_`, `li_` plus
+  the name as a slug. What is on them is links: `part_of` (record -> trip or occasion) and `in_list` (item -> list,
+  `position` once put in order, else the order added, `data.note` a note on the item). Names match like people
+  ("tokyo" is "Tokyo trip", aliases kept on rename); a new name makes a new one.
+- Logging tools take `trip` (`food_log_visit`, `food_log_cooked`, `media_log_watch`, `fitness_log_workout`) and
+  adding tools take `list` (`media_add_title`, `books_add`, `food_add_place`, `food_save_recipe`; a list name may
+  be a trip), linked on the server in the same batch. A trip started this way is dated by what is logged on it
+  (`auto_dates`) until the owner sets its dates.
+- Records within a trip's dates are suggested, not linked automatically: reading a trip lists what was logged in its
+  dates and is not on it (`Store.timeline` with `unlinked`, one query), and `add_suggested` links them. Linking at log
+  time would cost a query on every log, guess wrong for things done at home on a trip day, and miss trips created
+  afterwards; suggesting at read time costs nothing until a trip is asked about and works retroactively.
+- Goals (`src/core/goals.js`) are `goal` records in a `goals` domain, per week, month or year, over any timeline kind
+  (`books_finished`, `meals_cooked`, `meals_out`, `workouts`, `watches`...), counted or summed (`measure`: pages,
+  minutes), optionally of one `kind` (runs). Progress is one `group()` per goal in SQL: done this period, expected by
+  today, ahead or behind by N, what is left, and how recent periods went. Settings that already held a goal stay the
+  source of truth: fitness's `workouts_per_week` and `target_weight`. A weight goal adds milestones and where it
+  started, against the latest weigh-in (no trend smoothing or ETA yet).
+- Goals appear in `books_list` and `food_history` and in the weekly review skill (`hub_goals`).
+- New tools: `hub_lists` (all lists, trips and occasions; one with its items or its days and suggestions; create,
+  edit, add, remove, reorder, delete) and `hub_goals` (progress; set, change, remove). `hub_timeline` takes `trip`.
+- `Store`: `related(..., { order: 'position' })`, links with `keep` (insert only), `timeline`/`timelineTotals` with
+  `unlinked`, `find` with `every`. No migration: everything is records and links.
+- Different from the plan: one `lists` domain instead of `events` and `lists`, since trips and lists are matched and
+  shown by the same tool and one catalog query finds either; goals name what they count as `of: { domain, type }`
+  (`domain` is a column name); metrics are timeline labels (`meals_cooked`, not `cooked_meals`); `hub_goals` is a
+  tool beyond the five planned, since goals are a different shape from lists, and `hub_link` was not needed: `hub_lists`
+  adds and removes `part_of` and `in_list` links, and people's links are edited through the logging tools.
 
 **Phase 6: sharing and history (medium)**
 - `changes` log, "undo that", and "what changed through this link".

@@ -12,6 +12,7 @@ export default {
   tools: [ /* defineTool(...) */ ],
   backfills: [ /* optional, see "Data backfills" */ ],
   timeline: [ /* optional, see "The timeline" */ ],
+  listable: ['title'],                 // optional: catalog types hub_lists finds by name (see "Lists, trips and goals")
 };
 ```
 
@@ -57,7 +58,7 @@ A log record that belongs to a catalog record (a watch of a title, a visit to a 
 | `await store.getMany(domain, ids, { fields })` | Records by id, in that order. One query however many. |
 | `await store.latest(domain, { type, by, ...filters })` | The newest one: by `date` (`by: 'when'`, default) or by when it was logged (`by: 'created'`). |
 | `await store.children(domain, parentId, { type, since, limit, ... })` | Records whose `parent` is that id (indexed). |
-| `await store.find(domain, { type, text, where, since, limit })` | Records containing any word of `text` (case, accents and plurals ignored: "pho" finds "Phở"), filtered in SQL, newest first, up to 200. Rank them in code with `search()`. |
+| `await store.find(domain, { type, text, where, since, limit, every })` | Records containing any word of `text` (case, accents and plurals ignored: "pho" finds "Phở"), filtered in SQL, newest first, up to 200. `every: true`: every word, for looking a name up. Rank them in code with `search()`. |
 | `await store.group(domain, { type, by, sum, avg, min, max, values, ...filters })` | Totals in SQL. `by`: `'day'`, `'week'`, `'month'`, `'year'` or a field. Returns `[{ key, count, sum: {field}, ... }]`. `values: ['key']` adds `values.key`: the field's distinct values as one array, one row instead of one per record. |
 | `await store.runs(domain, { type, since, until, where })` | Streaks: `{ longest, last }`, each `{ first, last, days }`, the longest and the most recent run of consecutive days with a matching record, found in SQL over all of history (two rows). `null` if nothing matches. |
 | `await store.count(domain, { type, ...filters })` | How many match. |
@@ -87,11 +88,11 @@ deletes the link.
 
 | Call | Does |
 |---|---|
-| `await store.link(links)` / `store.unlink({ from?, to?, rel? }, ...)` | Add (or update) links / remove matching links. One query. |
-| `await store.related(domain, id, { rel, dir, domains, type, since, until, fields, limit })` | The records linked to one record, newest first, each with `domain`, `rel`, `dir` ('out' or 'in'), `position` and the link's `data`. Limit 50 by default. |
+| `await store.link(links)` / `store.unlink({ from?, to?, rel? }, ...)` | Add (or update) links / remove matching links. One query. A link with `keep: true` is only added: one that exists keeps its position and data. |
+| `await store.related(domain, id, { rel, dir, domains, type, since, until, fields, limit, order })` | The records linked to one record, newest first, each with `domain`, `rel`, `dir` ('out' or 'in'), `position` and the link's `data`. Limit 50 by default. `order: 'position'`: a list's order instead (by position, then the order they were added). |
 | `await store.relatedMany([[domain, id], ...], { rel, dir, fields })` | The same for a page of records, in one query: a `Map` keyed `"domain:id"`. Use it to name the people of a list. |
 | `await store.linkCounts(domain, { ids, dir, rel, since, until, by })` | How many links each record has and the latest date, in SQL. `by`: any of `id`, `rel`, `domain`, `type`. |
-| `await store.timeline({ kinds: [[domain, type]], since, until, fields, limit })` / `timelineTotals(...)` | Records of chosen types of every domain in a date range, newest first / counted. |
+| `await store.timeline({ kinds: [[domain, type]], since, until, fields, limit, unlinked })` / `timelineTotals(...)` | Records of chosen types of every domain in a date range, newest first / counted. `unlinked: { rel, to }` leaves out those already linked that way (what happened during a trip but isn't on it). |
 
 **People** are `person` records in the `people` domain: `{ name, aliases, relation?, notes? }`.
 Use `src/core/people.js`, never your own matching. It also turns roles into people sensibly:
@@ -111,6 +112,33 @@ Use `src/core/people.js`, never your own matching. It also turns roles into peop
   becomes a new person.
 - To turn an old names field into links, add `peopleBackfill(name, domain, type, [{ field, rel }])`
   to your `backfills`.
+
+## Lists, trips and goals
+
+**Lists, trips and occasions** are records of the `lists` domain (`src/core/lists.js`):
+`list { name, aliases, description? }`, `trip` / `occasion { name, aliases, date?, end_date?, place?, notes?, auto_dates? }`,
+with ids `li_`, `tr_`, `oc_` plus the name as a slug. What is on one is links, never JSON: `item -in_list-> list`
+(`position` once the list is put in order; otherwise the order added; `data.note` is a note on the item) and
+`record -part_of-> trip|occasion`. Use the helpers, like people:
+- A logging tool (a visit, cook, watch, workout) takes `trip: tripInput()`. In the handler,
+  `const trip = await onTrip(ctx.store, [domain, rec.id], args.trip, { day: rec.date })`, then pass `trip` to
+  `putWithPeople(...)` with the other changes, and answer `added_to: addedTo(trip)`. A new name starts a trip (or an
+  occasion, for "Mom's 60th"), whose dates grow with what is logged on it until the owner sets them.
+- A tool that adds a catalog record (a title, book, place, recipe) takes `list: listInput()` and uses
+  `onLists(ctx.store, [domain, rec.id], args.list)` the same way. A name may also be a trip ("books for Lisbon").
+  Something already on a list keeps its place and note.
+- Declare `listable: ['place', 'recipe']` on the domain so `hub_lists` can find those records by name.
+- Kinds offered as a trip's suggestions are the timeline's one-line kinds; add `suggest: false` to a timeline entry
+  to leave it out (weigh-ins).
+
+**Goals** are records of the `goals` domain (`src/core/goals.js`), counted per week, month or year over any timeline
+kind, by its label as a metric name ("books finished" is `books_finished`). On a timeline entry:
+- `metric: 'weight'` names it instead of the label;
+- `measures: { pages: 'pages' }` lets a goal sum a field instead of counting records;
+- `goal: { id, type, field, period?, unit? }` says a setting record of the domain already holds the target (fitness:
+  `workouts_per_week`, `target_weight`), so it stays the one source of truth;
+- `level: { field, unit }` makes it a level goal (weight): the latest record against the target, with milestones.
+To report a domain's goals in its own answers, `goalsFor(ctx, domain, timelineEntries)` (one query, plus one per goal).
 
 ## The timeline
 

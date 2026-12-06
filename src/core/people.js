@@ -203,13 +203,22 @@ export async function recommendedBy(store, from, name) {
 /**
  * Records of one domain written with their people in one batch (one query): new people first,
  * then the records, then the old links removed, then the new ones. `changes` are withPeople() /
- * recommendedBy() results. Returns the stored records of `domain`, in order.
+ * recommendedBy() results, or anything else shaped { put?: { domain: [records] }, link, unlink }
+ * (a trip or a list, src/core/lists.js). Returns the stored records of `domain`, in order.
  */
 export async function putWithPeople(store, domain, records, ...changes) {
   const people = new Map();
-  for (const c of changes) for (const p of c?.resolved?.put || []) people.set(p.id, p);
+  const other = {};
+  for (const c of changes) {
+    for (const p of c?.resolved?.put || []) people.set(p.id, p);
+    for (const [d, recs] of Object.entries(c?.put || {})) for (const r of recs) (other[d] ||= new Map()).set(r.id, r);
+  }
   const out = await store.commit({
-    put: { ...(people.size ? { [PEOPLE]: [...people.values()] } : {}), [domain]: records },
+    put: {
+      ...(people.size ? { [PEOPLE]: [...people.values()] } : {}),
+      ...Object.fromEntries(Object.entries(other).map(([d, m]) => [d, [...m.values()]])),
+      [domain]: records,
+    },
     unlink: changes.flatMap((c) => c?.unlink || []),
     link: changes.flatMap((c) => c?.link || []),
   });

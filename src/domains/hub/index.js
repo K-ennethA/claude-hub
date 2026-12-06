@@ -1,86 +1,19 @@
-// Hub: tools across every domain. A timeline of a date range, and the people in the owner's life.
+// Hub: tools across every domain. A timeline of a date range, the people in the owner's life,
+// their lists, trips and occasions (lists.js), and goals (goals.js).
 //
-// Stores nothing of its own: people are records of the 'people' domain (src/core/people.js) and
-// connections are rows of `links` (src/core/links.js). The timeline is built from what each
-// domain declares as `timeline` on its default export:
-//
-//   { type, label, fields, line(rec, nameOf) }   one line per record (a visit, a watch);
-//       `names: 'place_id'` looks up that id's live name in the same domain, as nameOf(id);
-//       line() returns text, or [text, detail] to name the people in between ("Ate at X with Sam: tacos");
-//       `group: 'title_id'` and lines(recs, nameOf) make one line of a day's records with the same value
-//       (a show's episodes)
-//   { type, label, daily: { sum: [...] }, line(group) }   one line per day, totals in SQL (meals)
-//   { type, label, when: 'finished_date', fields, line(rec) }   a catalog record dated by a field
-//
-// `label` is the plural used in totals ("visits"). Everything is read by date window and limit:
-// one query for the records of the page, one per daily or dated type, one for live names per
-// domain and one for the people of the listed records.
+// Stores nothing of its own: people are records of the 'people' domain (src/core/people.js),
+// lists and trips of the 'lists' domain (src/core/lists.js), goals of the 'goals' domain
+// (src/core/goals.js), and connections are rows of `links` (src/core/links.js). The timeline is
+// built from what each domain declares as `timeline` on its default export (see lines.js).
+// Everything is read by date window and limit: one query for the records of the page, one per
+// daily or dated type, one for live names per domain and one for the people of the listed records.
 import { defineTool, ToolError } from '../../core/tools.js';
 import { PEOPLE, RELATIONS, findPerson, loadPeople, matchPerson, personKey, peopleBackfill, splitNames, isPersonName } from '../../core/people.js';
+import { LISTS } from '../../core/lists.js';
 import { parseDay, addDays } from '../media/util.js';
-
-const clean = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== null && v !== '' && !(Array.isArray(v) && !v.length)));
-const WEEKDAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-const dayOf = (r) => String(r.date || r.created_at || '').slice(0, 10);
-const dayLabel = (d) => `${WEEKDAY[new Date(`${d}T12:00:00Z`).getUTCDay()]} ${d}`;
-
-/** Every domain's timeline declarations, as { domain, ...entry }. */
-async function timelineEntries() {
-  // Imported when needed: the registry imports this module.
-  const { DOMAINS } = await import('../../registry.js');
-  return DOMAINS.flatMap((d) => (d.timeline || []).map((e) => ({ domain: d.name, ...e })));
-}
-
-const entryKey = (domain, type) => `${domain}:${type}`;
-
-/** The JSON fields the line functions of these entries read. */
-const fieldsOf = (items) => [...new Set(items.flatMap((e) => [...(e.fields || []), ...(e.names ? [e.names] : []), ...(e.group ? [e.group] : [])]))];
-
-/**
- * Timeline lines for some records (from Store.timeline or Store.related, newest first), each with
- * `domain`. Looks up live names (one query per domain) and the people each was with (one query).
- * Returns [{ day, order, text }]; `order` puts a day's lines oldest first.
- */
-async function linesFor(ctx, recs, entries, { skipPerson } = {}) {
-  if (!recs.length) return [];
-  const byKey = new Map(entries.map((e) => [entryKey(e.domain, e.type), e]));
-  const wanted = new Map();
-  for (const r of recs) {
-    const e = byKey.get(entryKey(r.domain, r.type));
-    if (e?.names && r[e.names]) wanted.set(r.domain, [...(wanted.get(r.domain) || []), r[e.names]]);
-  }
-  const [names, people] = await Promise.all([
-    Promise.all([...wanted].map(async ([d, ids]) => [d, new Map((await ctx.store.getMany(d, ids, { fields: ['name'] })).map((x) => [x.id, x.name]))])),
-    ctx.store.relatedMany(recs.map((r) => [r.domain, r.id]), { rel: 'with', dir: 'out', fields: ['name'] }),
-  ]);
-  const nameMaps = new Map(names);
-  const groups = new Map();
-  recs.forEach((r, i) => {
-    const e = byKey.get(entryKey(r.domain, r.type));
-    const key = e?.group && e.lines && r[e.group] !== undefined ? `${r.domain}:${r.type}:${dayOf(r)}:${r[e.group]}` : `${r.domain}:${r.id}`;
-    const g = groups.get(key) || { e, domain: r.domain, day: dayOf(r), recs: [] };
-    g.recs.unshift(r); // oldest first
-    g.order = -i; // where its oldest record is
-    groups.set(key, g);
-  });
-  return [...groups.values()].map(({ e, domain, day, recs: rs, order }) => {
-    const nameOf = (id) => nameMaps.get(domain)?.get(id);
-    const out = !e ? `${rs[0].type}${rs[0].name ? `: ${rs[0].name}` : ''}` : rs.length > 1 ? e.lines(rs, nameOf) : e.line(rs[0], nameOf);
-    const [text, detail] = Array.isArray(out) ? out : [out];
-    const who = [...new Set(rs.flatMap((r) => people.get(`${domain}:${r.id}`) || []).filter((p) => p.id !== skipPerson).map((p) => p.name))];
-    return { day, order, text: `${text}${who.length ? ` with ${who.join(', ')}` : ''}${detail ? `: ${detail}` : ''}` };
-  });
-}
-
-/** Lines grouped by day: newest day first, and a day's lines in order (daily totals first). */
-function byDay(lines) {
-  const days = new Map();
-  for (const l of [...lines].sort((a, b) => (a.day < b.day ? 1 : a.day > b.day ? -1 : a.order - b.order))) {
-    const k = dayLabel(l.day);
-    days.set(k, [...(days.get(k) || []), l.text]);
-  }
-  return Object.fromEntries(days);
-}
+import { clean, dayOf, timelineEntries, entryKey, itemEntries, fieldsOf, linesFor, byDay, sortLines, requireTrip, suggestKinds, tripRange } from './lines.js';
+import { lists } from './lists.js';
+import { goals } from './goals.js';
 
 /**
  * Keep whole days from a page read newest first with limit + 1 rows. Returns the rows to show and,
@@ -109,7 +42,7 @@ const timeline = defineTool({
   description:
     'Everything the owner did in a date range, across all domains, by day: meals out and cooked, shows and movies watched, ' +
     'workouts, weigh-ins, daily calories, books finished, Claude Code sessions. Use for "what did we do last weekend?", ' +
-    '"what did I do with Sam this month?" (with), or a year in review (totals cover the whole range). Default: the last 7 days. ' +
+    '"what did I do with Sam this month?" (with), "what did we do in Tokyo?" (trip), or a year in review (totals cover the whole range). Default: the last 7 days. ' +
     'Returns { since, until, totals (per kind, whole range), days: { "Sat 2026-11-29": [lines, in time order] }, more? }. ' +
     'Days are listed newest first up to `limit` entries; `more` says which `until` gives earlier days. Details: the domain tools.',
   input: {
@@ -117,12 +50,16 @@ const timeline = defineTool({
     until: { type: 'string', description: 'Last day, inclusive. Default today.' },
     days: { type: 'integer', minimum: 1, maximum: 3660, description: 'Instead of since: the last N days up to until.' },
     with: { type: 'string', description: 'Only things done with this person (name or id).' },
+    trip: { type: 'string', description: 'Only what is on this trip or occasion (name or id); the range defaults to its dates.' },
     domains: { type: ['array', 'string'], items: { type: 'string' }, description: 'Only these: food, media, fitness, books, sessions.' },
     limit: { type: 'integer', minimum: 1, maximum: 80, description: 'Entries listed (default 40); daily totals lines are extra.' },
   },
   readOnly: true,
   handler: async (args, ctx) => {
-    const { since, until } = dateRange(args, ctx);
+    if (args.with && args.trip) throw new ToolError('Pass with or trip, not both.');
+    const trip = args.trip ? await requireTrip(ctx, args.trip) : undefined;
+    const ownRange = !trip || args.since || args.until || args.days;
+    const { since, until } = ownRange ? dateRange(args, ctx) : tripRange(trip) || {};
     const limit = Math.min(args.limit ?? 40, 80);
     let entries = await timelineEntries();
     const domains = splitNames(args.domains).map((d) => d.toLowerCase());
@@ -132,7 +69,7 @@ const timeline = defineTool({
       if (bad.length) throw new ToolError(`Unknown domain ${bad.join(', ')}: use ${known.join(', ')}.`);
       entries = entries.filter((e) => domains.includes(e.domain));
     }
-    const items = entries.filter((e) => !e.daily && !e.when);
+    const items = itemEntries(entries);
     const fields = fieldsOf(items);
     const label = new Map(entries.map((e) => [entryKey(e.domain, e.type), e.label]));
     const totals = {};
@@ -143,16 +80,24 @@ const timeline = defineTool({
 
     let person;
     let rows;
+    let unlinked;
     if (args.with) {
       person = await findPerson(ctx.store, args.with);
       if (!person) throw new ToolError(`No one called "${args.with}". hub_people lists the people the hub knows.`);
+    }
+    // With a person or on a trip: the records linked to it, and their totals over the range.
+    const anchor = person ? { domain: PEOPLE, id: person.id, rel: 'with' } : trip ? { domain: LISTS, id: trip.id, rel: 'part_of' } : null;
+    if (anchor) {
       const kinds = new Set(items.map((e) => entryKey(e.domain, e.type)));
-      const [found, counts] = await Promise.all([
-        ctx.store.related(PEOPLE, person.id, { dir: 'in', rel: 'with', domains: [...new Set(items.map((e) => e.domain))], since, until, fields, limit: limit * 2 + 1 }),
-        ctx.store.linkCounts(PEOPLE, { ids: [person.id], rel: 'with', since, until, by: ['domain', 'type'] }),
+      const range = tripRange(trip || {});
+      const [found, counts, sugg] = await Promise.all([
+        ctx.store.related(anchor.domain, anchor.id, { dir: 'in', rel: anchor.rel, domains: [...new Set(items.map((e) => e.domain))], since, until, fields, limit: limit * 2 + 1 }),
+        ctx.store.linkCounts(anchor.domain, { ids: [anchor.id], rel: anchor.rel, since, until, by: ['domain', 'type'] }),
+        trip && range ? ctx.store.timelineTotals({ kinds: suggestKinds(entries), ...range, unlinked: { rel: 'part_of', to: [LISTS, trip.id] } }) : [],
       ]);
       rows = found.filter((r) => kinds.has(entryKey(r.domain, r.type))).slice(0, limit + 1);
       for (const c of counts) if (kinds.has(entryKey(c.domain, c.type))) count(c.domain, c.type, c.count);
+      unlinked = sugg.reduce((n, c) => n + c.count, 0);
     } else {
       // The page of records, and totals over the whole range for them and the daily kinds.
       const kinds = items.map((e) => [e.domain, e.type]);
@@ -169,7 +114,7 @@ const timeline = defineTool({
     const from = page.next ? (page.partial ?? dayOf(page.rows.at(-1))) : since;
     const lines = await linesFor(ctx, page.rows, entries, { skipPerson: person?.id });
 
-    if (!person) {
+    if (!anchor) {
       // Daily lines (meals) for the days shown; records dated by a field (books finished) for the
       // whole range, to count them, shown for the days shown.
       const extra = entries.filter((e) => e.daily || e.when);
@@ -191,12 +136,16 @@ const timeline = defineTool({
       since,
       until,
       with: person?.name,
+      trip: trip ? `${trip.name} (${trip.type}${trip.place ? `, ${trip.place}` : ''})` : undefined,
       totals: Object.fromEntries(Object.entries(totals).filter(([, n]) => n)),
       days: byDay(lines),
       more: page.next
-        ? `Showing ${page.partial ? `part of ${page.partial}` : `${from} to ${until}`}. For earlier days call again with until "${page.next}" and since "${since}".`
+        ? `Showing ${page.partial ? `part of ${page.partial}` : `${from} to ${until}`}. For earlier days call again with until "${page.next}"${since ? ` and since "${since}"` : ''}.`
         : undefined,
-      note: lines.length ? undefined : 'Nothing logged in this range.',
+      not_on_trip: unlinked
+        ? `${unlinked} more things logged in its dates are not on it: see them with hub_lists {name: "${trip.name}"}, add them with add_suggested.`
+        : undefined,
+      note: lines.length ? undefined : trip ? `Nothing on ${trip.name} yet.` : 'Nothing logged in this range.',
     });
   },
 });
@@ -275,7 +224,7 @@ async function requirePerson(ctx, name) {
 async function showPerson(ctx, name, limit) {
   const person = await requirePerson(ctx, name);
   const entries = await timelineEntries();
-  const items = entries.filter((e) => !e.daily && !e.when);
+  const items = itemEntries(entries);
   const label = new Map(entries.map((e) => [entryKey(e.domain, e.type), e.label]));
   const fields = fieldsOf(items);
   const [counts, together, recommended] = await Promise.all([
@@ -298,7 +247,7 @@ async function showPerson(ctx, name, limit) {
     together: sum('with'),
     recommended_counts: sum('recommended_by'),
     shared: counts.some((c) => c.rel === 'shared_with') ? 'has a kitchen share link' : undefined,
-    latest_together: lines.sort((a, b) => (a.day < b.day ? 1 : a.day > b.day ? -1 : a.order - b.order)).map((l) => `${l.day} ${l.text}`),
+    latest_together: sortLines(lines).map((l) => `${l.day} ${l.text}`),
     recommended: recommended.map(recLine),
     more: withCount > together.length ? `latest ${together.length} of ${withCount}; hub_timeline with: "${person.name}" and a date range lists more` : undefined,
   });
@@ -373,6 +322,6 @@ export const sharePeopleBackfill = peopleBackfill('hub-share-people', 'shares', 
 export default {
   name: 'hub',
   description: 'Across everything: a timeline of any date range, and the people they spend time with.',
-  tools: [timeline, people],
+  tools: [timeline, people, lists, goals],
   backfills: [sharePeopleBackfill],
 };
