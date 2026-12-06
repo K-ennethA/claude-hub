@@ -2,6 +2,7 @@
 // Pure functions except the `resolve*` helpers, which throw ToolError with candidates.
 import { ToolError, localDate } from '../../core/tools.js';
 import { fold } from '../../core/search.js';
+import { perServingText } from './recipe-nutrition.js';
 
 export const DOMAIN = 'food';
 export const STATUSES = ['visited', 'want_to_try', 'closed', 'avoid'];
@@ -358,6 +359,8 @@ export function recipeView(r, { full = false } = {}) {
     tags: r.tags, source_url: r.source_url, notes: r.notes, last_tweaks: r.last_tweaks,
     ingredients: full ? r.ingredients : undefined, steps: full ? r.steps : undefined,
     ingredient_count: !full && r.ingredients?.length ? r.ingredients.length : undefined,
+    per_serving: full ? perServingText(r.nutrition) : undefined,
+    nutrition_missing: full && r.nutrition?.per_serving ? r.nutrition.missing : undefined,
   });
 }
 

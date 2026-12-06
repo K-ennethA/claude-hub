@@ -923,7 +923,7 @@ const logMeal = defineTool({
     repeat: { type: 'string', description: 'Eat again what an earlier meal had: "usual" (most frequent for this meal over 30 days), "last", a day ("yesterday"; with meal for which one) or a meal id. items adds to it' },
     place: { type: 'string', description: 'Restaurant/café it came from (name or id): also logs the visit in food (food_log_visit), items as dishes' },
     new_place: { type: 'boolean', description: 'With place: create a new place even if a similar name exists' },
-    recipe: { type: 'string', description: 'Home recipe cooked (name or id): also logs the cook in food (food_log_cooked). Items default to one serving of it' },
+    recipe: { type: 'string', description: 'Home recipe cooked (name or id): also logs the cook in food (food_log_cooked). Items default to one serving of it; leave out its calories to use memory, else the recipe\'s nutrition per serving from its ingredients' },
     new_recipe: { type: 'boolean', description: 'With recipe: create a new recipe even if a similar name exists' },
     rating: RATING_INPUT,
     with: withInput('they ate with (with place or recipe)'),

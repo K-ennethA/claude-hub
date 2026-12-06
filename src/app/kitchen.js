@@ -5,6 +5,9 @@ import { esc, copyField, COPY_SCRIPT } from '../html.js';
 import { localDate } from '../core/tools.js';
 import { recipeView, cookView } from '../domains/food/lib.js';
 import { MEALS } from '../domains/kitchen/lib.js';
+import { defaultStart, menuLine, menuMeals } from '../domains/kitchen/menus.js';
+import { fmtAmount } from '../domains/kitchen/scale.js';
+import { conflicts, conflictText, recipeTexts, prefsLine } from '../domains/food/preferences.js';
 import { kitchenReads, mealPlanReport, groceryState, groceryLists, dealsReport, requestsReport, RECIPE_PAGE } from '../domains/kitchen/index.js';
 import { call, text, num, ratingSelect, hidden, fmtDay, meta, act, sectionHead, emptyState, saleTag, dateBlock, hue } from './shell.js';
 import { byAisle } from './aisles.js';
@@ -44,6 +47,29 @@ function swapsBlock(swaps, back) {
 <ul class="rows">${swaps.map(row).join('')}</ul>`;
 }
 
+/** Reusable menus under the week: save the week shown as one, or put one on the plan (with a confirm). */
+function menusBlock(plan, back, count) {
+  const menus = plan.menuRecords || [];
+  const row = (m) => {
+    const start = defaultStart(m, plan.since);
+    const n = m.meals?.length || 0;
+    return `<li><div class="what"><b>${esc(m.name)}</b><div class="meta">${esc(menuLine(m).slice(m.name.length + 2))}</div>
+<details class="more"><summary>Put on the plan<span class="sr">: ${esc(m.name)}</span></summary>
+<ul class="sub">${menuMeals(m).map((x) => `<li>${esc(x)}</li>`).join('')}</ul>
+<form class="inline" method="post" onsubmit="return confirm(${esc(JSON.stringify(`Add the ${n} meals of ${m.name} to the plan? Days that already have that meal planned are skipped.`))})">${hidden({ action: 'menu_apply', id: m.id, back })}
+<label class="sr" for="ms-${esc(m.id)}">First day</label><input id="ms-${esc(m.id)}" type="date" name="start" value="${esc(start)}" class="small" required>
+<button class="primary">Add ${plural(n, 'meal')} to the plan</button></form>
+<p class="muted">Your plan changes only when you press the button. Meals already planned stay; clashes are listed after.</p>
+${act('menu_delete', { id: m.id, back }, 'Delete menu', { cls: 'ghost', label: `Delete the menu ${m.name}`, confirm: `Delete the menu ${m.name}? The plan stays as it is.` })}
+</details></div></li>`;
+  };
+  return `<h3 style="margin-top:1.25rem" id="menus">Menus</h3>
+<p class="sec-sub">A week you make often, saved to plan again in one step.</p>
+${menus.length ? `<ul class="rows">${menus.map(row).join('')}</ul>` : ''}
+${count ? `<form class="addbar" method="post">${hidden({ action: 'menu_save', since: plan.since, until: plan.until, back })}
+<input name="name" maxlength="80" required placeholder="Save this week as, e.g. Our usual week" aria-label="Menu name for this week"><button>Save menu</button></form>` : ''}`;
+}
+
 function planSection(plan, back, today, recipesById) {
   const from = plan.since;
   const count = plan.days.reduce((n, d) => n + d.meals.length, 0);
@@ -51,7 +77,9 @@ function planSection(plan, back, today, recipesById) {
     const isToday = d.date === today;
     const meals = d.meals.map((m) => {
       const r = m.recipe_id && recipesById.get(m.recipe_id);
-      return `<li><div class="what"><span class="tag">${esc(m.meal)}</span>${r ? `<a href="#r-${esc(r.id)}" class="nm">${esc(m.name)}</a>` : `<span class="nm">${esc(m.name)}</span>`}${r?.time_min ? ` <span class="meta">${esc(r.time_min)} min</span>` : ''}</div>
+      const flag = m.recipe_id && plan.recipes?.[m.recipe_id]?.flag;
+      const facts = [r?.time_min && `${r.time_min} min`, m.servings && `${m.servings} servings`, m.scale && `×${fmtAmount(m.scale)} the recipe`].filter(Boolean);
+      return `<li><div class="what"><span class="tag">${esc(m.meal)}</span>${r ? `<a href="#r-${esc(r.id)}" class="nm">${esc(m.name)}</a>` : `<span class="nm">${esc(m.name)}</span>`}${facts.length ? ` <span class="meta">${esc(facts.join(' · '))}</span>` : ''}${flag ? `<br><span class="warn-note">${esc(cap(flag))}</span>` : ''}</div>
 ${act('plan_remove', { id: m.id, back }, '✕', { cls: 'ghost x', label: `Remove ${m.name} from ${fmtDay(d.date)}` })}</li>`;
     });
     return `<li${isToday ? ' class="today"' : ''}>${dateBlock(d.date)}<div>
@@ -70,6 +98,7 @@ ${sectionHead(from === today ? 'This week' : 'Meal plan', { side: weeknav })}
 <ul class="week">${days.join('')}</ul>
 ${swapsBlock(plan.swaps, back)}
 ${count ? `<form method="post" style="margin-top:.75rem">${hidden({ action: 'grocery_from_plan', since: plan.since, until: plan.until, back })}<button class="primary block">Add this week's ingredients to the grocery list</button></form>` : ''}
+${menusBlock(plan, back, count)}
 </section>`;
 }
 
@@ -101,8 +130,9 @@ ${act('grocery_clear', { back }, `Clear ${plural(inCart.length, 'picked-up item'
 </section>`;
 }
 
-function recipeCard(r, today, back) {
+function recipeCard(r, today, back, prefs) {
   const full = recipeView(r, { full: true });
+  const clash = prefs && conflicts(prefs, recipeTexts(r));
   const facts = [
     full.time_min && `${full.time_min} min`,
     full.rating !== undefined && `${full.rating}/10`,
@@ -112,8 +142,9 @@ function recipeCard(r, today, back) {
   ].filter(Boolean);
   const source = /^https?:\/\//i.test(full.source_url || '') ? `<p class="muted"><a href="${esc(full.source_url)}" rel="noopener noreferrer" target="_blank">Original recipe</a></p>` : '';
   return `<li class="tile" id="r-${esc(r.id)}"><details><summary><span class="mono" style="background:${hue(r.name)}" aria-hidden="true">${esc((r.name.trim()[0] || '?').toUpperCase())}</span>
-<span class="what"><b>${esc(r.name)}</b><span class="facts">${facts.map((f) => `<span>${esc(f)}</span>`).join('')}</span>${full.ingredients?.length ? '' : '<span class="warn-note">No ingredients saved</span>'}</span></summary>
+<span class="what"><b>${esc(r.name)}</b><span class="facts">${facts.map((f) => `<span>${esc(f)}</span>`).join('')}</span>${full.ingredients?.length ? '' : '<span class="warn-note">No ingredients saved</span>'}${clash ? `<span class="warn-note">${esc(cap(conflictText(clash)))}</span>` : ''}</span></summary>
 ${full.ingredients?.length ? `<h3>Ingredients</h3><ul class="sub">${full.ingredients.map((i) => `<li>${esc(i)}</li>`).join('')}</ul>` : '<p class="muted">No ingredients saved, so it adds nothing to the grocery list. Ask Claude to fill them in, or paste them when you add the recipe again.</p>'}
+${full.per_serving ? `<p class="muted">${esc(cap(full.per_serving))}${full.nutrition_missing?.length ? `. Not counted: ${esc(full.nutrition_missing.join(', '))}` : ''}.</p>` : ''}
 ${full.steps?.length ? `<h3 style="margin-top:.75rem">Steps</h3><ol class="sub">${full.steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol>` : ''}
 ${full.notes ? `<p class="muted">${esc(full.notes)}</p>` : ''}
 ${full.last_tweaks ? `<p class="muted">Last time: ${esc(full.last_tweaks)}</p>` : ''}${source}
@@ -147,12 +178,14 @@ ${act('recipe_remove', { id: r.id, back }, 'Delete recipe', { cls: 'ghost', labe
 /** Comma-separated text as a list ("" -> [] so a cleared field clears). */
 const listOf = (s) => String(s || '').split(',').map((x) => x.trim()).filter(Boolean);
 
-function recipesSection(recipes, cooks, today, back) {
+function recipesSection(recipes, cooks, today, back, prefs) {
   const sorted = [...recipes].sort((a, b) => (b.times_cooked || 0) - (a.times_cooked || 0) || (b.rating ?? -1) - (a.rating ?? -1) || a.name.localeCompare(b.name));
+  const line = prefs && prefsLine(prefs);
   return `<section class="card" id="recipes">
 ${sectionHead('Recipes', { count: recipes.length })}
-<p class="sec-sub">Most cooked first. Open one for ingredients, steps, and to plan or log it.</p>
-${sorted.length ? `<ul class="tiles">${sorted.map((r) => recipeCard(r, today, back)).join('')}</ul>` : emptyState('No recipes yet', '<p>Add one below, or paste a recipe link into Claude and say <q>save this recipe</q>.</p>')}
+<p class="sec-sub">Most cooked first. Open one for ingredients, steps, nutrition per serving, and to plan or log it.</p>
+${line ? `<p class="muted">${esc(line)} Recipes that clash are flagged. To change these, tell Claude, e.g. <q>add sesame to our allergies</q>.</p>` : ''}
+${sorted.length ? `<ul class="tiles">${sorted.map((r) => recipeCard(r, today, back, prefs)).join('')}</ul>` : emptyState('No recipes yet', '<p>Add one below, or paste a recipe link into Claude and say <q>save this recipe</q>.</p>')}
 <details class="more" style="margin-top:.75rem"><summary>Add a recipe</summary>
 <form method="post" class="grid">${hidden({ action: 'recipe_add', back })}
   <div class="wide"><label for="r-name">Name</label><input id="r-name" name="name" required maxlength="120"></div>
@@ -256,7 +289,7 @@ export default {
     // The same reports the kitchen tools answer with, sharing one set of reads: recipes, deals,
     // the pantry and the grocery list are each loaded once.
     const reads = kitchenReads(ctx, { recipeFields: RECIPE_PAGE, catalog: true });
-    const [plan, groceries, recipes, cooks, deals, requests, links] = await Promise.all([
+    const [plan, groceries, recipes, cooks, deals, requests, links, prefs] = await Promise.all([
       mealPlanReport(ctx, { since: from, until: addDays(from, 6) }, reads),
       groceryState(ctx, reads).then(groceryLists),
       reads.recipes(),
@@ -264,6 +297,7 @@ export default {
       dealsReport(ctx, { limit: 8 }, reads),
       requestsReport(ctx),
       grantsWithHistory(ctx, { scope: 'kitchen' }),
+      reads.prefs(),
     ]);
     const recipesById = new Map(recipes.map((r) => [r.id, r]));
     const openCount = requests.open?.length || 0;
@@ -276,7 +310,7 @@ ${openCount ? requestsSection(requests, back) : ''}
 ${planSection(plan, back, today, recipesById)}
 ${grocerySection(groceries, back)}
 ${dealsSection(deals)}
-${recipesSection(recipes, cooks.map((c) => cookView(c, recipesById.get(c.recipe_id))), today, back)}
+${recipesSection(recipes, cooks.map((c) => cookView(c, recipesById.get(c.recipe_id))), today, back, prefs)}
 ${pantrySection(groceries.pantry || [], back)}
 ${sharingSection(links, back)}
 ${openCount ? '' : requestsSection(requests, back)}
@@ -290,6 +324,21 @@ ${COPY_SCRIPT}`;
     async plan_remove(form, ctx) {
       await call(ctx, 'kitchen_plan_meals', { remove: [text(form, 'id')] });
       return 'plan';
+    },
+    async menu_save(form, ctx) {
+      await call(ctx, 'kitchen_plan_meals', { menu: { save: text(form, 'name'), since: text(form, 'since'), until: text(form, 'until') } });
+      return 'menus';
+    },
+    async menu_apply(form, ctx) {
+      const r = await call(ctx, 'kitchen_plan_meals', { menu: { apply: text(form, 'id'), start: text(form, 'start') } });
+      const list = (title, xs) => (xs?.length ? `<p><b>${esc(title)}</b></p><ul class="sub">${xs.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '');
+      return {
+        flash: `<b>${esc(r.menu)}</b>: ${esc(r.message)}${list('Added', r.added)}${list('Not added: something is already planned', r.clashes)}${list('Check these', r.preferences_flags)}`,
+      };
+    },
+    async menu_delete(form, ctx) {
+      await call(ctx, 'kitchen_plan_meals', { menu: { delete: text(form, 'id') } });
+      return 'menus';
     },
     async grocery_from_plan(form, ctx) {
       await call(ctx, 'kitchen_groceries', { from_plan: true, since: text(form, 'since'), until: text(form, 'until') });

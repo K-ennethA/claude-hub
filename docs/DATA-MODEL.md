@@ -692,6 +692,41 @@ Each phase is shippable on its own and leaves every hub working.
   rather than `fitness_search`. Not done: the fasting window, measurements on `hub_timeline`, and `hub_goals`'s
   weight goal still reads the latest weigh-in, not the trend. The monthly report is the recap work.
 
+**Phase 8 (planning): Done.**
+- Recipe scaling: a plan entry's `servings` over the recipe's gives a factor (`kitchen/scale.js`). The meal plan
+  shows `scale` on the meal and the recipe's ingredients scaled (`scaled: "×2 (8 servings)"`); `from_plan` grocery
+  quantities are scaled before they are merged. Only a leading amount is multiplied (fractions, mixed numbers,
+  ranges, "a"/"an"); a package size right after it ("1 (14 oz) can") stays; a line without an amount is kept as
+  written. A recipe planned twice with different servings is bought once at the larger.
+- Reusable menus: `menu` records (kitchen catalog, id `mn_<slug>`: name, days, start_weekday, meals with a day
+  offset, meal, name, recipe_id, servings). `kitchen_plan_meals` `menu: {save, since, until}` saves the plan's
+  days; `{apply, start}` plans them from `start` (default the next day with the menu's first weekday). A slot
+  that already has another meal is skipped and listed under `clashes`; the same recipe there counts as
+  `already_planned`, so applying twice adds nothing. `{delete}` leaves the plan alone. `kitchen_meal_plan` lists
+  menus (owner only) and shows one with `menu`.
+- Nutrition per serving: `recipe.nutrition = {v, matched, of, per_serving, servings_unknown?, missing?}` from the
+  ingredients through the food memory and the bundled USDA table (`food/recipe-nutrition.js`), salt, pepper and
+  water counted as nothing. Derived when a recipe is saved or its ingredients or servings change; shown on
+  `food_get` (`per_serving` text, `nutrition_missing`), as `kcal_per_serving` in the meal plan, and used by
+  `fitness_log_meal {recipe}` when the owner has not logged that dish with its own numbers (marked estimated).
+- Preferences: one `preferences` record in food (id `preferences`: `diet`, `allergies`, `dislikes`), set with
+  `food_update {preferences: {diet, allergies, dislikes, mode: add|remove|replace}}` (owner only). Allergies and
+  diets match by food group (peanut, tree nut, shellfish, fish, dairy, egg, gluten, soy, sesame, meat, pork,
+  alcohol, honey) with exceptions ("coconut milk", "nutmeg"); dislikes match the words. `food_recommend` leaves
+  out recipes and loved dishes that hit an allergy or the diet and says how many, lowers dislikes, and adds
+  `preferences` (one line). `kitchen_plan_meals`, `food_save_recipe`, `food_get` and `kitchen_suggest_swaps` flag
+  a clash (`preferences_flag(s)`); the meal plan puts `flag` on the recipe; `kitchen_deals` drops recipes and
+  meat deals that go against them. The record is read in the same query as the recipes.
+- No migration. Backfill `food-recipe-nutrition` (50 recipes a step, by id, after `food-recipe-keys`; writes only
+  what changed). Budget cases for every new argument; the costliest new answer is `kitchen_plan_meals` applying a
+  menu with clashes (4 queries, 14 rows, 237 tokens). `food_recommend` (craving) is 2,428 tokens.
+- Pages: `/kitchen` shows servings and scale on plan entries, flags, per-serving nutrition and what was not
+  counted on recipe cards, the preferences line, and a Menus block (save this week; put a menu on the plan
+  with a confirm, then what was added and what clashed). Shared pages show none of it.
+- Different from the plan: no new tools, no server instruction changes. Not done: editing preferences on the
+  page (Claude sets them); recipe nutrition is not recomputed when the food memory learns a better number
+  (saving the recipe again does it); amounts of the same ingredient in different units are not summed.
+
 **Later, opt-in:** photo attachments (R2), live USDA and barcode lookups, sharing between hubs.
 
 ## 7. Tools: more done on the server, not more tools

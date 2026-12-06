@@ -150,11 +150,11 @@ why owning your own data matters.
 | Aisle-sorted list, shared live with the household | ✅ `/kitchen`, share links; what they changed is listed and undoable |
 | Weekly ads matched to the list and recipes | ✅ by what each item is, not any word in it |
 | Standout meat and seafood deals, swap ideas on the plan | ✅ `kitchen_deals` `potential_deals`, `kitchen_suggest_swaps` (never applied) |
-| Recipe scaling | ◐ servings stored; ⓒ scales on request; P8 scale in the plan and list |
+| Recipe scaling | ✅ servings on a plan entry scale the plan's ingredients and the `from_plan` list; amounts that aren't numbers stay as text |
 | **Pantry with quantities and expiry**, back on the list when out | P8 |
-| Reusable menus ("our usual week") | P8 |
-| Nutrition per serving from ingredients | P8 (the food table) |
-| Diet, allergy and dislike preferences used in plans | P8 |
+| Reusable menus ("our usual week") | ✅ `kitchen_plan_meals` `menu` save/apply/delete, `/kitchen`; clashes listed, never overwritten |
+| Nutrition per serving from ingredients | ✅ estimated from the food memory and USDA table, unmatched listed; used by `fitness_log_meal {recipe}` |
+| Diet, allergy and dislike preferences used in plans | ✅ `food_update` `preferences`; allergens and diet left out of `food_recommend`, flagged on plans; dislikes leaned away from |
 | Item prices and a grocery budget | P8 (small) |
 | Cook mode with steps and timers | ⓒ step by step in chat; a page later |
 | Coupons, loyalty cards | — |

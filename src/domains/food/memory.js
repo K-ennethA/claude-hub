@@ -283,11 +283,14 @@ export function mealPortions(meal, foods) {
  * Food records and their stats for a meal's items. `wanted` are { id, key } pairs (a dish's
  * food id and the generic key are both asked for when logging at a restaurant). Reads: the
  * records by id, then (only for misses) by alias, then the stats: at most three queries.
- * Returns { foods: Map id -> record, byKey: Map key -> record, stats: Map id -> row }.
+ * Returns { foods: Map id -> record, byKey: Map key -> record, stats: Map id -> row }, and
+ * `recipe`: the nutrition worked out from a recipe's ingredients (recipe-nutrition.js) when
+ * `recipeId` names one, read in the same query as the foods.
  */
-export async function loadMemory(store, wanted) {
-  const ids = [...new Set(wanted.map((w) => w.id))];
+export async function loadMemory(store, wanted, { recipeId } = {}) {
+  const ids = [...new Set([...wanted.map((w) => w.id), ...(recipeId ? [recipeId] : [])])];
   const found = await store.getMany(FOOD, ids);
+  const recipe = recipeId ? found.find((f) => f.id === recipeId && f.type === 'recipe')?.nutrition ?? null : null;
   const foods = new Map(found.filter((f) => f.type === 'food').map((f) => [f.id, f]));
   const byKey = new Map();
   for (const f of foods.values()) for (const k of f.keys || [f.key]) byKey.set(k, f);
@@ -300,7 +303,7 @@ export async function loadMemory(store, wanted) {
     }
   }
   const stats = await store.foodStats([...foods.keys()]);
-  return { foods, byKey, stats };
+  return { foods, byKey, stats, recipe };
 }
 
 /** What memory knows about one food: per-unit nutrition, its unit and where it came from. */
@@ -360,13 +363,17 @@ const unitLabel = (u) => (u === 'piece' ? 'pieces' : u);
  *   - Claude's estimate (estimated: true), when memory has nothing for this food;
  *   - the USDA table, when there is no estimate either. At a restaurant, the dish's own memory
  *     comes first, then Claude's estimate, then what is known about the food in general.
+ *   - The recipe cooked (`recipe`, with `mem.recipe` its nutrition from its ingredients): a
+ *     serving of it, when nothing above but the USDA table knows the food and no estimate was given.
  * `keep`: leave every item's numbers as they are (backfill); an item's own `keep` does that for it. `previous`: the meal before an edit,
  * so foods it no longer has lose this meal. Throws a ToolError when an item has no calories and
  * memory can't supply them. Returns { items, foods (records to save), stats (rows), notes }.
  */
 export function fillMeal(mem, plan, { date, mealId, placeId, recipe, previous, keep = false } = {}) {
-  const notes = { reused: [], usda: [], unusual: [] };
+  const notes = { reused: [], usda: [], unusual: [], recipe: [] };
   const changed = new Map();
+  const rn = mem.recipe;
+  const fromRecipe = rn?.per_serving && !rn.servings_unknown ? { per_unit: rn.per_serving, unit: 'piece', source: 'recipe' } : null;
   const items = plan.map((p) => {
     const { keep: kept, ...it } = p.it;
     const name = it.name;
@@ -381,6 +388,7 @@ export function fillMeal(mem, plan, { date, mealId, placeId, recipe, previous, k
       const own = knowledge(food, st, p.dish ? null : p.key);
       k = own && (!given || own.source !== 'usda') ? own : null;
       if (!k && !given && p.dish) k = knowledge(generic, generic && mem.stats.get(generic.id), p.key);
+      if (p.isRecipe && fromRecipe && !given && (!own || own.source === 'usda')) k = fromRecipe;
     }
     const unit = food?.unit ?? k?.unit ?? baseUnitFor(q, name);
     const typical = st && st.unit === unit ? st.typical : undefined;
@@ -395,7 +403,8 @@ export function fillMeal(mem, plan, { date, mealId, placeId, recipe, previous, k
       }
       if (amount === null) {
         if (!given) {
-          throw new ToolError(`can't tell how much "${it.quantity}" of ${name} is in ${unitLabel(k.unit)}, which is how the hub knows it: give the amount in ${unitLabel(k.unit)} or grams, or estimate calories (estimated: true)`);
+          const u = k.source === 'recipe' ? 'servings' : unitLabel(k.unit);
+          throw new ToolError(`can't tell how much "${it.quantity}" of ${name} is in ${u}, which is how the hub knows it: give the amount in ${u}${k.source === 'recipe' ? '' : ' or grams'}, or estimate calories (estimated: true)`);
         }
         k = null; // keep Claude's estimate
       } else {
@@ -407,8 +416,11 @@ export function fillMeal(mem, plan, { date, mealId, placeId, recipe, previous, k
         it.unit = k.unit;
         it.src = k.source === 'owner' || k.source === 'label' ? 'saved' : k.source;
         if (assumed && !it.quantity) it.quantity = fmtAmount(amount, k.unit);
-        const label = assumed ? `${name} (${fmtAmount(amount, k.unit)}${k.source === 'usda' ? '' : ', usual'})` : name;
-        (k.source === 'usda' ? notes.usda : notes.reused).push(label);
+        if (k.source === 'recipe') notes.recipe.push(`${name} (${r4(amount)} serving${amount === 1 ? '' : 's'})`);
+        else {
+          const label = assumed ? `${name} (${fmtAmount(amount, k.unit)}${k.source === 'usda' ? '' : ', usual'})` : name;
+          (k.source === 'usda' ? notes.usda : notes.reused).push(label);
+        }
       }
     } else if (!given) {
       throw new ToolError(`calories missing for "${name}" and the hub has nothing on it yet: estimate calories (and macros) and set estimated: true`);
@@ -474,7 +486,7 @@ export function fillMeal(mem, plan, { date, mealId, placeId, recipe, previous, k
 /** loadMemory() and fillMeal() for one meal: at most three queries. */
 export async function remember(store, items, opts = {}) {
   const plan = planItems(items, opts);
-  const mem = await loadMemory(store, wantedFor(plan, opts.previous));
+  const mem = await loadMemory(store, wantedFor(plan, opts.previous), { recipeId: opts.recipe?.id });
   return fillMeal(mem, plan, opts);
 }
 
@@ -517,6 +529,7 @@ export function memoryMessage(notes) {
   const parts = [];
   if (notes.reused.length) parts.push(`From your history: ${notes.reused.join(', ')}.`);
   if (notes.usda.length) parts.push(`USDA values: ${notes.usda.join(', ')}.`);
+  if (notes.recipe?.length) parts.push(`From the recipe's ingredients (estimated): ${notes.recipe.join(', ')}.`);
   if (notes.unusual.length) parts.push(`Check: ${notes.unusual.join('; ')}.`);
   return parts.join(' ');
 }
