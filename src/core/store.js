@@ -71,12 +71,33 @@ function selectSql(fields, t = '') {
   return `${columns}, ${pairs.length ? `json_object(${pairs.join(', ')})` : "'{}'"} AS data`;
 }
 
+/**
+ * ORDER BY for `order`: { by, desc = true, rank? } or an array of them (the first sorts first).
+ * `rank` sorts by a list of values instead of the field itself: ['high', '*', 'low'] puts high
+ * first and low last, '*' standing for every other value, missing included.
+ */
 function orderSql(order) {
+  if (Array.isArray(order)) {
+    if (!order.length) return orderSql();
+    return [...order.map((o) => orderKey(o)), `${WHEN} DESC`, 'rowid DESC'].join(', ');
+  }
   const by = order?.by ?? 'when';
   const dir = order?.desc === false ? 'ASC' : 'DESC';
   if (by === 'when') return `${WHEN} ${dir}, created_at ${dir}, rowid ${dir}`;
   if (by === 'created') return `created_at ${dir}, rowid ${dir}`;
-  return `${fieldSql(by)} ${dir}, ${WHEN} DESC, rowid DESC`;
+  return `${orderKey(order)}, ${WHEN} DESC, rowid DESC`;
+}
+
+function orderKey({ by, desc, rank } = {}) {
+  const col = by === 'created' ? 'created_at' : fieldSql(by ?? 'when');
+  if (!rank) return `${col} ${desc === false ? 'ASC' : 'DESC'}`;
+  const rest = rank.includes('*') ? rank.indexOf('*') : rank.length;
+  const whens = rank.map((v, i) => {
+    if (v === '*') return '';
+    if (!/^[\w -]{1,40}$/.test(String(v))) throw new Error(`bad rank value: ${v}`);
+    return ` WHEN '${v}' THEN ${i}`;
+  });
+  return `CASE ${col}${whens.join('')} ELSE ${rest} END ASC`;
 }
 
 /** A row as a record; with `fields`, missing fields (null in the projection) are left out. */
@@ -127,6 +148,9 @@ const OPS = { eq: '=', ne: '!=', gt: '>', gte: '>=', lt: '<', lte: '<=' };
  *   has: x                the field is an array containing x
  *   exists: bool          the field is present (not null)
  *   eqi: 'text'           equals, ignoring case
+ *   contains: 'text'      a text field contains this, ignoring case (A-Z only: use find() for accents)
+ *   has_contains: 'text'  the field is an array with an element containing this, ignoring case
+ *                         (genre "comedy" matches "dark comedy")
  */
 function whereSql(where, out) {
   for (const [field, cond] of Object.entries(where || {})) {
@@ -158,6 +182,12 @@ function whereSql(where, out) {
         out.where.push(`${col} IS ${v ? 'NOT ' : ''}NULL`);
       } else if (op === 'eqi') {
         out.where.push(`lower(${col}) = lower(?)`);
+        out.args.push(v);
+      } else if (op === 'contains') {
+        out.where.push(`instr(lower(${col}), lower(?)) > 0`);
+        out.args.push(v);
+      } else if (op === 'has_contains') {
+        out.where.push(`EXISTS (SELECT 1 FROM json_each(data, '$.${field}') WHERE instr(lower(value), lower(?)) > 0)`);
         out.args.push(v);
       } else {
         throw new Error(`unknown where operator: ${op}`);
@@ -255,7 +285,7 @@ export class Store {
     return unique.map((id) => byId.get(id)).filter(Boolean);
   }
 
-  #query(domain, { type, since, until, where, parent }) {
+  #query(domain, { type, since, until, where, parent, parentWhere }) {
     checkDomain(domain);
     const out = { where: ['domain = ?'], args: [domain] };
     const types = type === undefined ? [] : [].concat(type);
@@ -276,6 +306,14 @@ export class Store {
       out.args.push(String(parent));
     }
     whereSql(where, out);
+    if (parentWhere && Object.keys(parentWhere).length) {
+      // Filters on each record's parent (a watch's title), looked up by primary key. Inside the
+      // subquery, `data` is the parent's: the alias hides the outer table's columns there.
+      const sub = { where: [], args: [] };
+      whereSql(parentWhere, sub);
+      out.where.push(`EXISTS (SELECT 1 FROM records p WHERE p.domain = records.domain AND p.id = json_extract(records.data, '$.parent') AND ${sub.where.join(' AND ')})`);
+      out.args.push(...sub.args);
+    }
     return out;
   }
 
@@ -285,12 +323,13 @@ export class Store {
    *   type     string or array of types
    *   since, until  'YYYY-MM-DD' (or ISO); `until` includes that whole day
    *   where    filters on fields, run in SQL (see whereSql)
-   *   order    { by: field | 'when' | 'created', desc = true }; default newest first
+   *   parentWhere  the same filters on each record's parent (watches of titles rated 8+)
+   *   order    { by: field | 'when' | 'created', desc = true, rank? }, or an array; default newest first
    *   fields   only these fields of the JSON data (columns always come back)
    *   limit    default 50. `all: true` returns every match: only for catalog types.
    */
-  async list(domain, { type, since, until, where, parent, order, fields, limit = 50, all = false } = {}) {
-    const q = this.#query(domain, { type, since, until, where, parent });
+  async list(domain, { type, since, until, where, parent, parentWhere, order, fields, limit = 50, all = false } = {}) {
+    const q = this.#query(domain, { type, since, until, where, parent, parentWhere });
     let sql = `SELECT ${selectSql(fields)} FROM records WHERE ${q.where.join(' AND ')} ORDER BY ${orderSql(order)}`;
     if (!all) {
       sql += ' LIMIT ?';
@@ -489,9 +528,11 @@ export class Store {
    *   put     { domain: [records] }   insert or replace records
    *   unlink  [{ from?, to?, rel? }]  delete links
    *   link    [link]                  insert or update links (runs last, so new records exist)
+   *   ids     [{ source, ext_id, to: [domain, id] }]  outside ids (external_ids); an id that
+   *           already names a record keeps it (first wins), so imports never move one
    * Returns { put: { domain: stored records }, removed, unlinked, linked }.
    */
-  async commit({ move = [], remove = {}, put = {}, unlink = [], link = [] } = {}) {
+  async commit({ move = [], remove = {}, put = {}, unlink = [], link = [], ids = [] } = {}) {
     const ts = this.now().toISOString();
     const parts = [];
     for (const m of move) for (const s of this.#moveStmts(m)) parts.push(['move', null, s]);
@@ -502,7 +543,8 @@ export class Store {
     for (const [domain, recs] of Object.entries(put)) for (const r of recs) parts.push(['put', domain, this.#upsert(domain, r, ts)]);
     for (const u of unlink) parts.push(['unlink', null, this.#unlinkStmt(u)]);
     for (const l of link) parts.push(['link', null, this.#linkStmt(l, ts)]);
-    const out = { put: Object.fromEntries(Object.keys(put).map((d) => [d, []])), removed: 0, unlinked: 0, linked: 0 };
+    for (const x of ids) parts.push(['id', null, this.#extIdStmt(x)]);
+    const out ={ put: Object.fromEntries(Object.keys(put).map((d) => [d, []])), removed: 0, unlinked: 0, linked: 0 };
     if (!parts.length) return out;
     const res = await this.db.batch(parts.map((p) => p[2]));
     parts.forEach(([kind, domain], i) => {
@@ -512,6 +554,67 @@ export class Store {
       else if (kind === 'link') out.linked++;
     });
     return out;
+  }
+
+  #extIdStmt({ source, ext_id, to }) {
+    const [d, id] = linkEnd(to, 'to');
+    if (!/^[a-z][a-z0-9_]*$/.test(String(source))) throw new Error(`bad id source: ${source}`);
+    if (ext_id === undefined || ext_id === null || ext_id === '') throw new Error('ext_id is required');
+    return this.db
+      .prepare('INSERT INTO external_ids (source, ext_id, domain, id) VALUES (?, ?, ?, ?) ON CONFLICT (source, ext_id) DO NOTHING')
+      .bind(source, String(ext_id), d, id);
+  }
+
+  /**
+   * The records some outside ids name: `refs` are [source, ext_id] pairs (an ISBN, a TMDB id).
+   * Returns a Map from "source:ext_id" to [domain, id]. One query (a batch for over 45 pairs).
+   */
+  async findExternal(refs) {
+    const unique = [...new Map(refs.filter((r) => r?.[1] !== undefined && r[1] !== null && r[1] !== '').map(([s, x]) => [`${s}:${x}`, [s, String(x)]])).values()];
+    const out = new Map();
+    if (!unique.length) return out;
+    const stmts = [];
+    for (let i = 0; i < unique.length; i += 45) {
+      const c = unique.slice(i, i + 45);
+      stmts.push(this.db.prepare(`SELECT source, ext_id, domain, id FROM external_ids WHERE (source, ext_id) IN (VALUES ${c.map(() => '(?, ?)').join(', ')})`).bind(...c.flat()));
+    }
+    const results = stmts.length === 1 ? [(await stmts[0].all()).results] : (await this.db.batch(stmts)).map((r) => r.results);
+    for (const row of results.flat()) out.set(`${row.source}:${row.ext_id}`, [row.domain, row.id]);
+    return out;
+  }
+
+  /** The outside ids of one record: { source: ext_id }. One query. */
+  async externalIdsOf(domain, id) {
+    checkDomain(domain);
+    const { results } = await this.db.prepare('SELECT source, ext_id FROM external_ids WHERE domain = ? AND id = ?').bind(domain, String(id)).all();
+    return Object.fromEntries(results.map((r) => [r.source, r.ext_id]));
+  }
+
+  /**
+   * Every link of one relation, optionally only from / to one domain: the adaptations, or the
+   * books in series. For relations a record has at most a few of; at most `limit` (500) rows, no
+   * join unless `fields` asks for fields of the record linked to. One query.
+   * Returns [{ from: [domain, id], to: [domain, id], position?, data?, record? }].
+   */
+  async linksOf({ rel, from, to, fields, limit = 500 }) {
+    const where = ['l.rel = ?'];
+    const args = [checkRel(rel)];
+    for (const [end, d] of [['from', from], ['to', to]]) {
+      if (d === undefined) continue;
+      checkDomain(d);
+      where.push(`l.${end}_domain = ?`);
+      args.push(d);
+    }
+    const join = fields ? ` JOIN records r ON r.domain = l.to_domain AND r.id = l.to_id` : '';
+    const cols = `l.from_domain, l.from_id, l.to_domain, l.to_id, l.position, l.data AS link_data${fields ? `, ${selectSql(fields, 'r')}` : ''}`;
+    const { results } = await this.db.prepare(`SELECT ${cols} FROM links l${join} WHERE ${where.join(' AND ')} LIMIT ?`).bind(...args, limit).all();
+    return results.map((row) => {
+      const out = { from: [row.from_domain, row.from_id], to: [row.to_domain, row.to_id] };
+      if (row.position !== null && row.position !== undefined) out.position = row.position;
+      if (row.link_data && row.link_data !== '{}') out.data = JSON.parse(row.link_data);
+      if (fields) out.record = toRecord(row, fields);
+      return out;
+    });
   }
 
   /** Insert or update links. One query. Returns how many were written. */

@@ -149,20 +149,8 @@ export function resolveTitle(titles, ref, { mode = 'existing', kind, year, newTi
 
 // ---------------------------------------------------------------- genres, platforms, lists
 
-const GENRE_ALIASES = {
-  'sci fi': 'sci-fi', scifi: 'sci-fi', 'science fiction': 'sci-fi', sf: 'sci-fi',
-  'rom com': 'romantic comedy', romcom: 'romantic comedy', 'rom-com': 'romantic comedy',
-  doc: 'documentary', docu: 'documentary', docuseries: 'documentary', documentaries: 'documentary',
-  animated: 'animation', cartoon: 'animation', cartoons: 'animation',
-  comedies: 'comedy', dramas: 'drama', thrillers: 'thriller', westerns: 'western', musicals: 'musical',
-  mysteries: 'mystery', 'true-crime': 'true crime', truecrime: 'true crime', 'reality tv': 'reality',
-  'super hero': 'superhero', superheroes: 'superhero', 'scary': 'horror', romcoms: 'romantic comedy',
-};
-
-export function canonGenre(g) {
-  const s = String(g ?? '').toLowerCase().trim().replace(/[_]+/g, ' ').replace(/\s+/g, ' ');
-  return GENRE_ALIASES[s] ?? s;
-}
+// The genre vocabulary is shared with books (src/core/genres.js).
+export { canonGenre, genreMatches } from '../../core/genres.js';
 
 /** Accept an array or a comma/slash separated string; trims, dedupes, drops empties. */
 export function toList(v, canon = (x) => String(x).trim()) {
@@ -174,11 +162,6 @@ export function toList(v, canon = (x) => String(x).trim()) {
     if (c && !out.includes(c)) out.push(c);
   }
   return out;
-}
-
-export function genreMatches(titleGenres = [], wanted) {
-  const w = canonGenre(wanted);
-  return titleGenres.some((g) => g === w || g.includes(w));
 }
 
 export const platformKey = (p) => normalizeName(p).replace(/ /g, '');

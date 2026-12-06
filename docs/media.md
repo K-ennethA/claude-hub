@@ -22,6 +22,8 @@ knowledge when you don't say them.
 | "What's on my watchlist that's on Netflix?" | `media_watchlist` (platform) |
 | "Have I seen Arrival?" / "What sci-fi have I rated 8 or more?" | `media_search` |
 | "What did I watch last week?" / "When did I last watch Paddington 2?" | `media_history` |
+| "What comedies did I watch this year?" / "...that I rated 8 or more?" | `media_history` (`genre: "comedy"`, `min_rating: 8`) |
+| "Add the Dune movie, it's based on the book" | `media_add_title` (`based_on: "Dune by Frank Herbert"`, `tmdb_id`, `series` when Claude knows them) |
 | "How much TV did I watch this year?" | `media_stats` |
 | "What should I watch tonight? Something light, under 2 hours" | `media_recommend`, then Claude picks 3-5 and says why |
 
@@ -34,18 +36,18 @@ movies called "Dune"), the tool returns both with ids and Claude asks you which 
 
 | Tool | What it does |
 |---|---|
-| `media_add_title` | Add a movie/show (default status `watchlist`). Deduplicates by name (+ year/kind): an existing title is updated and its genres/tags merged. A title you've already finished isn't moved back to the watchlist. |
+| `media_add_title` | Add a movie/show (default status `watchlist`). Deduplicates by TMDB id (`tmdb_id`), then by name (+ year/kind): an existing title is updated and its genres/tags merged. A title you've already finished isn't moved back to the watchlist. Takes `based_on` (the book it adapts), `series` / `series_position` (a franchise) and `creators`. |
 | `media_log_watch` | Log a viewing of a movie, episode(s) or season. Creates the title if new. Movies become `finished`. Shows become `watching` and their progress moves forward, never back. `finished: true` ends a series. A rating sets the title's rating. Rewatches are detected. Date defaults to today in your time zone. |
 | `media_rate` | Set a 0-10 rating, optionally with a short review. |
-| `media_update_title` | Change status, rating, platform, genres, tags, notes, priority, progress, name, kind or year. Setting `rating` or `platform` to `null` clears it. |
+| `media_update_title` | Change status, rating, platform, genres, tags, notes, priority, progress, name, kind, year, `based_on`, `series`, `creators` or `tmdb_id`. Setting `rating` or `platform` to `null` clears it. |
 | `media_remove` | Delete a title along with its watch logs, or delete one watch log by `watch_id`. |
 | `media_search` | Text search (fuzzy on names, plus genres, tags, people and notes) with filters for kind, status, genre, platform, tag, `min_rating` and a watched date range. Each result has `last_watched` and `watch_count`. Default 25 results, with `total`. |
 | `media_watchlist` | Sections for `watching` (progress, next episode, days since you last watched), `paused` and `watchlist` (sorted by priority, date added, name, year or runtime). `counts` has every section's size; each section lists up to `limit` titles (default 10) and `more` says when one is cut. |
-| `media_history` | Watches in a date range (or with someone: `with_whom`, accents ignored), newest first (default: the last 30 days), up to `limit` rows (default 25), with a summary of the whole period. Rows are short: `ep` is an episode label such as `S2E5`, `S2E3-5` or `S2 done`. |
+| `media_history` | Watches in a date range (or with someone: `with_whom`, accents ignored), newest first (default: the last 30 days), up to `limit` rows (default 25), with a summary of the whole period. `genre` ("comedy" also matches "dark comedy") and `min_rating` filter by the watched title, in SQL. Rows are short: `ep` is an episode label such as `S2E5`, `S2E3-5` or `S2 done`. |
 | `media_stats` | Counts by kind/status, average rating, top rated, genres, platforms, watches/episodes/hours in a period, watches per month (the last 12 months of the period), and viewing streaks (`current_days`, `longest_days`, `longest_ended`: consecutive days with a watch, over the whole period, all of history by default). |
-| `media_recommend` | Taste profile (genre affinity from your ratings, loved ≥8, disliked ≤4, dropped, library size), the best-fitting watchlist candidates with reasons (default 8), shows to continue, optional rewatches, recently watched, and `guidance` for Claude. It doesn't list your whole library: Claude passes the new titles it is considering as `check`, and the hub says which you already have, how you rated them or that you dropped them. `check` on its own returns only that. Read-only. |
+| `media_recommend` | Taste profile (genre affinity from your ratings of shows, movies and books, top creators, loved ≥8, loved books, disliked ≤4, dropped, library size), the best-fitting watchlist candidates with reasons (default 8; `read_first` when the book it adapts is unread), `from_books` (the movie or show of a book you loved), `next_in_series` (franchises), shows to continue, optional rewatches, recently watched, and `guidance` for Claude. It doesn't list your whole library: Claude passes the new titles it is considering as `check`, and the hub says which you already have, how you rated them or that you dropped them. `check` on its own returns only that. Read-only. |
 
-Statuses: `watchlist`, `watching`, `finished`, `dropped`, `paused`. Ratings are 0-10, so 4 out of 5 stars is stored as 8.
+Statuses: `watchlist`, `watching`, `finished`, `dropped`, `paused`. Ratings are 0-10 with one decimal, so 4 out of 5 stars is stored as 8 and 4.5 stars as 9.
 
 Each title keeps running totals of its watches, `watch_count` and `last_watched`, updated with
 every logged or deleted watch. Each watch stores its title as `parent`. On a hub from before
@@ -68,6 +70,37 @@ to my comfort movies"); new names start new ones, and the answer says what it wa
 
 `runtime_min` is the movie's length or a typical episode's length. The hours estimate and the
 `max_runtime_min` filter both use it.
+
+**Books, creators and franchises.** A title can say which book it adapts (`based_on`, "Dune by
+Frank Herbert"); when that book is in your library the two are linked (`adaptation_of`), from
+whichever is added second. Creators (directors, showrunners) are linked `by` to creator records
+shared with books, so a writer you love on the page counts on screen too. Franchises are series
+(`series`, `series_position`). Genres use one vocabulary with books ("Science Fiction" is
+"sci-fi"). A TMDB id is kept as an outside id ("movie/603"), so the same film is never added
+twice. Older titles get their keys, genres and creator links from the `media-keys`,
+`media-genres` and `media-creators` backfills.
+
+## Importing from Letterboxd
+
+Open **Shows & movies** in the hub (`/media`) and choose **Import from Letterboxd**
+(`/media/import`).
+
+1. On Letterboxd: **Settings**, **Data**, **Export your data**. You get a zip; unzip it.
+2. Upload the files you want, one at a time, in any order:
+   - `diary.csv`: every logged viewing becomes a watch with its date, rewatch flag, tags and
+     rating, and the film's `watch_count` and `last_watched` move with it.
+   - `ratings.csv` and `watched.csv`: films you've seen (finished), with your ratings.
+     `watched.csv` has no viewing dates, so those films don't count toward this year.
+   - `watchlist.csv`: your watchlist (picked from the file name, or choose "My watchlist").
+   Files in Letterboxd's import format (`Title`, `Year`, `tmdbID`, `imdbID`, `Directors`,
+   `Rating` or `Rating10`, `WatchedDate`, `Rewatch`, `Tags`) work too.
+3. Ratings are doubled to 0-10 (3.5 stars is 7). A tag that names a genre becomes a genre.
+
+Films already in the hub are matched by TMDB or IMDb id, else by name and year, and filled in:
+nothing is duplicated, a status only moves forward (watchlist, then watching, then finished)
+and a rating is only set where there was none. Each diary entry has a fixed id, so importing the
+same file twice adds nothing. Large files go in pieces of 100 rows; the page carries on by itself
+(without JavaScript, pick the file again and press Continue).
 
 ## iPhone Shortcuts
 

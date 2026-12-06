@@ -68,12 +68,12 @@ test('recommend returns taste and fitting candidates, and checks ideas against t
   await call(ctx, 'books_add', { title: 'The Night Circus', pages: 400, genres: ['fantasy'] });
   await call(ctx, 'books_add', { title: 'Long Epic', pages: 900, genres: ['fantasy'] });
   const rec = await call(ctx, 'books_recommend', { max_pages: 500 });
-  assert.equal(rec.taste_profile.top_genres[0].genre, 'fantasy');
-  assert.equal(rec.taste_profile.loved.length, 2);
-  assert.equal(rec.taste_profile.disliked[0].title, 'Some Thriller');
+  assert.equal(rec.taste.top_genres[0].genre, 'fantasy');
+  assert.equal(rec.taste.loved.length, 2);
+  assert.equal(rec.taste.disliked[0].title, 'Some Thriller');
   assert.deepEqual(rec.candidates.map((c) => c.title), ['The Night Circus']);
   assert.equal(rec.library, undefined, 'the library is not listed; check covers it');
-  assert.equal(rec.taste_profile.library_size, 5);
+  assert.equal(rec.taste.library_size, 5);
   assert.match(rec.guidance, /at most 3/);
   assert.match(rec.guidance, /check/);
 
@@ -113,7 +113,7 @@ test('addBooks: many at once in one write, deduped, with estimated or missing fi
     { title: 'Dune', status: 'to_read' },
     { title: 'Nothing picked' },
   ]);
-  assert.equal(ctx.queries() - q0, 2, 'one load, one putMany');
+  assert.equal(ctx.queries() - q0, 4, 'one load, two lookups (creators, adaptations), one write');
   assert.deepEqual([r.read, r.to_read, r.rated], [3, 1, 0]);
   const all = await ctx.store.list('books', { type: 'book', all: true });
   assert.equal(all.length, 2 + 3);
@@ -138,4 +138,40 @@ test('addBooks: many at once in one write, deduped, with estimated or missing fi
   const none = await addBooks(ctx, [{ title: 'Dune', status: 'to_read' }, { title: '1984', author: 'George Orwell', status: 'finished', when: 'earlier' }]);
   assert.deepEqual([none.read, none.to_read, none.rated, none.saved.length], [0, 0, 0, 0]);
   assert.equal(ctx.queries() - q1, 1);
+});
+
+test('books_list filters and sorts in SQL: genre, author, min_rating, text, sort', async () => {
+  const ctx = testContext();
+  const add = (title, author, genres, extra = {}) => call(ctx, 'books_add', { title, author, genres, ...extra });
+  await add('Glass Orchard', 'Ada Example', ['fantasy'], { status: 'finished', rating: 9, pages: 400 });
+  await add('Salt Gate', 'Ada Example', ['urban fantasy'], { status: 'finished', rating: 6.5, pages: 250 });
+  await add('Iron Tide', 'Ben Sample', ['Science Fiction'], { status: 'finished', rating: 8, pages: 600 });
+  await add('Quiet Harbor', 'Cara Placeholder', ['mystery'], { priority: 'low' });
+  await add('Ember Sea', 'Ben Sample', ['sci-fi'], { priority: 'high' });
+  await add('Paper House', 'Cara Placeholder', ['mystery']);
+
+  const fantasy = await call(ctx, 'books_list', { genre: 'fantasy' });
+  assert.deepEqual(fantasy.finished.map((b) => b.title).sort(), ['Glass Orchard', 'Salt Gate'], '"fantasy" also matches "urban fantasy"');
+  assert.deepEqual(fantasy.counts, { reading: 0, to_read: 0, finished: 2 });
+
+  const scifi = await call(ctx, 'books_list', { genre: 'sci fi', status: 'all' });
+  assert.deepEqual([...(scifi.finished || []), ...(scifi.to_read || [])].map((b) => b.title).sort(), ['Ember Sea', 'Iron Tide']);
+
+  const byAda = await call(ctx, 'books_list', { author: 'example' });
+  assert.equal(byAda.finished.length, 2);
+
+  const best = await call(ctx, 'books_list', { status: 'finished', min_rating: 7, sort: 'rating' });
+  assert.deepEqual(best.finished.map((b) => [b.title, b.rating]), [['Glass Orchard', 9], ['Iron Tide', 8]]);
+  const short = await call(ctx, 'books_list', { status: 'finished', sort: 'pages' });
+  assert.deepEqual(short.finished.map((b) => b.title), ['Salt Gate', 'Glass Orchard', 'Iron Tide'], 'shortest first');
+
+  // The reading list: high priority first, low last.
+  const toRead = await call(ctx, 'books_list', { status: 'to_read' });
+  assert.equal(toRead.to_read[0].title, 'Ember Sea');
+  assert.equal(toRead.to_read.at(-1).title, 'Quiet Harbor');
+
+  const q = await call(ctx, 'books_list', { query: 'harbor' });
+  assert.deepEqual(q.to_read.map((b) => b.title), ['Quiet Harbor']);
+  const none = await call(ctx, 'books_list', { genre: 'poetry' });
+  assert.ok(Object.values(none.counts).every((n) => n === 0));
 });

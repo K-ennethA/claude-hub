@@ -316,6 +316,45 @@ function books() {
   return out;
 }
 
+// ======================================================================= across books and media
+// Phase 4 data, made without drawing random numbers so the rest of the history stays the same:
+// some titles adapt library books (old-shaped: based_on text only, so the backfills add the keys
+// and links), a few book series and a film franchise, and outside ids (ISBN, TMDB).
+
+/** Titles 63, 73, 83... adapt books: loved ones first, then some still to read. */
+function adaptations(titles, bks) {
+  const loved = bks.filter((b) => b.status === 'finished' && b.rating >= 8).slice(0, 5);
+  const toRead = bks.filter((b) => b.status === 'to_read').slice(0, 4);
+  [...loved, ...toRead].forEach((b, n) => {
+    const t = titles[63 + n * 10];
+    if (t) t.based_on = `${b.title} by ${b.author}`;
+  });
+}
+
+const isbnFor = (i) => {
+  const core = `978000${String(i).padStart(6, '0')}`;
+  return core + ((10 - ([...core].reduce((n, d, k) => n + Number(d) * (k % 2 ? 3 : 1), 0) % 10)) % 10);
+};
+
+/** Series (books 5-40-80 and 12-76-77, 20-30-114 ending in a dropped one; films 61-65-70) and outside ids. */
+function works(titles, bks) {
+  const put = { books: [], media: [] };
+  const link = [];
+  const series = (domain, sid, name, members) => {
+    put[domain].push({ id: sid, type: 'series', name, key: name.toLowerCase() });
+    members.forEach((rec, n) => rec && link.push({ from: [domain, rec.id], rel: 'in_series', to: [domain, sid], position: n + 1 }));
+  };
+  series('books', 'se_ember-cycle', 'Ember Cycle', [bks[5], bks[40], bks[80]]);
+  series('books', 'se_starlight-saga', 'Starlight Saga', [bks[12], bks[76], bks[77]]);
+  series('books', 'se_salt-archive', 'Salt Archive', [bks[20], bks[30], bks[114]]);
+  series('media', 'se_hollow-gate', 'Hollow Gate', [titles[61], titles[65], titles[70]]);
+  const ids = [
+    ...bks.slice(0, 30).map((b, i) => ({ source: 'isbn', ext_id: isbnFor(i + 1), to: ['books', b.id] })),
+    ...titles.filter((t) => t.kind === 'movie').slice(0, 30).map((t, i) => ({ source: 'tmdb', ext_id: `movie/${100001 + i}`, to: ['media', t.id] })),
+  ];
+  return { put, link, ids };
+}
+
 // ======================================================================= food
 const CUISINES = {
   mexican: { names: ['Tacos El Gordo', 'Taqueria {n}', 'La {n} Cocina', 'Tacos {n}', '{n} Mariscos', 'Birrieria {n}'], dishes: ['birria tacos', 'carnitas tacos', 'al pastor tacos', 'fish tacos', 'carne asada burrito', 'chile relleno', 'quesabirria', 'elote', 'shrimp ceviche', 'chilaquiles', 'pozole', 'enchiladas verdes'] },
@@ -638,6 +677,7 @@ export async function historyContext() {
   const kit = kitchen(fd.recipes);
   const ses = sessions();
   const shares = people(med, fd);
+  adaptations(med.titles, bks);
   await ctx.store.putMany('shares', shares);
   await ctx.store.putMany('fitness', fit);
   await ctx.store.putMany('media', [...med.titles, ...med.watches]);
@@ -645,6 +685,7 @@ export async function historyContext() {
   await ctx.store.putMany('food', [...fd.entities, ...fd.visits, ...fd.cooks]);
   await ctx.store.putMany('kitchen', kit);
   await ctx.store.putMany('sessions', ses);
+  await ctx.store.commit(works(med.titles, bks));
 
   // Before phase 1 fixes, rows had no folded words for accent-insensitive search: the fold
   // backfills below add them, as on an existing hub.
@@ -694,6 +735,8 @@ export async function historyContext() {
     recipe: fd.recipes[0],
     visit: fd.visits.at(-1),
     session: ses[0],
+    adaptation: med.titles.find((t) => t.based_on),
+    isbn: isbnFor(1),
   };
   Object.assign(samples, listed);
   samples.placeDish = fd.entities.find((r) => r.type === 'dish' && r.place_id === samples.place.id);

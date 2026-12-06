@@ -67,14 +67,21 @@ A log record that belongs to a catalog record (a watch of a title, a visit to a 
 | `await store.putMany(domain, records)` | Insert or replace many in one transaction. Returns the stored records. |
 | `await store.removeMany(domain, ids)` | Delete many in one transaction. Returns how many were removed. |
 | `await store.write(domain, { put, remove })` | Puts and deletes together in one transaction (one query). Returns `{ put, removed }`. |
-| `await store.commit({ move, remove, put, unlink, link })` | Writes across domains and links in one transaction (one query), in an order the foreign keys accept. `put`/`remove` are `{ domain: [...] }`. Returns `{ put: { domain: records }, removed, unlinked, linked }`. |
+| `await store.commit({ move, remove, put, unlink, link, ids })` | Writes across domains and links in one transaction (one query), in an order the foreign keys accept. `put`/`remove` are `{ domain: [...] }`; `ids` are outside ids (below). Returns `{ put: { domain: records }, removed, unlinked, linked }`. |
+| `await store.findExternal([[source, ext_id], ...])` / `externalIdsOf(domain, id)` | Which records some outside ids name (a `Map` from `"source:ext_id"` to `[domain, id]`, one query however many) / one record's ids. |
 | `mergeRecord(record, changes)` | What `patch` would store, without touching the database. Use it to change records you already loaded, then `putMany` them. |
 
 **Query budget.** On Cloudflare's free plan, one request can run at most 50 database queries, and a batch counts as one. `put`, `get`, `list` and `remove` are one query each; `patch` is two; `putMany` and `removeMany` are one no matter how many rows. Never call `put`, `patch` or `remove` in a loop over user data: collect the changes and write them with `putMany` and `removeMany`. Tests can check a tool's cost with `ctx.queries()` from `testContext()` (see `src/core/store.test.js`).
 
-**Filters** (`where`) run in SQL on any field: `{ status: 'wishlist' }`, `{ rating: { gte: 8 } }`, `{ status: { in: ['a', 'b'] } }`, `{ genres: { has: 'comedy' } }`, `{ name: { eqi: 'dune' } }`, `{ rating: null }` (missing), `{ parent: { exists: true } }`. `order: { by: 'rating' }` sorts by a field, newest first otherwise. Work done in SQL does not count toward the Worker's 10 ms of CPU, so filter, sort and total there; keep fuzzy matching and scoring of short lists in code. `search(records, { query, fields, filters, since, until, limit, sort })` from `src/core/search.js` ranks loaded records.
+**Filters** (`where`) run in SQL on any field: `{ status: 'wishlist' }`, `{ rating: { gte: 8 } }`, `{ status: { in: ['a', 'b'] } }`, `{ genres: { has: 'comedy' } }`, `{ genres: { has_contains: 'comedy' } }` (an element containing it: "dark comedy"), `{ author: { contains: 'le guin' } }` (case ignored), `{ name: { eqi: 'dune' } }`, `{ rating: null }` (missing), `{ parent: { exists: true } }`. `order: { by: 'rating' }` sorts by a field, newest first otherwise; `order` can be a list, and `{ by: 'priority', rank: ['high', '*', 'low'] }` sorts by a fixed order of values (`*` is every other value). On `list`, `parentWhere` filters log records by their parent record (watches of titles rated 8 or more: `{ type: 'watch', parentWhere: { rating: { gte: 8 } } }`). Work done in SQL does not count toward the Worker's 10 ms of CPU, so filter, sort and total there; keep fuzzy matching and scoring of short lists in code. `search(records, { query, fields, filters, since, until, limit, sort })` from `src/core/search.js` ranks loaded records.
 
 **Text matching** ignores case and accents everywhere: use `fold(text)` (or `foldIncludes(text, part)`) from `src/core/search.js` when comparing text in code, never `toLowerCase()`, so code agrees with `find`. For `find` to match accented text, `put` keeps folded words inside the record (as `_f`; reads never return it). A domain that uses `find` exports `foldBackfill('<domain>-search-fold', domain)` from `src/core/backfill.js` so records saved before get them.
+
+**Outside ids** (`external_ids`, migration 0007): an ISBN, a TMDB or IMDb id, a Goodreads id. Pass them to `commit` as `ids: [{ source, ext_id, to: [domain, id] }]` (`source` is lowercase, e.g. `isbn`, `tmdb`); an id that already names a record keeps it (first wins), and the ids go when the record is deleted. Look one up with `findExternal` before matching by name, so the same id never makes two records. Normalise first (ISBN-13 digits; TMDB as `movie/603` or `tv/1399`).
+
+**Keys for matching in SQL.** A catalog that other domains or imports match by name stores a normalised `key` on each record (a book's `titleKey(title)`, a title's `nameKey(name)`), written on every save and filled in by a backfill, so a lookup of many names is one `where: { key: { in: [...] } }` query instead of loading the catalog.
+
+**Genres** are one vocabulary across domains (`src/core/genres.js`): store `genreList(input)` ("Science Fiction" and "sci fi" are both "sci-fi"), compare with `genreMatches(genres, wanted)`, and turn shelves or tags that name a genre into one with `asGenre(tag)`. A domain with genres exports `genreBackfill('<domain>-genres', domain, type)`.
 
 **Data backfills.** When a change needs existing data moved or derived (setting `parent`, rebuilding totals), export it from your domain as `backfills: [...]` on the default export. Use `parentBackfill(name, domain, type, field)` from `src/core/backfill.js` for parents. Steps run in the background a few at a time, resume from a cursor, write at most about 200 records, and must be safe to run twice. The test history runs every backfill, so the budget test checks them.
 
@@ -112,6 +119,19 @@ Use `src/core/people.js`, never your own matching. It also turns roles into peop
   becomes a new person.
 - To turn an old names field into links, add `peopleBackfill(name, domain, type, [{ field, rel }])`
   to your `backfills`.
+- `putWithPeople` also takes other changes of the same shape: `{ put: { domain: [records] }, link,
+  unlink, ids }`, such as the creators and series below, so a record, its people, its creators
+  and its outside ids are still one write.
+
+**Creators, series and adaptations** (`src/core/works.js`) are what books, shows and movies share.
+Authors, directors and showrunners are `creator` records in the `creators` domain (not people),
+linked `by` with `data.role`; `creatorChanges(store, [{ from, names, role, replace }])` returns the
+changes (one query), and `creatorsBackfill(...)` links old records. A series is a `series` record
+in its members' domain, linked `in_series` with a `position` (`seriesChanges`, `seriesOf`,
+`nextInSeries`). A title links `adaptation_of` the book it adapts. `store.linksOf({ rel, from, to,
+fields })` reads every link of one relation, with fields of the linked records, in one query (at
+most 500): use it for relations a record has few of. A recommender that looks across domains uses
+`loadShelves` and `tasteProfile` from `src/core/taste.js` rather than its own weights.
 
 ## Lists, trips and goals
 
@@ -180,6 +200,10 @@ Every new tool needs a case there. Run `BUDGET_TOOLS=media_ BUDGET_REPORT=1 node
 ## Recommendation tools
 
 The server has no model of its own. A `*_recommend` tool gathers the owner's taste as structured data (top-rated items, frequent genres or cuisines, recent items to avoid repeating, wishlist candidates that fit the request) and returns it with a short `guidance` string. Claude then reasons over it and makes the picks. It may also suggest things outside the owner's history from its own knowledge.
+
+## Imports
+
+An import of another app's export is an owner web page, not a tool (a file does not belong in Claude's context). Read the file a piece at a time with `readCsv(text, { offset, maxRows })` from `src/core/csv.js`, which parses only from `offset` and returns the next one, so every request costs the same. Write each piece in one commit; match by outside ids first and then by `key`, never load the catalog; merge instead of overwriting (status only forward, ratings only where missing); and make it safe to import the same file twice, with deterministic ids for log records. `src/app/imports.js` has the page side (pieces of 100 rows, continued by the page itself, or by picking the file again without JavaScript). Test a piece's queries and rows in `budget.test.js`.
 
 ## Tests
 

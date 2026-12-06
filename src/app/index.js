@@ -4,6 +4,7 @@
 //
 // A page module is { title, nav?, render(ctx, url, { error }) -> html, actions: { name: (form, ctx) -> anchor? } }.
 // `nav` is the tab to highlight when it is not the page's own path (/books/intake -> /books).
+// /books/import and /media/import read uploaded CSV exports a piece per request (imports.js).
 // An action may instead return { flash }: HTML shown once on the page instead of redirecting, for
 // things that must not end up in a URL or the browser history (a new share link).
 //
@@ -17,9 +18,14 @@ import { esc } from '../html.js';
 import media, { intake as mediaIntake } from './media.js';
 import books, { intake as booksIntake } from './books.js';
 import kitchen from './kitchen.js';
+import { booksImport, mediaImport } from './imports.js';
 import { handleShared } from './shared.js';
 
-export const PAGES = { '/media': media, '/media/intake': mediaIntake, '/books': books, '/books/intake': booksIntake, '/kitchen': kitchen };
+export const PAGES = {
+  '/media': media, '/media/intake': mediaIntake, '/media/import': mediaImport,
+  '/books': books, '/books/intake': booksIntake, '/books/import': booksImport,
+  '/kitchen': kitchen,
+};
 
 async function render(page, ctx, url, error, status = 200, flash = '') {
   const body = await page.render(ctx, url, { error });

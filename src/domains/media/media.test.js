@@ -621,3 +621,18 @@ test('addTitles: many at once in one write, deduped, no watches invented', async
   assert.equal(after.date_estimated, undefined);
   assert.equal(after.watch_count, 1);
 });
+
+test('history filters by the title: genre ("comedy" matches "dark comedy") and min_rating, also with people', async () => {
+  const ctx = testContext();
+  await run('media_log_watch', { title: 'Tidewater', kind: 'movie', genres: ['dark comedy'], rating: 8.5, date: '2026-11-10', with: 'Sam' }, ctx);
+  await run('media_log_watch', { title: 'Salt Gate', kind: 'movie', genres: ['drama'], rating: 9, date: '2026-11-11', with: 'Sam' }, ctx);
+  await run('media_log_watch', { title: 'Paper Kite', kind: 'movie', genres: ['Comedy'], rating: 5, date: '2026-11-12' }, ctx);
+  const titles = (h) => h.watches.map((w) => w.title).sort();
+  assert.deepEqual(titles(await run('media_history', { genre: 'comedy' }, ctx)), ['Paper Kite', 'Tidewater']);
+  assert.deepEqual(titles(await run('media_history', { min_rating: 8 }, ctx)), ['Salt Gate', 'Tidewater']);
+  assert.deepEqual(titles(await run('media_history', { genre: 'comedy', min_rating: 8 }, ctx)), ['Tidewater']);
+  assert.deepEqual(titles(await run('media_history', { with_whom: 'Sam', genre: 'comedy' }, ctx)), ['Tidewater']);
+  assert.equal((await run('media_history', { genre: 'comedy' }, ctx)).summary.watches, 2);
+  // A rating keeps one decimal.
+  assert.equal((await run('media_rate', { title: 'Paper Kite', rating: 7.25 }, ctx)).title.rating, 7.3);
+});

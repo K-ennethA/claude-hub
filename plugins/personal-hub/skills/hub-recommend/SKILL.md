@@ -35,6 +35,25 @@ it's present.
    `status:"watchlist"`) or the wishlist (`food_add_place`). Or, once they've chosen, offer to log
    it afterwards.
 
+## Books and screen together
+
+`books_recommend` and `media_recommend` share one taste profile: `taste.top_genres` and
+`taste.top_creators` count books, shows and movies together, so a writer or genre they love on
+the page is a reason on screen too, and the other way round. Use the cross-over fields when
+they're there; they make the strongest picks:
+- `next_in_series`: the next book or film in a series they rated well. A safe bet.
+- `read_before_watching` (books) and `read_first` on a watch candidate: the book behind
+  something on their watchlist. Say so: *"It's on your watchlist; the book is on your list too,
+  if you'd rather read it first."*
+- `from_books` (media) and `from_screen` (books): the movie or show of a book they loved, or
+  the book behind a show they loved. Name the one they rated: *"You gave the book a 9."*
+
+When you add a pick, pass what you know: `based_on` ("Title by Author"), `series` and
+`series_position`, `tmdb_id` or `isbn`. That's what links the two sides next time.
+
+If they have a Goodreads, StoryGraph or Letterboxd history and the hub is nearly empty, mention
+they can import it on the hub's Books or Shows & movies page (Import), and the picks get better.
+
 ## Cooking picks
 
 `food_recommend` marks recipes with `on_sale` (ingredients in this week's saved store deals) and

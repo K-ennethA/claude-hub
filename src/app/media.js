@@ -25,7 +25,7 @@ function addForm(open) {
 <datalist id="platforms">${PLATFORMS.map((p) => `<option value="${esc(p)}">`).join('')}</datalist>
 <p class="muted">Tip: ask Claude to <q>fill in the year and genres for my new shows</q> so recommendations know what they are.</p>
 </details>
-<p><a class="btn" href="/media/intake">Quick add from popular movies &amp; shows</a></p></section>`;
+<p><a class="btn" href="/media/intake">Quick add from popular movies &amp; shows</a> <a class="btn" href="/media/import">Import from Letterboxd</a></p></section>`;
 }
 
 // ---------------------------------------------------------------- /media/intake

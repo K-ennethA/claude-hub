@@ -8,10 +8,16 @@
 //            date_estimated: true when finished_date is a guess (the intake page's "seen it recently"). A title seen
 //            before the owner used the hub has no finished_date and the tag SEEN_BEFORE_HUB; neither logs a watch.
 //            watch_count?, last_watched?   (running totals, see below)
+//            key (the normalised name, for matching in SQL), based_on? "Dune by Frank Herbert" and
+//            based_on_key (the book's titleKey), imported_from?
+//   series { name, key }   a film franchise (src/core/works.js); titles are linked to it `in_series`
 //   watch  { date, parent (= title_id), title_id, title_name, kind, season?, episode?, episodes?,
 //            finished_season?, finished?, rating?, rewatch?, with_whom?, notes? }
 // People (src/core/people.js): a watch is linked `with` who watched it (with_whom keeps their names
 // too), and a title `recommended_by` who suggested it (added_from says "recommended by Sam").
+// Across books (src/core/works.js): a title is linked `by` its creators, `adaptation_of` the book
+// it adapts (when that book is in the library; based_on keeps the name either way), and
+// `in_series`. Outside ids (external_ids): tmdb ("movie/603", "tv/1399"), imdb.
 //
 // Titles are a catalog (loaded whole); watches are a log (read by date window, limit, parent, or
 // totals in SQL). A title keeps running totals of its watches, `watch_count` and `last_watched`,
@@ -20,6 +26,9 @@ import { parentBackfill, foldBackfill } from '../../core/backfill.js';
 import { defineTool, ToolError, localDate } from '../../core/tools.js';
 import { search, fold } from '../../core/search.js';
 import { newId, mergeRecord } from '../../core/store.js';
+import { genreBackfill } from '../../core/genres.js';
+import { titleKey, splitBookRef, creatorChanges, creatorsBackfill, seriesChanges, seriesOf, nextInSeries } from '../../core/works.js';
+import { loadShelves, tasteProfile, lovedCreatorOf, bookLabel, titleLabel } from '../../core/taste.js';
 import { withInput, withPeople, recommendedBy, putWithPeople, newPeople, recordsWith, peopleBackfill, splitNames } from '../../core/people.js';
 import { tripInput, onTrip, listInput, onLists, addedTo } from '../../core/lists.js';
 import {
@@ -148,6 +157,49 @@ const META_INPUT = {
   notes: str('Free notes.'),
 };
 
+// Arguments that connect a title to books and the outside world (media_add_title, media_update_title).
+const WORKS_INPUT = {
+  based_on: str('The book it adapts, from your knowledge, as "Title by Author" (e.g. "Dune by Frank Herbert"). Linked to that book when it is in their library. Empty string clears it.'),
+  series: str('Film franchise or series it belongs to, e.g. "John Wick" (from your knowledge). Empty string takes it out.'),
+  series_position: { type: 'number', description: 'Its number in that series (1, 2, 3).' },
+  tmdb_id: { type: 'integer', description: 'The TMDB id, if known: the same id never makes two titles.' },
+};
+
+const roleOf = (kind) => (kind === 'tv' ? 'creator' : 'director');
+
+/** based_on and its key from the argument: { based_on, based_on_key }, nulls to clear. */
+function basedOnFields(v) {
+  const s = String(v ?? '').trim();
+  return s ? { based_on: s, based_on_key: titleKey(splitBookRef(s).title) } : { based_on: null, based_on_key: null };
+}
+
+/**
+ * The links and outside ids a title write implies, as putWithPeople changes: its creators (`by`,
+ * replaced when `creators` is given), the book it adapts (`adaptation_of`, when that book is in
+ * the library), its series, and its TMDB id. A few queries, only for what was passed.
+ */
+async function worksChanges(store, rec, args, { newRecord = false } = {}) {
+  const from = [D, rec.id];
+  const [creators, adaptation, series] = await Promise.all([
+    args.creators !== undefined ? creatorChanges(store, [{ from, names: rec.creators, role: roleOf(rec.kind), replace: !newRecord }]) : undefined,
+    args.based_on !== undefined ? adaptationChange(store, from, rec.based_on) : undefined,
+    args.series !== undefined ? seriesChanges(store, D, [{ from, name: args.series, position: args.series_position }]) : undefined,
+  ]);
+  const ids = args.tmdb_id ? { ids: [{ source: 'tmdb', ext_id: `${rec.kind}/${args.tmdb_id}`, to: from }] } : undefined;
+  return [creators, adaptation, series, ids];
+}
+
+/** The `adaptation_of` link to the book named in based_on, if it is in the library. One query. */
+async function adaptationChange(store, from, basedOn) {
+  const unlink = [{ from, rel: 'adaptation_of' }];
+  if (!basedOn) return { unlink };
+  const { title, author } = splitBookRef(basedOn);
+  const books = await store.list('books', { type: 'book', where: { key: titleKey(title) }, fields: ['author'], limit: 10 });
+  const fits = (b) => !author || !b.author || fold(b.author).includes(fold(author)) || fold(author).includes(fold(b.author));
+  const book = books.find(fits);
+  return { unlink, link: book ? [{ from, rel: 'adaptation_of', to: ['books', book.id] }] : [] };
+}
+
 function metaChanges(args) {
   const c = {};
   if (args.kind) c.kind = args.kind;
@@ -163,6 +215,7 @@ function metaChanges(args) {
   else if (args.recommended_by) c.added_from = `recommended by ${String(args.recommended_by).trim()}`;
   if (args.priority !== undefined) c.priority = args.priority;
   if (args.notes !== undefined) c.notes = args.notes;
+  if (args.based_on !== undefined) Object.assign(c, basedOnFields(args.based_on));
   return c;
 }
 
@@ -177,7 +230,7 @@ function fillChanges(existing, incoming) {
       if (merged.length !== (existing[k] || []).length) c[k] = merged;
     } else if (k === 'notes' && existing.notes && existing.notes !== v) {
       if (!existing.notes.includes(v)) c.notes = `${existing.notes}\n${v}`;
-    } else if (k === 'platform' || k === 'priority' || k === 'seasons' || k === 'runtime_min') {
+    } else if (k === 'platform' || k === 'priority' || k === 'seasons' || k === 'runtime_min' || k === 'based_on' || k === 'based_on_key') {
       if (existing[k] !== v) c[k] = v; // newer info wins
     } else if (existing[k] === undefined) {
       c[k] = v;
@@ -192,10 +245,12 @@ function requireKind(name, kind) {
 }
 
 function newTitleRecord(name, kind, meta, extra) {
+  const clean = String(name).trim().replace(/\s*\(\d{4}\)$/, '');
   return {
     id: newId('t_'),
     type: 'title',
-    name: String(name).trim().replace(/\s*\(\d{4}\)$/, ''),
+    name: clean,
+    key: nameKey(clean),
     kind,
     genres: [],
     tags: [],
@@ -213,20 +268,22 @@ const addTitle = defineTool({
     'or something they already watched/are watching (pass status). Deduplicates: if the title already exists (matched by name, ' +
     'ignoring case/punctuation/"the", plus year/kind when given) it is updated instead, genres/tags are merged, and an existing ' +
     'watching/finished title is NOT moved back to the watchlist (the result says so, e.g. "already finished, rated 9"). ' +
-    'Always pass kind, year and genres, filling them in from your own knowledge. To log an actual viewing use media_log_watch. ' +
+    'Always pass kind, year and genres, filling them in from your own knowledge, and based_on when it adapts a book (that is how "read it before you watch" works). To log an actual viewing use media_log_watch. ' +
     'Returns { action: created|updated|unchanged, title, note? }. Throws with candidate ids if the name is ambiguous.',
   input: {
     title: str('Title name (or an existing title id).'),
     ...META_INPUT,
+    ...WORKS_INPUT,
     status: { type: 'string', enum: STATUSES, description: 'Default "watchlist" for new titles.' },
-    rating: { type: 'number', description: '0-10, only if they already watched it.' },
+    rating: { type: 'number', description: '0-10 (one decimal ok), only if they already watched it.' },
     new_title: { type: 'boolean', description: 'Force a separate new title even if a similar name exists (e.g. a remake). Use after an ambiguity error.' },
     list: listInput(),
   },
   required: ['title'],
   handler: async (args, ctx) => {
-    const titles = await loadTitles(ctx);
-    const existing = resolveTitle(titles, args.title, { mode: 'upsert', kind: args.kind, year: args.year, newTitle: args.new_title });
+    const [titles, byTmdb] = await Promise.all([loadTitles(ctx), args.tmdb_id && args.kind ? ctx.store.findExternal([['tmdb', `${args.kind}/${args.tmdb_id}`]]) : null]);
+    const tmdbRef = byTmdb?.get(`tmdb:${args.kind}/${args.tmdb_id}`);
+    const existing = (tmdbRef && titles.find((t) => t.id === tmdbRef[1])) || resolveTitle(titles, args.title, { mode: 'upsert', kind: args.kind, year: args.year, newTitle: args.new_title });
     const meta = metaChanges(args);
     const rating = checkRating(args.rating);
     const today = localDate(ctx);
@@ -240,9 +297,12 @@ const addTitle = defineTool({
         added_date: today,
         started_date: status === 'watching' ? today : undefined,
       }));
-      const rb = await recommendedBy(ctx.store, [D, rec.id], args.recommended_by);
-      const lists = await onLists(ctx.store, [D, rec.id], args.list);
-      const [saved] = await putWithPeople(ctx.store, D, [rec], rb, lists);
+      const [rb, works, lists] = await Promise.all([
+        recommendedBy(ctx.store, [D, rec.id], args.recommended_by),
+        worksChanges(ctx.store, rec, args, { newRecord: true }),
+        onLists(ctx.store, [D, rec.id], args.list),
+      ]);
+      const [saved] = await putWithPeople(ctx.store, D, [rec], rb, ...works, lists);
       return prune({ action: 'created', title: view(saved), new_people: newPeople(rb), added_to: addedTo(lists) });
     }
 
@@ -260,11 +320,15 @@ const addTitle = defineTool({
       note = existing.status === 'watchlist' ? 'Already on the watchlist.' : `Already in the library as ${existing.status}.`;
     }
     if (rating !== undefined && rating !== existing.rating) changes.rating = rating;
+    const linksAsked = args.series !== undefined || args.tmdb_id !== undefined || (args.based_on !== undefined && 'based_on' in changes);
     const rb = await recommendedBy(ctx.store, [D, existing.id], args.recommended_by);
     const lists = await onLists(ctx.store, [D, existing.id], args.list);
-    if (!Object.keys(changes).length && !rb.link.length && !lists.link.length) return prune({ action: 'unchanged', title: view(existing), note });
-    const [saved] = await putWithPeople(ctx.store, D, [mergeRecord(existing, changes)], rb, lists);
-    return prune({ action: 'updated', title: view(saved), changed: Object.keys(changes), recommended_by: rb.names[0], new_people: newPeople(rb), added_to: addedTo(lists), note });
+    if (!Object.keys(changes).length && !rb.link.length && !linksAsked && !lists.link.length) return prune({ action: 'unchanged', title: view(existing), note });
+    const rec = mergeRecord(existing, changes);
+    // Creators named here are added to the title's (an add never drops any).
+    const works = await worksChanges(ctx.store, rec, { ...args, based_on: 'based_on' in changes ? args.based_on : undefined }, { newRecord: true });
+    const [saved] = await putWithPeople(ctx.store, D, [rec], rb, ...works, lists);
+    return prune({ action: 'updated', title: view(saved), changed: Object.keys(changes).filter((k) => !/(^|_)key$/.test(k)), recommended_by: rb.names[0], new_people: newPeople(rb), added_to: addedTo(lists), note });
   },
 });
 
@@ -275,7 +339,8 @@ export const SEEN_BEFORE_HUB = 'seen before hub';
 /** The library, for pages that show it next to other titles. `fields` keeps the rows small. */
 export const loadLibrary = (ctx, fields) => loadTitles(ctx, fields);
 
-const nameKey = (name) => normalizeName(String(name ?? '').replace(/\s*\(\d{4}\)$/, '')).replace(/ /g, '');
+/** A title's `key`: its normalised name, as titles are matched in SQL (imports). */
+export const nameKey = (name) => normalizeName(String(name ?? '').replace(/\s*\(\d{4}\)$/, '')).replace(/ /g, '');
 
 /**
  * Library titles by normalised name, so many titles can be matched in one pass. `matchTitle(index,
@@ -382,7 +447,7 @@ const logWatch = defineTool({
     episodes: { type: 'integer', description: 'tv: how many episodes this log covers ("binged 4 episodes" -> 4; a whole 8-episode season -> 8). Default 1 when episode is given. Used for hours stats.' },
     finished_season: { type: 'boolean', description: 'tv: they finished `season`.' },
     finished: { type: 'boolean', description: 'Movie: default true (false = only watched part of it). tv: true only when they finished the whole series.' },
-    rating: { type: 'number', description: '0-10 (convert "4 stars" to 8). Sets the title rating too.' },
+    rating: { type: 'number', description: '0-10, one decimal ok (convert "4 stars" to 8). Sets the title rating too.' },
     date: str('YYYY-MM-DD, "today", "yesterday". Default today (owner time zone).'),
     rewatch: { type: 'boolean', description: 'Override automatic rewatch detection.' },
     with: withInput('they watched with'),
@@ -487,7 +552,7 @@ const rate = defineTool({
     'they just watched it, use media_log_watch with rating instead. Returns the title with previous_rating.',
   input: {
     title: str('Title name or id.'),
-    rating: { type: 'number', description: '0-10' },
+    rating: { type: 'number', description: '0-10 (one decimal ok)' },
     notes: str('Optional short review, appended to the title notes.'),
   },
   required: ['title', 'rating'],
@@ -516,8 +581,9 @@ const updateTitle = defineTool({
     title: str('Title name or id.'),
     name: str('Rename to this.'),
     ...META_INPUT,
+    ...WORKS_INPUT,
     status: { type: 'string', enum: STATUSES },
-    rating: { type: ['number', 'null'], description: '0-10, or null to clear.' },
+    rating: { type: ['number', 'null'], description: '0-10 (one decimal ok), or null to clear.' },
     platform: { type: ['string', 'null'], description: META_INPUT.platform.description },
     season: { type: 'integer', description: 'tv: set progress to this season (with episode).' },
     episode: { type: 'integer', description: 'tv: last episode watched in `season`.' },
@@ -528,7 +594,7 @@ const updateTitle = defineTool({
     const title = resolveTitle(await loadTitles(ctx), args.title);
     const changes = metaChanges(args);
     const today = localDate(ctx);
-    if (args.name) changes.name = args.name.trim();
+    if (args.name) Object.assign(changes, { name: args.name.trim(), key: nameKey(args.name.trim()) });
     if (args.rating !== undefined) changes.rating = args.rating === null ? null : checkRating(args.rating);
     if (args.status && args.status !== title.status) {
       changes.status = args.status;
@@ -543,10 +609,13 @@ const updateTitle = defineTool({
       if (!title.started_date) changes.started_date = today;
     }
     if (args.recommended_by !== undefined && args.added_from === undefined) changes.added_from = args.recommended_by ? `recommended by ${args.recommended_by.trim()}` : null;
-    if (!Object.keys(changes).length) throw new ToolError('Nothing to update: pass at least one field to change (status, rating, platform, genres, notes, season/episode...).');
+    const linksAsked = args.series !== undefined || args.tmdb_id !== undefined;
+    if (!Object.keys(changes).length && !linksAsked) throw new ToolError('Nothing to update: pass at least one field to change (status, rating, platform, genres, notes, season/episode, based_on, series...).');
     const rb = await recommendedBy(ctx.store, [D, title.id], args.recommended_by);
-    const [saved] = await putWithPeople(ctx.store, D, [mergeRecord(title, changes)], rb);
-    return prune({ title: view(saved), changed: Object.keys(changes).filter((k) => !k.endsWith('_date')), new_people: newPeople(rb) });
+    const rec = mergeRecord(title, changes);
+    const works = await worksChanges(ctx.store, rec, args);
+    const [saved] = await putWithPeople(ctx.store, D, [rec], rb, ...works);
+    return prune({ title: view(saved), changed: Object.keys(changes).filter((k) => !k.endsWith('_date') && !/(^|_)key$/.test(k)), new_people: newPeople(rb) });
   },
 });
 
@@ -786,7 +855,7 @@ const history = defineTool({
   description:
     'What the owner watched in a period, newest first: "what did I watch this week/last month?", "when did I last watch X?". ' +
     'since/until are days in the owner\'s time zone (YYYY-MM-DD, "today", "yesterday", "N days ago"); default the last 30 days, ' +
-    'or all time when `title` is given. Filters: kind, title, with_whom. Returns { since, until, summary {watches, movies, ' +
+    'or all time when `title` is given. Filters: kind, title, with_whom, genre (of the title: "comedy" also matches "dark comedy"), min_rating (their rating of the title). Returns { since, until, summary {watches, movies, ' +
     'episodes, titles} (for the whole period), watches[] (newest first, up to `limit`, default 25; `showing` says when ' +
     'there are more), each { id (usable with media_remove), date, title, ep like "S2E5", rating, with_whom... } }.',
   input: {
@@ -795,6 +864,8 @@ const history = defineTool({
     kind: FILTER_INPUT.kind,
     title: str('Only this title (name or id).'),
     with_whom: str('Only watches with this person.'),
+    genre: FILTER_INPUT.genre,
+    min_rating: { type: 'number', description: '0-10: only titles they rated at least this.' },
     limit: { type: 'integer', description: 'Rows to list. Default 25.' },
   },
   readOnly: true,
@@ -805,7 +876,11 @@ const history = defineTool({
     const since = args.since ? parseDay(args.since, ctx, 'since') : title ? undefined : addDays(localDate(ctx), -29);
     if (since && since > until) throw new ToolError(`since (${since}) is after until (${until}).`);
     const limit = Math.max(1, args.limit ?? 25);
-    const q = { type: 'watch', since, until, parent: title?.id, where: args.kind ? { kind: args.kind } : undefined };
+    // Genre and rating belong to the title: filtered in SQL through each watch's parent.
+    const parentWhere = {};
+    if (args.genre) parentWhere.genres = { has_contains: canonGenre(args.genre) };
+    if (args.min_rating !== undefined) parentWhere.rating = { gte: checkRating(args.min_rating, 'min_rating') };
+    const q = { type: 'watch', since, until, parent: title?.id, where: args.kind ? { kind: args.kind } : undefined, parentWhere };
 
     let rows;
     let summary;
@@ -813,8 +888,13 @@ const history = defineTool({
       // Watches linked to that person; for a name that is no person, watches mentioning it.
       const who = fold(args.with_whom);
       const linked = await recordsWith(ctx.store, args.with_whom, { domain: D, type: 'watch', since, until, limit: 200 });
-      const found = (linked ?? (await ctx.store.find(D, { ...q, text: args.with_whom, limit: 200 })).filter((w) => fold(w.with_whom).includes(who)))
+      let found = (linked ?? (await ctx.store.find(D, { ...q, text: args.with_whom, limit: 200 })).filter((w) => fold(w.with_whom).includes(who)))
         .filter((w) => (!title || w.title_id === title.id) && (!args.kind || w.kind === args.kind));
+      if (linked && Object.keys(parentWhere).length) {
+        const ok = new Set((await ctx.store.getMany(D, found.map((w) => w.title_id), { fields: ['genres', 'rating'] }))
+          .filter((t) => (!args.genre || genreMatches(t.genres, args.genre)) && (args.min_rating === undefined || t.rating >= args.min_rating)).map((t) => t.id));
+        found = found.filter((w) => ok.has(w.title_id));
+      }
       rows = found.slice(0, limit);
       summary = {
         watches: found.length,
@@ -976,32 +1056,6 @@ function moodGenres(mood) {
   return [...out];
 }
 
-/** Genre affinity from ratings: each rated title adds (rating - 5.5) / 4.5 (10 -> +1, 1 -> -1). */
-function tasteProfile(titles) {
-  const g = new Map();
-  for (const t of titles) {
-    let w;
-    if (typeof t.rating === 'number') w = (t.rating - 5.5) / 4.5;
-    else if (t.status === 'finished') w = 0.2;
-    else if (t.status === 'dropped') w = -0.5;
-    else continue;
-    for (const genre of t.genres || []) {
-      const e = g.get(genre) || { genre, score: 0, titles: 0, ratings: [] };
-      e.score += w;
-      e.titles++;
-      if (typeof t.rating === 'number') e.ratings.push(t.rating);
-      g.set(genre, e);
-    }
-  }
-  const max = Math.max(1, ...[...g.values()].map((e) => Math.abs(e.score)));
-  const affinity = new Map([...g.values()].map((e) => [e.genre, e.score / max]));
-  const top = [...g.values()]
-    .sort((a, b) => b.score - a.score)
-    .slice(0, 8)
-    .map((e) => prune({ genre: e.genre, affinity: +(e.score / max).toFixed(2), titles: e.titles, avg_rating: e.ratings.length ? +(e.ratings.reduce((a, b) => a + b, 0) / e.ratings.length).toFixed(1) : undefined }));
-  return { affinity, top };
-}
-
 /**
  * What the owner already has, for titles Claude is thinking of suggesting. A name matches like
  * media_log_watch does (fuzzy, "(year)" as a hint); a near miss is reported as `maybe`.
@@ -1036,8 +1090,9 @@ const recommend = defineTool({
   name: 'media_recommend',
   description:
     'Get what you need to recommend something to watch ("what should I watch tonight?", "something light under 2 hours", ' +
-    '"a show to watch with Alex"). Returns the owner\'s taste profile (top genres weighted by their ratings, loved titles >= 8, ' +
-    'disliked <= 4, dropped), the best-fitting watchlist candidates (with reasons), shows in progress to continue, optional ' +
+    '"a show to watch with Alex", "the movie of a book I loved"). Returns one taste profile shared with books_recommend (genres and creators weighted by their ratings of shows, movies AND books; loved titles >= 8, ' +
+    'loved books, disliked <= 4, dropped), the best-fitting watchlist candidates (with reasons, e.g. adapts a book they loved; read_first when the book is on their reading list), ' +
+    'from_books (screen versions of books they loved), next_in_series (franchises), shows in progress to continue, optional ' +
     'rewatch candidates, recently watched titles, and `guidance`. It does not list the whole library: to suggest something ' +
     'new, pass the titles you are considering as `check` and the hub says which the owner already has, rated or dropped ' +
     '(`check` alone, without other arguments, returns only that answer). You make the picks: follow the guidance. Give at ' +
@@ -1067,7 +1122,13 @@ const recommend = defineTool({
     }
 
     const today = localDate(ctx);
-    const { affinity, top } = tasteProfile(titles);
+    const [{ books, pairs }, members] = await Promise.all([loadShelves(ctx.store, { titles }), seriesOf(ctx.store, D)]);
+    const profile = tasteProfile({ books, titles });
+    const { affinity } = profile;
+    const pairOf = new Map(pairs.map((p) => [p.title.id, p]));
+    const byTitleId = new Map(titles.map((t) => [t.id, t]));
+    const series = nextInSeries(members, byTitleId, { done: (t) => t.status === 'finished', when: (t) => t.finished_date || t.last_watched });
+    const nextIds = new Map(series.filter((x) => x.next).map((x) => [x.next.id, x]));
     const filters = { kind: args.kind, genre: args.genre, platform: args.platform, max_runtime_min: args.max_runtime_min };
     const fits = (t) => passesFilters(t, filters, { lenientUnknown: true });
     const flags = (t) => prune({
@@ -1079,8 +1140,6 @@ const recommend = defineTool({
     const who = args.with_whom ? fold(args.with_whom).trim() : undefined;
 
     const loved = titles.filter((t) => t.rating >= 8).sort((a, b) => b.rating - a.rating);
-    const lovedCreators = new Map();
-    for (const t of loved) for (const c of t.creators || []) if (!lovedCreators.has(c.toLowerCase())) lovedCreators.set(c.toLowerCase(), t);
 
     const scored = titles
       .filter((t) => t.status === 'watchlist' && fits(t))
@@ -1116,19 +1175,36 @@ const recommend = defineTool({
           score += 1.5;
           reasons.push(`mentions ${args.with_whom}`);
         }
-        const creator = (t.creators || []).find((c) => lovedCreators.has(c.toLowerCase()));
+        const creator = lovedCreatorOf(profile.lovedCreators, t.creators);
         if (creator) {
-          const src = lovedCreators.get(creator.toLowerCase());
           score += 1;
-          reasons.push(`from ${creator} (${src.name}, rated ${src.rating})`);
+          reasons.push(`from ${creator.name} (${creator.of}, rated ${creator.rating})`);
         }
-        return { t, score, reasons };
+        // Across books: the screen version of a book they loved, or of one they may want to read first.
+        const p = pairOf.get(t.id);
+        let readFirst;
+        if (p?.book?.rating >= 8) {
+          score += 1.5;
+          reasons.push(`adapts ${bookLabel(p.book, false)}, a book they rated ${p.book.rating}`);
+        } else if (p && (!p.book || ['to_read', 'reading'].includes(p.book.status))) {
+          readFirst = p.book ? `${bookLabel(p.book, false)} (${p.book.status === 'reading' ? 'reading it now' : 'on their reading list'})` : `${p.based_on} (not read yet)`;
+        }
+        const next = nextIds.get(t.id);
+        if (next) {
+          score += 1.5;
+          reasons.push(`next in ${next.series} after ${titleLabel(next.last, false)}${next.last.rating !== undefined ? `, rated ${next.last.rating}` : ''}`);
+        }
+        return { t, score, reasons, readFirst };
       })
       .sort((a, b) => b.score - a.score);
-    const candidate = ({ t, score, reasons }) => prune({
+    const candidate = ({ t, score, reasons, readFirst }) => prune({
       id: t.id, name: t.name, kind: t.kind, year: t.year, genres: t.genres, platform: t.platform, runtime_min: t.runtime_min,
-      score: +score.toFixed(1), reasons, ...flags(t),
+      score: +score.toFixed(1), reasons, read_first: readFirst, ...flags(t),
     });
+    const fromBooks = pairs
+      .filter((p) => p.book?.rating >= 8 && !['finished', 'dropped'].includes(p.title.status))
+      .slice(0, 5)
+      .map((p) => ({ name: titleLabel(p.title, false), status: p.title.status, book: bookLabel(p.book) }));
 
     const continueWatching = titles
       .filter((t) => (t.status === 'watching' || t.status === 'paused') && passesFilters(t, { kind: args.kind, platform: args.platform }, { lenientUnknown: true }))
@@ -1173,8 +1249,10 @@ const recommend = defineTool({
 
     const brief = (t) => prune({ name: t.name, kind: t.kind, year: t.year, rating: t.rating, genres: t.genres });
     const taste = {
-      top_genres: top.slice(0, 6),
+      top_genres: profile.top_genres.slice(0, 6),
+      top_creators: profile.top_creators,
       loved: loved.slice(0, 10).map(brief),
+      loved_books: books.filter((b) => b.rating >= 8).sort((a, b) => b.rating - a.rating).slice(0, 5).map((b) => bookLabel(b)),
       disliked: titles.filter((t) => t.rating <= 4).sort((a, b) => a.rating - b.rating).slice(0, 5).map(brief),
       dropped: titles.filter((t) => t.status === 'dropped').slice(0, 5).map((t) => t.name),
       rated_count: titles.filter((t) => typeof t.rating === 'number').length,
@@ -1189,6 +1267,7 @@ const recommend = defineTool({
         ? 'check says which of your ideas they already have: never present one with have: true as new.'
         : 'Before suggesting a title from your own knowledge as new, call media_recommend with check: [those titles] (or media_search) to make sure it is not already in their library.',
       'Avoid anything like taste.disliked or taste.dropped, and recently_watched unless they ask for a repeat.',
+      'taste covers their books too: the movie or show of a book they loved (from_books, or one you know of for taste.loved_books) is a strong pick; for a pick with read_first, mention they may want to read the book first. Continuing a franchise they enjoy (next_in_series) is a safe bet.',
       args.max_runtime_min || args.platform ? 'Respect the runtime/platform request: for flagged unknowns, use your own knowledge and skip ones that don\'t fit.' : '',
       who ? `They are watching with ${args.with_whom}: consider with_whom_history and pick something both would enjoy.` : '',
       thin ? 'Their rating history is thin, so lean on the request and well-regarded titles, and ask a quick follow-up if useful.' : '',
@@ -1201,6 +1280,8 @@ const recommend = defineTool({
       taste,
       watchlist_candidates: scored.slice(0, args.limit ?? 8).map(candidate),
       watchlist_total_matching: scored.length,
+      from_books: fromBooks,
+      next_in_series: series.map((x) => prune({ series: x.series, after: titleLabel(x.last), next: x.next ? titleLabel(x.next, false) : 'the next one (not in their library: use your knowledge)', status: x.next?.status })),
       continue_watching: continueWatching,
       rewatch_candidates: rewatch,
       with_whom_history: withWhom,
@@ -1235,6 +1316,25 @@ export const titleTotalsBackfill = {
       })
       .filter(Boolean);
     await store.putMany(D, changed);
+    return titles.length < PAGE ? { done: true } : { cursor: titles.at(-1).id };
+  },
+};
+
+/**
+ * Sets `key` (and `based_on_key`) on titles saved before they existed, 200 per step in id order.
+ * Safe to run twice. The books-adaptations backfill then links titles to the books they adapt.
+ */
+export const titleKeysBackfill = {
+  name: 'media-keys',
+  async step({ store }, cursor) {
+    const PAGE = 200;
+    const titles = await store.list(D, { type: 'title', where: cursor ? { id: { gt: cursor } } : undefined, order: { by: 'id', desc: false }, limit: PAGE });
+    const put = [];
+    for (const { device, created_at, updated_at, ...t } of titles) {
+      const want = { key: nameKey(t.name), ...(t.based_on ? { based_on_key: titleKey(splitBookRef(t.based_on).title) } : {}) };
+      if (Object.entries(want).some(([k, v]) => t[k] !== v)) put.push({ ...t, ...want });
+    }
+    await store.putMany(D, put);
     return titles.length < PAGE ? { done: true } : { cursor: titles.at(-1).id };
   },
 };
@@ -1277,7 +1377,10 @@ export default {
   description:
     'TV shows and movies: watchlist, watch log with episode progress and 0-10 ratings, search, history, stats, and taste-based recommendations (media_recommend).',
   tools: [addTitle, logWatch, rate, updateTitle, remove, searchTool, watchlist, history, stats, recommend],
-  backfills: [watchParentBackfill, titleTotalsBackfill, foldBackfill('media-search-fold', D), watchPeopleBackfill, titlePeopleBackfill],
+  backfills: [
+    watchParentBackfill, titleTotalsBackfill, foldBackfill('media-search-fold', D), watchPeopleBackfill, titlePeopleBackfill,
+    titleKeysBackfill, genreBackfill('media-genres', D, 'title'), creatorsBackfill('media-creators', D, 'title', 'creators', (t) => roleOf(t.kind)),
+  ],
   timeline: timelineEntries,
   listable: ['title'], // what hub_lists can find by name to put on a list or a trip
 };
