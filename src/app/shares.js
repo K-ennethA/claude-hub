@@ -1,62 +1,51 @@
-// Share links: the owner gives someone a private link (/s/<token>) to the meal plan and grocery
-// list, without giving them the passphrase or anything else in the hub.
-//
-// Only a hash of each token is stored, so the database alone cannot be used to open a link.
-// A link can be view-only (see the plan and list, send requests) or can edit (also tick off and
-// add grocery items). Revoking deletes it.
-//
-// Records (domain 'shares'): link { name, hash, can_edit, scope: 'kitchen', last_used? }
-// A link named for a person ("Mom") is linked `shared_with` that person (src/core/people.js).
-import { newId } from '../core/store.js';
-import { ToolError } from '../core/tools.js';
-import { resolvePeople, linksTo, PEOPLE } from '../core/people.js';
+// The owner's side of share links on the pages (the kitchen page's Sharing section and the
+// settings page): each link with what it lets them do and what was changed through it, with an
+// Undo button per change. Grants themselves live in src/core/grants.js; guests' pages are
+// shared.js and guest.js.
+import { esc } from '../html.js';
+import { listGrants, grantActor, grantPowers, SCOPES } from '../core/grants.js';
+import { recentChanges, changeRows, describeChanges } from '../core/changes.js';
+import { loadGroups } from '../core/lists.js';
 
-const D = 'shares';
-const enc = new TextEncoder();
-export const TOKEN_RE = /^[A-Za-z0-9_-]{32,64}$/;
-
-function b64url(bytes) {
-  let s = '';
-  for (const b of bytes) s += String.fromCharCode(b);
-  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+/**
+ * Grants (of one scope, or all) with the latest changes made through each, and the names of the
+ * lists and trips they share. Up to four queries, none growing with the log.
+ */
+export async function grantsWithHistory(ctx, { scope, per = 3 } = {}) {
+  const grants = await listGrants(ctx.store, { scope });
+  const out = { grants, history: new Map(), targets: new Map() };
+  if (!grants.length) return out;
+  const [changes, groups] = await Promise.all([
+    recentChanges(ctx.store.db, { actors: grants.map(grantActor), limit: Math.min(60, grants.length * per * 2) }),
+    grants.some((g) => SCOPES[g.scope].target) ? loadGroups(ctx.store) : [],
+  ]);
+  for (const g of groups) out.targets.set(g.id, g.name);
+  const rows = await changeRows(ctx.store.db, changes.map((c) => c.tx), { per: 2 });
+  const lines = describeChanges(changes, rows, { grants: new Map(grants.map((g) => [g.id, g])), timeZone: ctx.timeZone });
+  changes.forEach((c, i) => {
+    const list = out.history.get(c.actor) || [];
+    if (list.length < per) list.push(lines[i]);
+    out.history.set(c.actor, list);
+  });
+  return out;
 }
 
-async function hashToken(token) {
-  const d = new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(`share:${token}`)));
-  return [...d].map((b) => b.toString(16).padStart(2, '0')).join('');
+/** What a grant shares, for a person reading the page: "Comfort movies (list)" or "watchlist". */
+export function grantWhat(g, targets) {
+  return SCOPES[g.scope].target ? `${targets.get(g.target) || `a deleted ${g.scope}`} (${g.scope})` : SCOPES[g.scope].label;
 }
 
-/** Makes a link. The token is returned once, to show the owner; only its hash is kept. */
-export async function createShare(ctx, { name, canEdit }) {
-  const clean = String(name ?? '').trim().slice(0, 40);
-  if (!clean) throw new ToolError('Give the link a name, like who it is for.');
-  const existing = await listShares(ctx);
-  if (existing.length >= 20) throw new ToolError('At most 20 share links. Revoke one you no longer use.');
-  const token = b64url(crypto.getRandomValues(new Uint8Array(24)));
-  const rec = { id: newId('sh_'), type: 'link', name: clean, hash: await hashToken(token), can_edit: Boolean(canEdit), scope: 'kitchen' };
-  const who = await resolvePeople(ctx.store, [clean], { strict: false });
-  const out = await ctx.store.commit({ put: { [PEOPLE]: who.put, [D]: [rec] }, link: linksTo([D, rec.id], 'shared_with', who.people) });
-  return { link: out.put[D][0], token };
+/** The latest changes made through one link, each with an Undo button. `back` keeps the page's query. */
+export function historyHtml(items, back) {
+  if (!items?.length) return '';
+  const row = (c) => `<li><div class="what">${esc(c.what.join('; ') || 'a change')}${c.more ? ` <span class="meta">+${c.more} more</span>` : ''}<div class="meta">${esc(c.when)}${c.undone ? ' · undone' : ''}</div></div>
+${c.undone ? '' : `<form class="inline" method="post" onsubmit="return confirm('Undo this change?')"><input type="hidden" name="action" value="change_undo"><input type="hidden" name="id" value="${esc(c.id)}">${back !== undefined ? `<input type="hidden" name="back" value="${esc(back)}">` : ''}<button aria-label="Undo: ${esc(c.what[0] || 'this change')}">Undo</button></form>`}</li>`;
+  return `<details class="more"><summary>What they changed lately (${items.length})</summary><ul class="rows">${items.map(row).join('')}</ul></details>`;
 }
 
-export function listShares(ctx) {
-  return ctx.store.list(D, { type: 'link', all: true });
+/** A grant's settings line: what they can do and when it was last opened. */
+export function grantMeta(g) {
+  return `${g.can_edit ? 'can edit' : 'view only'} · ${g.last_used ? `last opened ${g.last_used.slice(0, 10)}` : 'not opened yet'}`;
 }
 
-export async function revokeShare(ctx, id) {
-  const link = await ctx.store.get(D, String(id ?? ''));
-  return Boolean(link && link.type === 'link' && (await ctx.store.remove(D, link.id)));
-}
-
-/** The link a token opens, or null. Notes when it was last used (at most once an hour). */
-export async function openShare(ctx, token) {
-  if (!TOKEN_RE.test(String(token ?? ''))) return null;
-  const hash = await hashToken(token);
-  const link = (await listShares(ctx)).find((l) => l.hash === hash);
-  if (!link) return null;
-  const now = ctx.now();
-  if (!link.last_used || now - Date.parse(link.last_used) > 3600_000) {
-    await ctx.store.patch(D, link.id, { last_used: now.toISOString() });
-  }
-  return link;
-}
+export { grantPowers };

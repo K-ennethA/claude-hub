@@ -20,9 +20,9 @@ export const MAX_READ_QUERIES = 15;
 
 // Reads that summarise or plan get the larger answer budget.
 const BIG = /_recommend$|_stats$|^kitchen_meal_plan$|^kitchen_groceries$|^kitchen_deals$|^fitness_suggest_workout$/;
-// Writes that report what they matched, so they answer like a read. hub_people, hub_lists and
-// hub_goals list things and only write when asked to change one.
-const REPORTING_WRITES = new Set(['kitchen_save_deals', 'kitchen_groceries', 'hub_people', 'hub_lists', 'hub_goals']);
+// Writes that report what they matched, so they answer like a read. hub_people, hub_lists,
+// hub_goals and hub_changes list things and only write when asked to change one.
+const REPORTING_WRITES = new Set(['kitchen_save_deals', 'kitchen_groceries', 'hub_people', 'hub_lists', 'hub_goals', 'hub_changes']);
 
 function kindOf(tool) {
   if (BIG.test(tool.name)) return 'big';
@@ -171,6 +171,15 @@ function cases(S) {
     ['hub_lists', { name: 'date night', remove: [S.listPlace], add: [{ item: S.recipe.name, note: 'make it together' }] }, 'remove and add'],
     ['hub_lists', { name: 'Tokyo trip', date: '2026-04-01', place: 'Tokyo and Kyoto' }, 'edit dates'],
     ['hub_lists', { name: 'Portland weekend', delete: true }, 'delete'],
+    ['hub_lists', { name: 'comfort movies', share: { with: 'Mom', edit: true } }, 'share a list'],
+    ['hub_lists', { name: 'watchlist', share: { with: 'Jordan' } }, 'share the watchlist'],
+    ['hub_lists', { name: 'comfort movies', unshare: 'Alex' }, 'unshare'],
+    ['hub_lists', { name: 'kitchen', unshare: 'all' }, 'unshare all'],
+    ['hub_changes', {}],
+    ['hub_changes', { by: 'Alex', limit: 30 }, 'one person, 30'],
+    ['hub_changes', { by: 'owner', limit: 30 }, 'the owner, 30'],
+    ['hub_changes', { undo: 'last' }, `undo: ${S.changes.placeName} deleted with its visits`],
+    ['hub_changes', { undo: S.changes.guest }, 'undo a change through a share link'],
     ['hub_goals', {}],
     ['hub_goals', { metric: 'cooking', target: 4, period: 'week' }, 'change'],
     ['hub_goals', { metric: 'workouts', target: 5 }, 'a fitness setting'],

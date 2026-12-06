@@ -4,7 +4,7 @@ import { testContext } from '../../testing/sqlite-d1.js';
 import { runTool } from '../../core/tools.js';
 import { TOOLS } from '../../registry.js';
 import { PEOPLE } from '../../core/people.js';
-import { createShare } from '../../app/shares.js';
+import { createGrant } from '../../core/grants.js';
 import hub, { wholeDays } from './index.js';
 
 const call = (ctx, name, args = {}) => runTool(TOOLS.get(name), args, ctx);
@@ -12,7 +12,7 @@ const linked = async (ctx, domain, id, rel = 'with') => (await ctx.store.related
 
 test('module shape', () => {
   assert.equal(hub.name, 'hub');
-  assert.deepEqual(hub.tools.map((t) => t.name), ['hub_timeline', 'hub_people', 'hub_lists', 'hub_goals']);
+  assert.deepEqual(hub.tools.map((t) => t.name), ['hub_timeline', 'hub_people', 'hub_lists', 'hub_goals', 'hub_changes']);
   assert.equal(TOOLS.get('hub_timeline').annotations.readOnlyHint, true);
   assert.equal(TOOLS.get('hub_people').annotations.readOnlyHint, false);
 });
@@ -70,9 +70,9 @@ test('kitchen plans link to their recipes; share links to the person they are fo
   assert.deepEqual(await recipeOf(planned.planned[0].id), ['Chicken tikka']);
   assert.deepEqual(await recipeOf(planned.planned[1].id), []);
 
-  const { link } = await createShare(ctx, { name: 'Sam', canEdit: true });
+  const { grant: link } = await createGrant(ctx, { name: 'Sam', canEdit: true });
   assert.deepEqual(await linked(ctx, 'shares', link.id, 'shared_with'), ['Sam']);
-  await createShare(ctx, { name: 'sam' });
+  await createGrant(ctx, { name: 'sam' });
   assert.equal((await ctx.store.list(PEOPLE, { type: 'person', all: true })).length, 1);
 });
 

@@ -8,6 +8,11 @@ import { dealWords, parsePrice } from '../domains/kitchen/deals.js';
 import { parseIngredient, ingredientKey } from '../domains/kitchen/lib.js';
 import { projectFromCwd } from '../domains/sessions/index.js';
 import { runBackfills } from '../core/backfill.js';
+import { Store, rowJson } from '../core/store.js';
+import { hashToken, GRANTS } from '../core/grants.js';
+import { resolvePeople, linksTo, PEOPLE as PEOPLE_DOMAIN } from '../core/people.js';
+import { runTool } from '../core/tools.js';
+import { TOOLS } from '../registry.js';
 // ---------- deterministic randomness ----------
 let seedState = 1234567;
 function rnd() {
@@ -697,11 +702,75 @@ async function occasions(store) {
   return samples;
 }
 
+// ======================================================================= share links and changes
+// The seed above is the past, written without logging. Then: two share links made in phase 6
+// (Sam can see the watchlist; Alex can add to the comfort movies), 88 days of logged changes
+// (about 6,000 log rows in 2,400 tool calls, as a busy owner makes in the 90 days the log
+// keeps), and a few real tool calls today, by the owner and through two links, ending with a
+// place deleted with its visits and dishes (the owner's last change, for "undo that").
+
+/** Tokens of the seeded share links, so tests can open their pages. */
+export const GUEST_TOKENS = { watchlist: 'seed-watchlist-token-0000000000000000', list: 'seed-list-token-000000000000000000000000' };
+
+async function changeLog(ctx) {
+  const store = ctx.store;
+  const db = store.db.db;
+  const grant = async (rec, token, who) => {
+    const p = await resolvePeople(store, [who], { strict: false });
+    await store.commit({ put: { [PEOPLE_DOMAIN]: p.put, [GRANTS]: [{ ...rec, type: 'grant', name: who, hash: await hashToken(token) }] }, link: linksTo([GRANTS, rec.id], 'shared_with', p.people) });
+  };
+  await grant({ id: 'sh_w', scope: 'watchlist', can_edit: false }, GUEST_TOKENS.watchlist, 'Sam');
+  await grant({ id: 'sh_l', scope: 'list', target: 'li_comfort-movies', can_edit: true }, GUEST_TOKENS.list, 'Alex');
+  store.log = true;
+
+  // 88 days of changes to real records: mostly new ones (logs), some edits, a few through the
+  // kitchen link. Written straight into the log: what matters here is its size.
+  const recs = db.prepare("SELECT domain, id FROM records WHERE domain IN ('fitness', 'media', 'books', 'food', 'kitchen') ORDER BY rowid").all();
+  const byDomain = {};
+  for (const r of recs) (byDomain[r.domain] ||= []).push(r);
+  const TOOL = { fitness: 'fitness_log_meal', media: 'media_log_watch', books: 'books_update', food: 'food_log_visit', kitchen: 'kitchen_groceries' };
+  const ins = db.prepare(`INSERT INTO changes (tx, at, actor, tool, op, domain, id, before)
+    SELECT ?, ?, ?, ?, 'put', r.domain, r.id, CASE WHEN ? THEN json_set(${rowJson('r')}, '$.data.notes', 'an earlier note') END FROM records r WHERE r.domain = ? AND r.id = ?`);
+  const end = Date.parse(`${END}T00:00:00Z`);
+  let n = 0;
+  db.exec('BEGIN');
+  for (let day = 88; day >= 1; day--) {
+    const calls = ri(18, 36);
+    for (let c = 0; c < calls; c++) {
+      const at = new Date(end - day * 86400_000 + Math.floor((c + 0.5) * (86400_000 / calls))).toISOString();
+      const actor = chance(0.03) ? 'grant:sh_a' : chance(0.12) ? 'web' : 'claude';
+      const first = pick(actor === 'grant:sh_a' ? byDomain.kitchen : recs);
+      const tx = `c_seed${String(n++).padStart(5, '0')}`;
+      ins.run(tx, at, actor, TOOL[first.domain], chance(0.3) ? 1 : 0, first.domain, first.id);
+      for (let k = ri(0, 3); k > 0; k--) {
+        const r = pick(byDomain[first.domain]);
+        ins.run(tx, at, actor, TOOL[first.domain], chance(0.5) ? 1 : 0, r.domain, r.id);
+      }
+    }
+  }
+  db.exec('COMMIT');
+
+  // Today: real calls, logged as tools log them.
+  const as = (actor, device = 'claude') => ({ ...ctx, store: new Store(store.db, { device, actor, now: ctx.now }) });
+  const lastTx = () => db.prepare('SELECT tx FROM changes ORDER BY seq DESC LIMIT 1').get().tx;
+  const call = (c, name, args) => runTool(TOOLS.get(name), args, c);
+  const owner = as('claude');
+  await call(owner, 'media_add_title', { title: 'The Quiet Orchard', kind: 'movie', year: 2025 });
+  await call(owner, 'kitchen_groceries', { add: ['oat milk', '2 lb chicken thighs'] });
+  await call(as('grant:sh_l', 'share'), 'media_add_title', { title: 'Lanterns at Dusk', kind: 'movie', list: ['li_comfort-movies'], recommended_by: 'Alex' });
+  const guest = lastTx();
+  await call(as('grant:sh_a', 'share'), 'kitchen_groceries', { check: ['oat milk'] });
+  const place = (await store.list('food', { type: 'place', where: { status: 'visited' }, order: { by: 'visit_count' }, fields: ['name'], limit: 13 }))[12];
+  await call(owner, 'food_remove', { id: place.id, cascade: true });
+  return { changes: { guest, placeRemoved: lastTx(), placeName: place.name } };
+}
+
 // ======================================================================= main
 export async function historyContext() {
   seedState = 1234567; // same data on every call
   idn = 0;
   const ctx = testContext();
+  ctx.store.log = false; // the past, before the changes log (changeLog() turns it on)
   const fit = fitness();
   const med = media();
   const bks = books();
@@ -748,6 +817,7 @@ export async function historyContext() {
   }
 
   const listed = await occasions(ctx.store);
+  const logged = await changeLog(ctx);
 
   const count = (dom) => Object.fromEntries(db.prepare('SELECT type, COUNT(*) n FROM records WHERE domain = ? GROUP BY type').all(dom).map((r) => [r.type, r.n]));
   const volumes = {};
@@ -756,6 +826,7 @@ export async function historyContext() {
   volumes.food_dish_ratings = fd.counts.dish_ratings;
   volumes.media_episodes = med.watches.filter((w) => w.kind === 'tv').reduce((n, w) => n + (w.episodes || 1), 0);
   volumes.total_rows = db.prepare('SELECT COUNT(*) n FROM records').get().n;
+  volumes.changes = db.prepare('SELECT COUNT(*) n, COUNT(DISTINCT tx) txs FROM changes').get();
   volumes.total_data_bytes = db.prepare('SELECT SUM(LENGTH(data)) n FROM records').get().n;
   const samples = {
     tvWatching: med.titles.find((t) => t.kind === 'tv' && t.status === 'watching'),
@@ -771,7 +842,7 @@ export async function historyContext() {
     adaptation: med.titles.find((t) => t.based_on),
     isbn: isbnFor(1),
   };
-  Object.assign(samples, listed);
+  Object.assign(samples, listed, logged);
   samples.placeDish = fd.entities.find((r) => r.type === 'dish' && r.place_id === samples.place.id);
   return { ctx, volumes, samples };
 }

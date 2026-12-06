@@ -175,6 +175,29 @@ returns the food records and `food_stats` rows to write in the same `commit` as 
 calories from an earlier log, since portions vary. A tool that deletes a meal writes
 `forget(store, meal)`'s rows with the delete.
 
+## Change history and share links
+
+**Every write is logged** in `changes` by `Store` itself (`src/core/changes.js`), in the same batch as the write:
+who (`ctx.store.actor`: `claude`, `web`, an API device, or `grant:<id>` for a share link), which tool, and each
+record or link as it was before. Nothing to do in a domain, as long as it writes through `ctx.store`:
+- `runTool` gives each call its own `ctx.store.forCall(tool)`, so everything one call writes is one change, undone
+  together by `hub_changes` {undo}. Do not write through `ctx.store.db` directly: that is neither logged nor undoable.
+- A record's `updated_at` is how undo knows nothing changed it since, so do not set it yourself.
+- Writes that are not anyone's change (a derived total, a "last used" stamp) use a `Store` made with `log: false`.
+  Backfills already do.
+
+**Share links** are grants (`src/core/grants.js`): one scope (`kitchen`, `watchlist`, `reading`, `list`, `trip`),
+view or edit. Each scope has one page in `src/app/shared.js` or `src/app/guest.js`. To let a domain be shared:
+- add the scope to `SCOPES` (what it shows and what an edit link may do, in words) and a page to `GUEST_PAGES`
+  with `render` and `actions` (`target` too if a grant names one record);
+- render only that scope, with only the fields the page shows (`fields: [...]`), never ratings, notes or people;
+- make each action call the domain's own tools (`call(ctx, ...)`), check that whatever the form names is in the
+  scope, take a list or trip from the grant, not the form, and cap text with `capped(form, name, max)`; throw
+  `GuestError` for messages the guest may see (tool errors are replaced by a fixed one, as they can name other
+  records). `ctx.actor` is the guest's name, for `recommended_by` or `added_by`.
+- Add a case to `src/app/guest.test.js`: the page shows nothing outside its scope, and its actions refuse ids from
+  outside it.
+
 ## The timeline
 
 `hub_timeline` shows every domain by day. A domain takes part by declaring, on its default export,

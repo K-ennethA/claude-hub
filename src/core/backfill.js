@@ -85,7 +85,8 @@ export async function runBackfills(db, { backfills, maxSteps = 3, now } = {}) {
   const report = { ran: [], errors: [], pending: false };
   if (!backfills.length) return report;
   const state = await states(db);
-  const store = new Store(db, { device: 'backfill', now });
+  // Backfills derive data from what is there: their writes are not changes to undo, so they are not logged.
+  const store = new Store(db, { device: 'backfill', now, log: false });
   let steps = 0;
   for (const b of backfills) {
     let raw = state.get(b.name);

@@ -101,6 +101,27 @@ CREATE TABLE IF NOT EXISTS external_ids (
 );
 CREATE INDEX IF NOT EXISTS idx_external_ids_record ON external_ids (domain, id);`,
   },
+  {
+    name: '0008_changes.sql',
+    sql: `
+CREATE TABLE IF NOT EXISTS changes (
+  seq    INTEGER PRIMARY KEY AUTOINCREMENT,
+  tx     TEXT NOT NULL,
+  at     TEXT NOT NULL,
+  actor  TEXT NOT NULL,
+  tool   TEXT,
+  op     TEXT NOT NULL,
+  domain TEXT NOT NULL,
+  id     TEXT NOT NULL,
+  before TEXT,
+  after  TEXT,
+  undo   TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_changes_record ON changes (domain, id, seq);
+CREATE INDEX IF NOT EXISTS idx_changes_actor ON changes (actor, seq);
+CREATE INDEX IF NOT EXISTS idx_changes_tx ON changes (tx);
+CREATE INDEX IF NOT EXISTS idx_changes_undo ON changes (undo) WHERE undo IS NOT NULL;`,
+  },
 ];
 
 /** Statements of a migration file: comments removed, split on `;`. Enough for our plain DDL. */

@@ -1,5 +1,6 @@
 // /kitchen: plan the week's meals, build the grocery list from it, keep recipes and log what you cooked,
-// see store deals, answer requests, and share the plan and list with a private link.
+// see store deals, answer requests, and share the plan and list with a private link (and see and
+// undo what was changed through it).
 import { esc, copyField, COPY_SCRIPT } from '../html.js';
 import { localDate } from '../core/tools.js';
 import { recipeView, cookView } from '../domains/food/lib.js';
@@ -7,7 +8,9 @@ import { MEALS } from '../domains/kitchen/lib.js';
 import { kitchenReads, mealPlanReport, groceryState, groceryLists, dealsReport, requestsReport, RECIPE_PAGE } from '../domains/kitchen/index.js';
 import { call, text, num, ratingSelect, hidden, fmtDay, meta, act, sectionHead, emptyState, saleTag, dateBlock, hue } from './shell.js';
 import { byAisle } from './aisles.js';
-import { createShare, listShares, revokeShare } from './shares.js';
+import { createGrant, revokeGrants } from '../core/grants.js';
+import { undoChange } from '../core/changes.js';
+import { grantsWithHistory, historyHtml } from './shares.js';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const addDays = (day, n) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
@@ -190,15 +193,15 @@ ${done.length ? `<details class="more" style="margin-top:.5rem"><summary>Recentl
 </section>`;
 }
 
-function sharingSection(links, back) {
+function sharingSection({ grants: links, history }, back) {
   const row = (l) => `<li><div class="what"><b>${esc(l.name)}</b><div class="meta">${meta(
     l.can_edit ? 'can tick off and add items' : 'view and requests only',
     l.last_used ? `last opened ${fmtDay(l.last_used.slice(0, 10))}` : 'not opened yet'
-  )}</div></div>
+  )}</div>${historyHtml(history.get(`grant:${l.id}`), back)}</div>
 <div class="acts">${act('share_revoke', { id: l.id, back }, 'Revoke', { label: `Revoke the link for ${l.name}`, confirm: `Revoke the link for ${l.name}? It stops working right away.` })}</div></li>`;
   return `<section class="card" id="sharing">
 ${sectionHead('Sharing', { count: links.length })}
-<p class="sec-sub">A private link shows this week's meals and the grocery list, and lets them send you requests. Nothing else in your hub is visible through it. Anyone with the link can open it, so send it privately and revoke it when it's no longer needed.</p>
+<p class="sec-sub">A private link shows this week's meals and the grocery list, and lets them send you requests. Nothing else in your hub is visible through it. Anyone with the link can open it, so send it privately and revoke it when it's no longer needed. Links to a watchlist, reading list, list or trip are on the settings page.</p>
 ${links.length ? `<ul class="rows">${links.map(row).join('')}</ul>` : ''}
 <details class="more"${links.length ? '' : ' open'}><summary>Make a link</summary>
 <form method="post" class="grid">${hidden({ action: 'share_create', back })}
@@ -245,7 +248,7 @@ export default {
       ctx.store.list('food', { type: 'cook', since: addDays(today, -30), limit: 10 }),
       dealsReport(ctx, { limit: 8 }, reads),
       requestsReport(ctx),
-      listShares(ctx),
+      grantsWithHistory(ctx, { scope: 'kitchen' }),
     ]);
     const recipesById = new Map(recipes.map((r) => [r.id, r]));
     const openCount = requests.open?.length || 0;
@@ -340,13 +343,17 @@ ${COPY_SCRIPT}`;
       return 'requests';
     },
     async share_create(form, ctx, url) {
-      const { link, token } = await createShare(ctx, { name: text(form, 'name'), canEdit: form.get('can_edit') === '1' });
+      const { grant: link, token } = await createGrant(ctx, { name: text(form, 'name'), scope: 'kitchen', canEdit: form.get('can_edit') === '1' });
       return {
         flash: `<b>Link for ${esc(link.name)}</b>${copyField('share-url', `${url.origin}/s/${token}`)}<span class="muted">Copy it now: it is shown only once. Send it by text or email, and revoke it under Sharing any time.</span>`,
       };
     },
     async share_revoke(form, ctx) {
-      await revokeShare(ctx, text(form, 'id'));
+      await revokeGrants(ctx, [text(form, 'id') ?? '']);
+      return 'sharing';
+    },
+    async change_undo(form, ctx) {
+      await undoChange(ctx.store.forCall('undo'), text(form, 'id'));
       return 'sharing';
     },
     async cooked(form, ctx) {

@@ -26,6 +26,8 @@ knowledge when you don't say them.
 | "Add the Dune movie, it's based on the book" | `media_add_title` (`based_on: "Dune by Frank Herbert"`, `tmdb_id`, `series` when Claude knows them) |
 | "How much TV did I watch this year?" | `media_stats` |
 | "What should I watch tonight? Something light, under 2 hours" | `media_recommend`, then Claude picks 3-5 and says why |
+| "Share my watchlist with Sam, she can add to it" | `hub_lists` (`name: "watchlist"`, `share: {with: "Sam", edit: true}`): a private link; Sam's page shows only the watchlist, where she can add titles (recommended by her) and mark them watched |
+| "What did Sam add?" / "Undo that" | `hub_changes` (`by: "Sam"`) / (`undo: "last"` or a change id) |
 
 Names don't have to be exact. Case, punctuation, a leading "The", accents, "Part Two" vs "Part 2"
 and small transcription typos ("Severence") are all handled. If a name could mean two titles (two

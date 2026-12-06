@@ -1,5 +1,6 @@
 // Hub: tools across every domain. A timeline of a date range, the people in the owner's life,
-// their lists, trips and occasions (lists.js), and goals (goals.js).
+// their lists, trips and occasions (lists.js), goals (goals.js), and the changes log with undo
+// (changes.js).
 //
 // Stores nothing of its own: people are records of the 'people' domain (src/core/people.js),
 // lists and trips of the 'lists' domain (src/core/lists.js), goals of the 'goals' domain
@@ -14,6 +15,8 @@ import { parseDay, addDays } from '../media/util.js';
 import { clean, dayOf, timelineEntries, entryKey, itemEntries, fieldsOf, linesFor, byDay, sortLines, requireTrip, suggestKinds, tripRange } from './lines.js';
 import { lists } from './lists.js';
 import { goals } from './goals.js';
+import { changes } from './changes.js';
+import { grantsBackfill } from '../../core/grants.js';
 
 /**
  * Keep whole days from a page read newest first with limit + 1 rows. Returns the rows to show and,
@@ -246,7 +249,7 @@ async function showPerson(ctx, name, limit) {
     person: personView(person),
     together: sum('with'),
     recommended_counts: sum('recommended_by'),
-    shared: counts.some((c) => c.rel === 'shared_with') ? 'has a kitchen share link' : undefined,
+    shared: counts.some((c) => c.rel === 'shared_with') ? 'has a share link' : undefined,
     latest_together: sortLines(lines).map((l) => `${l.day} ${l.text}`),
     recommended: recommended.map(recLine),
     more: withCount > together.length ? `latest ${together.length} of ${withCount}; hub_timeline with: "${person.name}" and a date range lists more` : undefined,
@@ -314,14 +317,14 @@ async function editPerson(ctx, args) {
 // ---------------------------------------------------------------- backfills
 
 /**
- * Share links (domain 'shares', type 'link') are named for who they are for: those names become
- * people, linked with `shared_with`.
+ * Share links (domain 'shares', type 'link' before phase 6) are named for who they are for: those
+ * names become people, linked with `shared_with`. Runs before hub-share-grants turns them into grants.
  */
 export const sharePeopleBackfill = peopleBackfill('hub-share-people', 'shares', 'link', [{ field: 'name', rel: 'shared_with' }]);
 
 export default {
   name: 'hub',
   description: 'Across everything: a timeline of any date range, and the people they spend time with.',
-  tools: [timeline, people, lists, goals],
-  backfills: [sharePeopleBackfill],
+  tools: [timeline, people, lists, goals, changes],
+  backfills: [sharePeopleBackfill, grantsBackfill],
 };

@@ -71,10 +71,14 @@ Letterboxd:
   a summary at the end with a link back. The page carries on by itself; without JavaScript, a
   Continue button asks for the same file again. Retrying is always safe.
 
-**Shared page**, as in Bring! and OurGroceries share links:
-- No account and no jargon. It opens with tonight's meal, then the week, then the list
+**Shared pages**, as in Bring! and OurGroceries share links:
+- No account and no jargon. The kitchen's opens with tonight's meal, then the week, then the list
   grouped by section with large checkboxes, then a plain "Ask for a change" box.
-- Owner-only things (ratings, pantry, deals overview, sharing) are not shown.
+- A watchlist, reading list, list or trip link shows just that, with one add box on an edit
+  link (and "Watched it" on the watchlist), and a line saying what the link allows.
+- Owner-only things (ratings, notes, people, pantry, deals overview, sharing) are not shown.
+- The owner sees what was changed through each link, with an Undo button per change, under
+  Sharing on the kitchen page and on the settings page.
 
 **General mobile**:
 - On phones the page links sit in a bar at the bottom, within thumb reach. On wide screens

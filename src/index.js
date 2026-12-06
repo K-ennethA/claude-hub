@@ -3,6 +3,7 @@
 //   /                Plain "hub is running" page.
 //   /setup           Owner settings: connect Claude, time zone, API keys (src/setup.js).
 //   /media /books /kitchen  The owner's pages for adding and browsing by hand (src/app/).
+//   /s/<token>       What the owner shared through a link (a grant): src/app/shared.js.
 //   /mcp             MCP endpoint. OAuth (Claude app / claude.ai custom connector) or an API key.
 //   /api/tools       GET: list tools.            (API key)
 //   /api/tools/:name POST JSON args: run a tool. (API key) For iPhone Shortcuts and hooks.
@@ -16,6 +17,7 @@ import { OAuthProvider, AuthorizationError, CimdFetchError } from '@cloudflare/w
 import { runTool, ToolError } from './core/tools.js';
 import { ensureSchema } from './core/schema.js';
 import { backfillInBackground } from './core/backfill.js';
+import { pruneInBackground } from './core/changes.js';
 import { sameSecret, checkKey } from './core/hub.js';
 import { toolContext } from './core/context.js';
 import { handleMcpRequest } from './mcp.js';
@@ -43,15 +45,15 @@ function bearer(request) {
   return h.startsWith('Bearer ') ? h.slice(7).trim() : request.headers.get('X-Hub-Key') || '';
 }
 
-async function mcpServer(env, device) {
-  return { tools: TOOLS, ctx: await toolContext(env, device), instructions: serverInstructions() };
+async function mcpServer(env, device, origin) {
+  return { tools: TOOLS, ctx: await toolContext(env, device, { origin }), instructions: serverInstructions() };
 }
 
 /** Requests that reached /mcp with a valid OAuth token. */
 const mcpApiHandler = {
   async fetch(request, env, ctx) {
     if (!ctx.auth?.scope?.includes(SCOPE)) return new Response('insufficient scope', { status: 403 });
-    return handleMcpRequest(request, await mcpServer(env, 'claude'));
+    return handleMcpRequest(request, await mcpServer(env, 'claude', new URL(request.url).origin));
   },
 };
 
@@ -75,7 +77,7 @@ async function handleApi(request, env, url) {
       }
     }
     try {
-      return json({ ok: true, result: await runTool(tool, args, await toolContext(env, device)) });
+      return json({ ok: true, result: await runTool(tool, args, await toolContext(env, device, { origin: url.origin })) });
     } catch (err) {
       const status = err instanceof ToolError ? 400 : 500;
       return json({ ok: false, error: err.message }, status);
@@ -205,11 +207,12 @@ export default {
     if (url.pathname !== '/health') {
       await ready(env);
       backfillInBackground(env, ctx);
+      pruneInBackground(env, ctx);
     }
 
     // Claude Code and scripts can use an API key on /mcp directly instead of OAuth.
     if (url.pathname === '/mcp' && bearer(request).length && (await checkKey(env, bearer(request)))) {
-      return handleMcpRequest(request, await mcpServer(env, 'claude-code'));
+      return handleMcpRequest(request, await mcpServer(env, 'claude-code', url.origin));
     }
     // OAuth needs https. Plain-http local dev serves the API, health and setup pages only.
     if (url.protocol !== 'https:') {

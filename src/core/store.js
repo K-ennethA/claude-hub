@@ -17,6 +17,12 @@
 // Links (the `links` table, section 2 of the plan) connect two records across domains: a visit
 // `with` a person, a planned meal `of` a recipe. They are written with `commit` in the same batch
 // as the records they connect, and read with `related`, `relatedMany` and `linkCounts`.
+//
+// Every write is also logged in the `changes` table (migration 0008, src/core/changes.js): who
+// (`actor`: the device, or `grant:<id>` for a share link), what (op, domain, id) and what it was
+// before. The log rows are statements in the same batch as the write, each just before its own
+// write, so they read the state before it in SQL: no extra query and no row sent to the Worker.
+// The rows of one tool call share a `tx` (forCall), and are undone together.
 import { fold } from './search.js';
 import { checkRel } from './links.js';
 
@@ -234,15 +240,86 @@ export function mergeRecord(current, changes) {
   return merged;
 }
 
+// ---------- the changes log: SQL run just before each write, in the same batch ----------
+
+/** A link row (alias `l`) as JSON: how links are kept in `before` and `after`. */
+export const linkJson = (l) =>
+  `json_object('fd', ${l}.from_domain, 'fi', ${l}.from_id, 'rel', ${l}.rel, 'td', ${l}.to_domain, 'ti', ${l}.to_id, 'pos', ${l}.position, 'data', json(${l}.data), 'at', ${l}.created_at)`;
+
+/** A record row (alias `t`) as JSON, the `before` of a put or remove; with its links for a remove. */
+export const rowJson = (t, links = false) =>
+  `json_object('type', ${t}.type, 'date', ${t}.date, 'data', CASE WHEN json_valid(${t}.data) THEN json(${t}.data) ELSE ${t}.data END, ` +
+  `'device', ${t}.device, 'created_at', ${t}.created_at, 'updated_at', ${t}.updated_at` +
+  (links
+    ? `, 'links', json((SELECT json_group_array(${linkJson('lk')}) FROM links lk WHERE (lk.from_domain = ${t}.domain AND lk.from_id = ${t}.id) OR (lk.to_domain = ${t}.domain AND lk.to_id = ${t}.id)))`
+    : '') +
+  ')';
+
+const LOG_COLS = 'tx, at, actor, tool, op, domain, id';
+const LOG_PUT = `INSERT INTO changes (${LOG_COLS}, before) VALUES (?, ?, ?, ?, 'put', ?, ?,
+  (SELECT ${rowJson('r')} FROM records r WHERE r.domain = ? AND r.id = ?))`;
+const LOG_REMOVE = `INSERT INTO changes (${LOG_COLS}, before) SELECT ?, ?, ?, ?, 'remove', r.domain, r.id, ${rowJson('r', true)}
+  FROM records r WHERE r.domain = ? AND r.id = ?`;
+// A link written is logged unless it changes nothing: a `keep` link that exists, or the same
+// position and data.
+const LINK_PK = 'l.from_domain = ? AND l.from_id = ? AND l.rel = ? AND l.to_domain = ? AND l.to_id = ?';
+const LOG_LINK = `INSERT INTO changes (${LOG_COLS}, before, after) SELECT ?, ?, ?, ?, 'link', ?, ?,
+  (SELECT json_object('pos', l.position, 'data', json(l.data), 'at', l.created_at) FROM links l WHERE ${LINK_PK}), ?
+  WHERE NOT EXISTS (SELECT 1 FROM links l WHERE ${LINK_PK} AND (? OR (l.position IS ? AND l.data = ?)))`;
+
 export class Store {
   /**
    * @param {D1Database} db   env.DB, or the sqlite shim in tests
-   * @param {object} opts     { device: who is writing, now: () => Date }
+   * @param {object} opts
+   *   device    who is writing: 'claude', 'web', an API key's device... (kept on each record)
+   *   actor     who the changes log names (default: the device); 'grant:<id>' for a share link
+   *   log       false: write no changes rows (backfills, which only derive data)
+   *   tx, tool  set by forCall(): the tool call these writes belong to
+   *   now       () => Date
    */
-  constructor(db, { device = 'server', now = () => new Date() } = {}) {
+  constructor(db, { device = 'server', actor, now = () => new Date(), log = true, tx = null, tool = null } = {}) {
     this.db = db;
     this.device = device;
+    this.actor = actor ?? device;
     this.now = now;
+    this.log = log;
+    this.tx = tx;
+    this.tool = tool;
+  }
+
+  /** The same store for one tool call or page action: its writes share one `tx` in the log and are undone together. */
+  forCall(tool, tx = newId('c')) {
+    return new Store(this.db, { device: this.device, actor: this.actor, now: this.now, log: this.log, tx, tool });
+  }
+
+  /** [tx, at, actor, tool] for the log rows of one write. */
+  #meta(ts) {
+    return [this.tx ?? newId('c'), ts, this.actor, this.tool ?? null];
+  }
+
+  /** A put: its log row (when logging), then the upsert. */
+  #putParts(domain, record, ts, m) {
+    checkDomain(domain);
+    const rec = record.id === undefined ? { ...record, id: newId() } : record;
+    const id = String(rec.id);
+    const parts = [];
+    if (this.log) parts.push({ log: true, stmt: this.db.prepare(LOG_PUT).bind(...m, domain, id, domain, id) });
+    parts.push({ kind: 'put', domain, stmt: this.#upsert(domain, rec, ts) });
+    return parts;
+  }
+
+  #removeParts(domain, id, m) {
+    checkDomain(domain);
+    const parts = [];
+    if (this.log) parts.push({ log: true, stmt: this.db.prepare(LOG_REMOVE).bind(...m, domain, String(id)) });
+    parts.push({ kind: 'remove', domain, stmt: this.db.prepare('DELETE FROM records WHERE domain = ? AND id = ?').bind(domain, String(id)) });
+    return parts;
+  }
+
+  /** Runs parts in one batch (one query). Returns the parts that are writes, each with its result. */
+  async #exec(parts) {
+    const res = await this.db.batch(parts.map((p) => p.stmt));
+    return parts.map((p, i) => ({ ...p, res: res[i] })).filter((p) => !p.log);
   }
 
   #upsert(domain, record, ts) {
@@ -259,16 +336,16 @@ export class Store {
 
   /** Insert or replace an entity. Returns the stored record. One query. */
   async put(domain, record) {
-    const row = await this.#upsert(domain, record, this.now().toISOString()).first();
-    return rowToRecord(row);
+    return (await this.putMany(domain, [record]))[0];
   }
 
   /** Insert or replace many entities in one transaction. One query. Returns the stored records. */
   async putMany(domain, records) {
     if (!records.length) return [];
     const ts = this.now().toISOString();
-    const out = await this.db.batch(records.map((r) => this.#upsert(domain, r, ts)));
-    return out.map((res) => rowToRecord(res.results?.[0]));
+    const m = this.#meta(ts);
+    const out = await this.#exec(records.flatMap((r) => this.#putParts(domain, r, ts, m)));
+    return out.map((p) => rowToRecord(p.res.results?.[0]));
   }
 
   async get(domain, id) {
@@ -472,11 +549,9 @@ export class Store {
     return this.put(domain, mergeRecord(current, changes));
   }
 
-  /** Delete; returns true if something was removed. */
+  /** Delete; returns true if something was removed. One query. */
   async remove(domain, id) {
-    checkDomain(domain);
-    const res = await this.db.prepare('DELETE FROM records WHERE domain = ? AND id = ?').bind(domain, String(id)).run();
-    return (res?.meta?.changes ?? 0) > 0;
+    return (await this.removeMany(domain, [id])) > 0;
   }
 
   /**
@@ -487,14 +562,11 @@ export class Store {
     checkDomain(domain);
     if (!put.length && !remove.length) return { put: [], removed: 0 };
     const ts = this.now().toISOString();
-    const del = 'DELETE FROM records WHERE domain = ? AND id = ?';
-    const out = await this.db.batch([
-      ...remove.map((id) => this.db.prepare(del).bind(domain, String(id))),
-      ...put.map((r) => this.#upsert(domain, r, ts)),
-    ]);
+    const m = this.#meta(ts);
+    const out = await this.#exec([...remove.flatMap((id) => this.#removeParts(domain, id, m)), ...put.flatMap((r) => this.#putParts(domain, r, ts, m))]);
     return {
-      put: out.slice(remove.length).map((res) => rowToRecord(res.results?.[0])),
-      removed: out.slice(0, remove.length).reduce((n, res) => n + (res?.meta?.changes ?? 0), 0),
+      put: out.filter((p) => p.kind === 'put').map((p) => rowToRecord(p.res.results?.[0])),
+      removed: out.filter((p) => p.kind === 'remove').reduce((n, p) => n + (p.res?.meta?.changes ?? 0), 0),
     };
   }
 
@@ -502,9 +574,9 @@ export class Store {
   async removeMany(domain, ids) {
     checkDomain(domain);
     if (!ids.length) return 0;
-    const del = 'DELETE FROM records WHERE domain = ? AND id = ?';
-    const out = await this.db.batch(ids.map((id) => this.db.prepare(del).bind(domain, String(id))));
-    return out.reduce((n, res) => n + (res?.meta?.changes ?? 0), 0);
+    const m = this.#meta(this.now().toISOString());
+    const out = await this.#exec(ids.flatMap((id) => this.#removeParts(domain, id, m)));
+    return out.reduce((n, p) => n + (p.res?.meta?.changes ?? 0), 0);
   }
 
   // ---------- links and writes across domains ----------
@@ -514,14 +586,24 @@ export class Store {
   // that exists replaces its position and data, unless `keep: true`: then it is left as it is
   // (putting something on a list again keeps its place and note).
 
-  #linkStmt(l, ts) {
+  /** A link written, after its log row. */
+  #linkParts(l, ts, m) {
     const [fd, fi] = linkEnd(l.from, 'from');
     const [td, ti] = linkEnd(l.to, 'to');
-    return this.db.prepare(l.keep ? LINK_INSERT : LINK_UPSERT).bind(fd, fi, checkRel(l.rel), td, ti, l.position ?? null, JSON.stringify(l.data ?? {}), ts);
+    const rel = checkRel(l.rel);
+    const pos = l.position ?? null;
+    const data = JSON.stringify(l.data ?? {});
+    const parts = [];
+    if (this.log) {
+      const after = JSON.stringify({ rel, td, ti, pos, data: l.data ?? {} });
+      parts.push({ log: true, stmt: this.db.prepare(LOG_LINK).bind(...m, fd, fi, fd, fi, rel, td, ti, after, fd, fi, rel, td, ti, l.keep ? 1 : 0, pos, data) });
+    }
+    parts.push({ kind: 'link', stmt: this.db.prepare(l.keep ? LINK_INSERT : LINK_UPSERT).bind(fd, fi, rel, td, ti, pos, data, ts) });
+    return parts;
   }
 
-  /** { from?, to?, rel? }: the links of one record (either end), optionally of one relation. */
-  #unlinkStmt(u) {
+  /** { from?, to?, rel? }: the links of one record (either end), optionally of one relation; after a log row holding them. */
+  #unlinkParts(u, m) {
     const where = [];
     const args = [];
     for (const end of ['from', 'to']) {
@@ -535,20 +617,53 @@ export class Store {
       where.push('rel = ?');
       args.push(checkRel(u.rel));
     }
-    return this.db.prepare(`DELETE FROM links WHERE ${where.join(' AND ')}`).bind(...args);
+    const sql = where.join(' AND ');
+    const parts = [];
+    if (this.log) {
+      const [d, id] = linkEnd(u.from || u.to, 'unlink');
+      parts.push({
+        log: true,
+        stmt: this.db.prepare(`INSERT INTO changes (${LOG_COLS}, before) SELECT ?, ?, ?, ?, 'unlink', ?, ?, b
+          FROM (SELECT json_group_array(${linkJson('links')}) AS b, COUNT(*) AS n FROM links WHERE ${sql}) WHERE n > 0`).bind(...m, d, id, ...args),
+      });
+    }
+    parts.push({ kind: 'unlink', stmt: this.db.prepare(`DELETE FROM links WHERE ${sql}`).bind(...args) });
+    return parts;
   }
 
-  /** { from, to }: copies every link of record `from` onto record `to` (merging two people). */
-  #moveStmts(m) {
-    const [fd, fi] = linkEnd(m.from, 'from');
-    const [td, ti] = linkEnd(m.to, 'to');
+  /**
+   * { from, to }: copies every link of record `from` onto record `to` (merging two people). Each
+   * of the two copies is logged first with the links it is about to add, so undo removes just those.
+   */
+  #moveParts(mv, m) {
+    const [fd, fi] = linkEnd(mv.from, 'from');
+    const [td, ti] = linkEnd(mv.to, 'to');
     const cols = 'from_domain, from_id, rel, to_domain, to_id, position, data, created_at';
-    return [
-      this.db.prepare(`INSERT INTO links (${cols}) SELECT ?, ?, rel, to_domain, to_id, position, data, created_at FROM links
-        WHERE from_domain = ? AND from_id = ? AND NOT (to_domain = ? AND to_id = ?) ON CONFLICT DO NOTHING`).bind(td, ti, fd, fi, td, ti),
-      this.db.prepare(`INSERT INTO links (${cols}) SELECT from_domain, from_id, rel, ?, ?, position, data, created_at FROM links
-        WHERE to_domain = ? AND to_id = ? AND NOT (from_domain = ? AND from_id = ?) ON CONFLICT DO NOTHING`).bind(td, ti, fd, fi, td, ti),
-    ];
+    const logMove = (copies, where, args) => ({
+      log: true,
+      stmt: this.db.prepare(`INSERT INTO changes (${LOG_COLS}, after) SELECT ?, ?, ?, ?, 'move', ?, ?, b
+        FROM (SELECT json_group_array(${copies}) AS b, COUNT(*) AS n FROM links s WHERE ${where}) WHERE n > 0`).bind(...m, fd, fi, ...args),
+    });
+    const parts = [];
+    if (this.log) {
+      parts.push(logMove(
+        "json_object('fd', ?, 'fi', ?, 'rel', s.rel, 'td', s.to_domain, 'ti', s.to_id)",
+        'from_domain = ? AND from_id = ? AND NOT (to_domain = ? AND to_id = ?) AND NOT EXISTS (SELECT 1 FROM links e WHERE e.from_domain = ? AND e.from_id = ? AND e.rel = s.rel AND e.to_domain = s.to_domain AND e.to_id = s.to_id)',
+        [td, ti, fd, fi, td, ti, td, ti],
+      ));
+    }
+    parts.push({ kind: 'move', stmt: this.db.prepare(`INSERT INTO links (${cols}) SELECT ?, ?, rel, to_domain, to_id, position, data, created_at FROM links
+        WHERE from_domain = ? AND from_id = ? AND NOT (to_domain = ? AND to_id = ?) ON CONFLICT DO NOTHING`).bind(td, ti, fd, fi, td, ti) });
+    if (this.log) {
+      parts.push(logMove(
+        "json_object('fd', s.from_domain, 'fi', s.from_id, 'rel', s.rel, 'td', ?, 'ti', ?)",
+        'to_domain = ? AND to_id = ? AND NOT (from_domain = ? AND from_id = ?) AND NOT EXISTS (SELECT 1 FROM links e WHERE e.from_domain = s.from_domain AND e.from_id = s.from_id AND e.rel = s.rel AND e.to_domain = ? AND e.to_id = ?)',
+        [td, ti, fd, fi, td, ti, td, ti],
+      ));
+    }
+    parts.push({ kind: 'move', stmt: this.db.prepare(`INSERT INTO links (${cols}) SELECT from_domain, from_id, rel, ?, ?, position, data, created_at FROM links
+        WHERE to_domain = ? AND to_id = ? AND NOT (from_domain = ? AND from_id = ?) ON CONFLICT DO NOTHING`).bind(td, ti, fd, fi, td, ti) });
+    return parts;
   }
 
   /**
@@ -565,26 +680,23 @@ export class Store {
    */
   async commit({ move = [], remove = {}, put = {}, unlink = [], link = [], ids = [], foodStats = [] } = {}) {
     const ts = this.now().toISOString();
+    const m = this.#meta(ts);
     const parts = [];
-    for (const m of move) for (const s of this.#moveStmts(m)) parts.push(['move', null, s]);
-    for (const [domain, ids] of Object.entries(remove)) {
-      checkDomain(domain);
-      for (const id of ids) parts.push(['remove', domain, this.db.prepare('DELETE FROM records WHERE domain = ? AND id = ?').bind(domain, String(id))]);
-    }
-    for (const [domain, recs] of Object.entries(put)) for (const r of recs) parts.push(['put', domain, this.#upsert(domain, r, ts)]);
-    for (const u of unlink) parts.push(['unlink', null, this.#unlinkStmt(u)]);
-    for (const l of link) parts.push(['link', null, this.#linkStmt(l, ts)]);
-    for (const x of ids) parts.push(['id', null, this.#extIdStmt(x)]);
-    for (const s of foodStats) parts.push(['stats', null, this.#foodStatsStmt(s, ts)]);
+    for (const mv of move) parts.push(...this.#moveParts(mv, m));
+    for (const [domain, ids] of Object.entries(remove)) for (const id of ids) parts.push(...this.#removeParts(domain, id, m));
+    for (const [domain, recs] of Object.entries(put)) for (const r of recs) parts.push(...this.#putParts(domain, r, ts, m));
+    for (const u of unlink) parts.push(...this.#unlinkParts(u, m));
+    for (const l of uniqueLinks(link)) parts.push(...this.#linkParts(l, ts, m));
+    for (const x of ids) parts.push({ kind: 'id', stmt: this.#extIdStmt(x) });
+    for (const s of foodStats) parts.push({ kind: 'stats', stmt: this.#foodStatsStmt(s, ts) });
     const out = { put: Object.fromEntries(Object.keys(put).map((d) => [d, []])), removed: 0, unlinked: 0, linked: 0 };
     if (!parts.length) return out;
-    const res = await this.db.batch(parts.map((p) => p[2]));
-    parts.forEach(([kind, domain], i) => {
-      if (kind === 'put') out.put[domain].push(rowToRecord(res[i].results?.[0]));
-      else if (kind === 'remove') out.removed += res[i]?.meta?.changes ?? 0;
-      else if (kind === 'unlink') out.unlinked += res[i]?.meta?.changes ?? 0;
-      else if (kind === 'link') out.linked++;
-    });
+    for (const p of await this.#exec(parts)) {
+      if (p.kind === 'put') out.put[p.domain].push(rowToRecord(p.res.results?.[0]));
+      else if (p.kind === 'remove') out.removed += p.res?.meta?.changes ?? 0;
+      else if (p.kind === 'unlink') out.unlinked += p.res?.meta?.changes ?? 0;
+      else if (p.kind === 'link') out.linked++;
+    }
     return out;
   }
 
@@ -932,6 +1044,21 @@ const LINK_UPSERT = `INSERT INTO links (from_domain, from_id, rel, to_domain, to
   ON CONFLICT (from_domain, from_id, rel, to_domain, to_id) DO UPDATE SET position = excluded.position, data = excluded.data`;
 const LINK_INSERT = `INSERT INTO links (from_domain, from_id, rel, to_domain, to_id, position, data, created_at)
   VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`;
+
+/**
+ * Links with one entry per link (from, rel, to), so each is written and logged once per batch:
+ * a later entry replaces an earlier one, except that a `keep` entry never replaces a write.
+ */
+function uniqueLinks(links) {
+  const byKey = new Map();
+  for (const l of links) {
+    const key = JSON.stringify([l.from, l.rel, l.to].map((x) => (Array.isArray(x) ? x.map(String) : x)));
+    const prev = byKey.get(key);
+    if (prev && l.keep && !prev.keep) continue;
+    byKey.set(key, l);
+  }
+  return [...byKey.values()];
+}
 
 // WHEN for the records table joined as `r`.
 const R_WHEN = 'COALESCE(r.date, r.created_at)';

@@ -24,6 +24,11 @@ Asking
 - "What did I eat this week?" / "Where did we go out in October?"
 - "How do I make my chili?"
 
+Sharing and undo
+- "Share our Lisbon trip with Mom, she can suggest places." (`hub_lists` share: her page shows the trip and lets her add places, recommended by her)
+- "Share the date night list with Sam." (view only unless you say she can add)
+- "Oops, I deleted the wrong place, undo that." (`hub_changes` undo: the place comes back with its visits and dishes)
+
 Recommendations
 - "Where should we eat tonight?"
 - "I'm craving noodles, something cheap near downtown."

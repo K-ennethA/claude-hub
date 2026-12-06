@@ -1,21 +1,41 @@
-// /s/<token>: the page someone sees when the owner shares the meal plan and grocery list.
-// It shows this week's meals and the list, and lets them send requests ("can we do tacos
-// Friday?"). An edit link can also tick off and add grocery items. Nothing else in the hub is
-// reachable from here.
+// /s/<token>: the page someone sees through a share link (a grant, src/core/grants.js). Each
+// scope has its own page that shows only that scope: the kitchen here (this week's meals, the
+// grocery list and requests such as "can we do tacos Friday?"), and the watchlist, reading
+// list, one list or one trip in guest.js. Nothing else in the hub is reachable from here.
+//
+// Security, for every scope:
+// - The token is checked against the stored hashes in constant time (openGrant). Revoking
+//   deletes the grant, so its link fails on the very next request.
+// - Reads are of the grant's scope only, and pages show only the fields that scope needs (names,
+//   not ratings, people or notes from elsewhere). A list or trip comes from the grant, never
+//   from the form.
+// - Writes are POSTs from this page itself (the Origin header must be the hub's, as on the
+//   owner's pages). Only an edit link may change things (a view link on the kitchen may still
+//   send requests), and each action checks that what it changes belongs to the scope. Bodies over
+//   4 KB are refused, text is capped, and a link may make 60 changes an hour. Tools' error
+//   messages are not shown (they can name records outside the scope): guests see fixed ones.
+// - Guest writes go through the hub's own tools, logged in `changes` as `grant:<id>`, so the
+//   owner sees and can undo what was changed through each link (hub_changes, the pages).
+// - Pages are sent with X-Frame-Options: DENY (no framing, so no clickjacking), no-store, and
+//   Referrer-Policy: same-origin (the token in the address never leaves in a Referer).
 import { esc } from '../html.js';
 import { ToolError, localDate } from '../core/tools.js';
 import { toolContext } from '../core/context.js';
+import { Store } from '../core/store.js';
+import { openGrant, grantActor, guestMayWrite } from '../core/grants.js';
 import { addRequest, requestsFrom, kitchenReads, mealPlanReport, groceryState, groceryLists } from '../domains/kitchen/index.js';
-import { openShare } from './shares.js';
 import { sharedShell, call, text, hidden, fmtDay, meta, saleTag, emptyState, dateBlock } from './shell.js';
 import { byAisle } from './aisles.js';
 import { redirect } from '../setup.js';
+import { GuestError, GUEST_PAGES, capped } from './guest.js';
+
+const MAX_BODY = 4096;
 
 const TITLE = 'Meal plan & groceries';
 const addDays = (day, n) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
 
 function gone() {
-  return sharedShell(TITLE, `<section class="card"><h1>This link no longer works</h1>
+  return sharedShell('Shared with you', `<section class="card"><h1>This link no longer works</h1>
 <p class="lede">It may have been turned off. Ask whoever sent it for a new one.</p></section>`, 404);
 }
 
@@ -78,7 +98,7 @@ ${requests.length ? `<h3 style="margin-top:1.25rem">What you've asked</h3><ul cl
 </section>`;
 }
 
-async function render(ctx, link, error, status = 200) {
+async function render(ctx, link, _target, error, status = 200) {
   const today = localDate(ctx);
   const reads = kitchenReads(ctx);
   const [plan, groceries, requests] = await Promise.all([
@@ -99,46 +119,63 @@ ${requestSection(requests)}
   return sharedShell(TITLE, body, status);
 }
 
-const ACTIONS = {
-  async check(form, ctx) {
-    await call(ctx, 'kitchen_groceries', { check: [text(form, 'id')] });
-    return 'groceries';
-  },
-  async uncheck(form, ctx) {
-    await call(ctx, 'kitchen_groceries', { uncheck: [text(form, 'id')] });
-    return 'groceries';
-  },
-  async add(form, ctx) {
-    await call(ctx, 'kitchen_groceries', { add: [text(form, 'item')] });
-    return 'groceries';
+// Each action: run(form, ctx, grant, target) -> the section to go back to. `anyone`: allowed on a view link too.
+const kitchen = {
+  render,
+  actions: {
+    check: { run: async (form, ctx) => (await call(ctx, 'kitchen_groceries', { check: [capped(form, 'id', 60) ?? ''] }), 'groceries') },
+    uncheck: { run: async (form, ctx) => (await call(ctx, 'kitchen_groceries', { uncheck: [capped(form, 'id', 60) ?? ''] }), 'groceries') },
+    add: {
+      async run(form, ctx) {
+        const item = capped(form, 'item', 120);
+        if (!item) throw new GuestError('Type what to add.');
+        await call(ctx, 'kitchen_groceries', { add: [item] });
+        return 'groceries';
+      },
+    },
+    request: {
+      anyone: true,
+      async run(form, ctx, grant) {
+        try {
+          await addRequest(ctx, text(form, 'text'), grant);
+        } catch (err) {
+          // The kitchen's own messages about requests (empty, too many open) are safe to show.
+          throw err instanceof ToolError ? new GuestError(err.message) : err;
+        }
+        return 'requests';
+      },
+    },
   },
 };
 
+const PAGES = { kitchen, ...GUEST_PAGES };
+
 /** Handles /s/<token>. */
 export async function handleShared(request, env, url, token) {
-  const ctx = await toolContext(env, 'share');
-  const link = await openShare(ctx, token);
-  if (!link) return gone();
-  ctx.actor = link.name;
-  if (request.method === 'GET') return render(ctx, link);
+  const base = await toolContext(env, 'share');
+  const grant = await openGrant(base, token);
+  const page = grant && PAGES[grant.scope];
+  if (!page) return gone();
+  // Everything this page writes is logged as this link's (grant:<id>); added_by names the person.
+  const ctx = { ...base, store: new Store(env.DB, { device: 'share', actor: grantActor(grant) }), actor: grant.name, grant };
+  const target = page.target ? await page.target(ctx, grant) : undefined;
+  if (page.target && !target) return gone();
+  if (request.method === 'GET') return page.render(ctx, grant, target);
   if (request.method !== 'POST') return new Response('Method Not Allowed', { status: 405 });
   if (request.headers.get('Origin') !== url.origin) return new Response('Forbidden', { status: 403 });
-  const form = await request.formData();
-  const name = String(form.get('action') || '');
+  if (Number(request.headers.get('Content-Length') || 0) > MAX_BODY) return new Response('Too much', { status: 413 });
+  const raw = await request.text();
+  if (raw.length > MAX_BODY) return new Response('Too much', { status: 413 });
+  const form = new URLSearchParams(raw);
+  const action = Object.hasOwn(page.actions, form.get('action') || '') ? page.actions[form.get('action')] : null;
+  if (!action) return new Response('Unknown action', { status: 400 });
+  if (!grant.can_edit && !action.anyone) return new Response('This link can only view.', { status: 403 });
+  if (!(await guestMayWrite(ctx, grant))) return page.render(ctx, grant, target, 'That is a lot of changes for one hour. Try again a bit later.', 429);
   try {
-    let anchor;
-    if (name === 'request') {
-      await addRequest(ctx, text(form, 'text'), link);
-      anchor = 'requests';
-    } else if (ACTIONS[name]) {
-      if (!link.can_edit) return new Response('This link can only view.', { status: 403 });
-      anchor = await ACTIONS[name](form, ctx);
-    } else {
-      return new Response('Unknown action', { status: 400 });
-    }
-    return redirect(`${url.pathname}#${anchor}`);
+    return redirect(`${url.pathname}#${await action.run(form, ctx, grant, target)}`);
   } catch (err) {
-    if (err instanceof ToolError) return render(ctx, link, err.message, 400);
+    if (err instanceof GuestError) return page.render(ctx, grant, target, err.message, 400);
+    if (err instanceof ToolError) return page.render(ctx, grant, target, 'That did not work. Check what you typed and try again.', 400);
     throw err;
   }
 }
