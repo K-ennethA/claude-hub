@@ -12,7 +12,7 @@ Logging
 - "Log lunch: chipotle chicken bowl, 650 calories, 45 grams protein."
 - "I had a slice of pizza and a beer last night around 8."
 - "Log my workout: bench 3x8 at 185, rows 3x10 at 135, pull-ups 3 sets of 10."
-- "I ran 5k in 27 minutes this morning, effort 7."
+- "I ran 5k in 27 minutes this morning, effort 7." / "Climbed with Jordan for an hour."
 - "I weighed 182.4 this morning." / "Log my weight, 82.5 kilos."
 
 Fixing mistakes
@@ -33,7 +33,7 @@ Questions
 | Tool | What it does |
 |---|---|
 | `fitness_log_meal` | Log foods (`items: [{name, quantity?, calories, protein_g?, carbs_g?, fat_g?, fiber_g?, estimated?}]`), `meal` (breakfast/lunch/dinner/snack; inferred from local time if omitted), `date`, `time`, `notes`. Returns the entry plus the day's totals and remaining vs goals. |
-| `fitness_log_workout` | Log a workout: `kind` (strength, run, walk, hike, cycle, swim, row, hiit, yoga, pilates, mobility, sport, other; synonyms mapped, new kinds kept), `duration_min`, `exercises: [{name, sets?, reps? (number or per-set list), weight?, unit lb/kg, distance?, distance_unit?, duration_min?}]` (strings like `"bench 3x8 at 185"` also work), `distance`, `distance_unit`, `calories_burned`, `effort` 1-10, `muscle_groups`, `date`, `time`, `notes`. Returns new PRs (heaviest weight, most bodyweight reps, longest distance), first-time exercises, and 7-day count vs goal. |
+| `fitness_log_workout` | Log a workout: `kind` (strength, run, walk, hike, cycle, swim, row, hiit, yoga, pilates, mobility, sport, other; synonyms mapped, new kinds kept), `duration_min`, `exercises: [{name, sets?, reps? (number or per-set list), weight?, unit lb/kg, distance?, distance_unit?, duration_min?}]` (strings like `"bench 3x8 at 185"` also work), `distance`, `distance_unit`, `calories_burned`, `effort` 1-10, `muscle_groups`, `date`, `time`, `notes`, `with` (who trained with you, by name: linked to people in the hub, see `hub_people`). Returns new PRs (heaviest weight, most bodyweight reps, longest distance), first-time exercises, and 7-day count vs goal. |
 | `fitness_log_weight` | Log a weigh-in: `weight` (number or `"82.5 kg"`), `unit` (lb/lbs/pounds/kg/kilos), `body_fat_pct`, `date`, `time`. Returns change since the previous weigh-in and distance to target. |
 | `fitness_set_goals` | Set daily `calories`, `protein_g`, `carbs_g`, `fat_g`, `fiber_g`, `workouts_per_week`, `target_weight`, `weight_unit` (lb/kg). Only given fields change; `null` clears one. |
 | `fitness_get_goals` | Current goals plus the latest weigh-in. |

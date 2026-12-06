@@ -130,6 +130,7 @@ test database shim must turn on `PRAGMA foreign_keys` to match.
 | `part_of` | anything → trip/occasion | dinner on the Japan trip |
 | `in_list` | anything → list | position = order |
 | `shared_with` | grant → person | a share link for Mom |
+| `of` | plan → recipe | Tuesday's dinner is the chicken tikka recipe |
 
 Links between records of one domain (a visit's dishes, a watch's title) can stay in JSON where
 the tools already handle them; `links` is required for anything that crosses domains or points at
@@ -404,14 +405,36 @@ Each phase is shippable on its own and leaves every hub working.
   right.
 - Migration `0004_reads.sql`.
 
-**Phase 2: links and people (medium)**
-- `links` table, the relation vocabulary, and `Store` helpers (`link`, `unlink`, `related`).
-- `person` records. Backfill: `companions`, `with_whom`, `recommended_by` and share link names
-  become people and `with` / `recommended_by` links; `recipe_id`, `place_id`, `title_id` get links
-  where they cross domains.
-- Existing tools take people by name (`with: ["Sam"]`) and link on the server. No new tool
-  calls for Claude.
-- New tools: `hub_timeline` (everything in a date range, across domains) and `hub_people`.
+**Phase 2: links and people (medium). Done.**
+- The `links` table above and its vocabulary (`src/core/links.js`), plus `of` (a meal plan
+  entry → its recipe). Unknown relations are refused.
+- `Store` (`src/core/store.js`): `commit` writes records of several domains, removes, moves,
+  unlinks and links in one batch, in an order the foreign keys accept; `link`, `unlink`,
+  `related` (one record's links with the linked records, newest first, filtered by relation,
+  direction, domain, type and dates), `relatedMany` (the people of a page of records in one
+  query), `linkCounts` (counts and latest date in SQL), `timeline` and `timelineTotals` (chosen
+  types of every domain in a date range, on `idx_records_timeline`). Id lists are chunked under
+  D1's bound-parameter limit.
+- People are `person` records in a `people` domain (`src/core/people.js`). Names match ignoring
+  case, accents, punctuation and a leading "the"/"my", by alias, or by a unique first name; an
+  ambiguous first name is a question, a new name a new person. Recommenders that are sources
+  ("TikTok", "Eater list") are not made into people.
+- Tools take people by name: `with` on `food_log_visit`, `food_log_cooked`, `food_update`,
+  `media_log_watch` and `fitness_log_workout`; `recommended_by` linked on titles, places and
+  books. Answers list `new_people`. The old fields (`companions`, `with_whom`,
+  `recommended_by`) are still written, with the matched names, and the read filters
+  (`with_whom` on `media_history`, `media_recommend`, `food_recommend`) read links first.
+- New tools: `hub_timeline` (a date range by day, across domains, in pages of whole days, with
+  totals for the whole range, optionally only what was done with one person) and `hub_people`
+  (everyone, one person, and rename / relation / notes / aliases / merge). Each domain declares
+  how its records appear on the timeline (`timeline` in its module, see DOMAINS.md).
+- Backfills: `food-visit-people`, `food-cook-people`, `food-place-people`, `media-watch-people`,
+  `media-title-people`, `books-people`, `hub-share-people` (names → people and links) and
+  `kitchen-plan-recipe` (plans → `of` links).
+- Different from the plan: `place_id` and `title_id` stay as `parent` (they never cross a
+  domain); the only cross-domain id link is plan → recipe, hence `of`. A workout's people are
+  links only (workouts had no names field). `hub_people` also edits and merges people, so no
+  separate tool is needed for that.
 - Migration `0005_links.sql`.
 
 **Phase 3: food memory (medium)**

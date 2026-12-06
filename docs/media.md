@@ -8,9 +8,10 @@ knowledge when you don't say them.
 
 | You say | Claude calls |
 |---|---|
-| "Add The Bear to my watchlist" / "Sam says I should watch Shōgun" | `media_add_title` (`added_from: "recommended by Sam"`) |
+| "Add The Bear to my watchlist" / "Sam says I should watch Shōgun" | `media_add_title` (`recommended_by: "Sam"`) |
 | "I just finished Severance season 2, 9 out of 10" | `media_log_watch` (season 2, `finished_season`, rating 9) |
-| "Watched Dune Part Two last night with Alex, 8" | `media_log_watch` (date yesterday, `with_whom`) |
+| "Watched Dune Part Two last night with Alex, 8" | `media_log_watch` (date yesterday, `with: ["Alex"]`) |
+| "What have Alex and I watched together?" | `media_history` (`with_whom: "Alex"`) or `hub_timeline` (`with: "Alex"`) |
 | "Binged 4 episodes of The Bear, up to season 2 episode 6" | `media_log_watch` (season 2, episode 6, episodes 4) |
 | "I finished Succession, the whole thing" | `media_log_watch` (`finished: true`) |
 | "Give Oppenheimer a 7" | `media_rate` |
@@ -50,6 +51,15 @@ Each title keeps running totals of its watches, `watch_count` and `last_watched`
 every logged or deleted watch. Each watch stores its title as `parent`. On a hub from before
 these fields existed, the `media-watch-parent` and `media-title-totals` backfills fill them in
 the background.
+**People.** `with` on `media_log_watch` and `recommended_by` on `media_add_title` /
+`media_update_title` take names. Each name is matched to a person in the hub (ignoring case and
+accents, "zoe" = "Zoë"; a new name adds a person) and linked to the watch or title; the answer
+lists `new_people`. The watch still stores the names in `with_whom`, and a title without
+`added_from` gets "recommended by Sam". `media_history` and `media_recommend` read
+`with_whom` through those links, so "Sam" also finds watches logged as "sam" or "Sam Lee". Older
+watches and titles are linked by the `media-watch-people` and `media-title-people` backfills.
+`hub_people` lists and edits people; `hub_timeline` shows watches next to everything else.
+
 `runtime_min` is the movie's length or a typical episode's length. The hours estimate and the
 `max_runtime_min` filter both use it.
 
