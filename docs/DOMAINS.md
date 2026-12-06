@@ -12,6 +12,7 @@ export default {
   tools: [ /* defineTool(...) */ ],
   backfills: [ /* optional, see "Data backfills" */ ],
   timeline: [ /* optional, see "The timeline" */ ],
+  recap,                               // optional: (ctx, period) => { headline, highlights }, see "A month or year in review"
   listable: ['title'],                 // optional: catalog types hub_lists finds by name (see "Lists, trips and goals")
 };
 ```
@@ -59,7 +60,7 @@ A log record that belongs to a catalog record (a watch of a title, a visit to a 
 | `await store.latest(domain, { type, by, ...filters })` | The newest one: by `date` (`by: 'when'`, default) or by when it was logged (`by: 'created'`). |
 | `await store.children(domain, parentId, { type, since, limit, ... })` | Records whose `parent` is that id (indexed). |
 | `await store.find(domain, { type, text, where, since, limit, every })` | Records containing any word of `text` (case, accents and plurals ignored: "pho" finds "Phở"), filtered in SQL, newest first, up to 200. `every: true`: every word, for looking a name up. Rank them in code with `search()`. |
-| `await store.group(domain, { type, by, sum, avg, min, max, values, ...filters })` | Totals in SQL. `by`: `'day'`, `'week'`, `'month'`, `'year'` or a field. Returns `[{ key, count, sum: {field}, ... }]`. `values: ['key']` adds `values.key`: the field's distinct values as one array, one row instead of one per record. `each: 'items'` groups the elements of an array field instead (`by` and the totals then name element fields: calories per food over meal items); `top: N` (with `rank`, one of the `sum` fields, or by count) keeps only the N biggest groups. |
+| `await store.group(domain, { type, by, sum, avg, min, max, values, ...filters })` | Totals in SQL. `by`: `'day'`, `'week'`, `'month'`, `'year'` or a field. Returns `[{ key, count, sum: {field}, ... }]`. `values: ['key']` adds `values.key`: the field's distinct values as one array, one row instead of one per record. `each: 'items'` groups the elements of an array field instead (`by` and the totals then name element fields: calories per food over meal items); `top: N` (with `rank`, one of the `sum` fields, or by count) keeps only the N biggest groups. `days: true` adds `days`, the distinct days of each group (days logged). `by: 'parent.<field>'` groups log records by a field of their parent (visits by the place's `cuisine`); an array field's key is its JSON text (`tally()` in `src/core/recap.js` splits it). |
 | `await store.runs(domain, { type, since, until, where })` | Streaks: `{ longest, last }`, each `{ first, last, days }`, the longest and the most recent run of consecutive days with a matching record, found in SQL over all of history (two rows). `null` if nothing matches. |
 | `await store.count(domain, { type, ...filters })` | How many match. |
 | `await store.patch(domain, id, changes)` | Merge changes in; a field set to `null` is removed. Returns the record or `null`. |
@@ -228,6 +229,44 @@ Add `group: 'title_id'` and `lines(records, nameOf)` to collapse a day's records
 value into one line (a show's episodes). `label` is the plural used in totals. People named with
 `with` are added to each line by the hub.
 
+
+## A month or year in review
+
+`hub_timeline {recap: "2026" | "2026-11" | "last month" | ...}` answers "how was my year" with one headline per
+area. A domain takes part by declaring `recap` on its default export, written in its own `recap.js`:
+
+```js
+// src/domains/<name>/recap.js
+import { plural, before, tally, listTop } from '../../core/recap.js';
+
+export async function recap(ctx, p) {
+  // p: { since, until, days, label, unit: 'year'|'month'|'range', partial, today, prev: { since, until, label } }
+  const range = { since: p.since, until: p.until };
+  const [[visits], earlier, cuisines] = await Promise.all([      // start every read at once
+    ctx.store.group('food', { type: 'visit', ...range, values: ['parent'] }),
+    ctx.store.count('food', { type: 'visit', ...p.prev }),
+    ctx.store.group('food', { type: 'visit', ...range, by: 'parent.cuisine' }),
+  ]);
+  if (!visits) return null;                                      // nothing in the period: left out
+  return {
+    headline: `${plural(visits.count, 'meal')} out${before(p, earlier)}`,  // "173 meals out (2025: 163)"
+    highlights: [`Cuisines: ${listTop(tally(cuisines))}`],        // most important first; the hub keeps 5
+  };
+}
+```
+
+- `ctx.store` is read-only and batched (`src/core/batch.js`): every read any hook starts before the next wait goes
+  out as one query. So start all reads together with `Promise.all`, and read again only for what the first reads
+  tell you (the names of the top three records, with one `getMany`). The whole recap is then two queries.
+- Every number is a total in SQL (`group` with `days`, `values`, `top`, `by: 'parent.<field>'`; `count`; `runs`;
+  `linkCounts`) or a list with a small `limit`. Never load a log; a catalog read should be filtered to the period
+  (`finished_date`, `first_visited`). Aim for a few dozen rows for a year.
+- `until` is never after today, and `prev` has the same number of days, so comparisons are fair while a year is
+  still going. `before(p, n)` prints nothing when the period before had nothing (the hub was not used yet).
+- A headline is one line with the numbers that matter most; highlights are a few short lines (favourites, firsts,
+  bests). Name records, not ids. Keep a year's area under about 200 tokens: the budget test runs a month and a year
+  against three years of history (2,500 tokens, 500 rows, 15 queries for the whole answer).
+- People, trips and goals are added by the hub from links and goals; a domain does not repeat them.
 
 ## Budgets
 

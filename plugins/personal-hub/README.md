@@ -10,7 +10,7 @@ They work with your hub's tools, so connect your hub first. Its `/setup` page ha
 | Skill | Try saying |
 |---|---|
 | **hub-charts** | "Chart my calories this month against my goal" · "Show my weight trend" · "Graph my workouts per week" · "What genres do I watch most?" |
-| **hub-weekly-review** | "How was my week?" · "Weekly check-in" · "Review last week" |
+| **hub-weekly-review** | "How was my week?" · "Weekly check-in" · "Review last week" · "How was my month?" · "My year in review" |
 | **hub-logging** | "Had a burrito bowl and an iced latte for lunch" · "Bench 3x8 at 185, then a 20 min run" · "Finished Severance season 2, 9/10" · "Tacos El Gordo, the al pastor was a 9" |
 | **hub-recommend** | "What should I watch tonight, something short?" · "Where should we eat, we're craving noodles?" · "What can I cook in 30 minutes?" |
 | **hub-deals** | "Check this week's deals at my grocery store" · "What's on sale that I could cook with?" (reading the ads needs a browser, such as the Claude desktop app's or Claude in Chrome) |

@@ -38,6 +38,7 @@ import {
 import { currentDeals, recipeOnSale, sharedIngredients, recipeKeys } from '../kitchen/deals.js';
 import { ingredientKeys } from '../kitchen/lib.js';
 import { foodKey, usdaFor } from './memory.js';
+import { recap } from './recap.js';
 
 // ---------- reads ----------
 
@@ -1491,5 +1492,6 @@ export default {
     peopleBackfill('food-place-people', DOMAIN, 'place', [{ field: 'recommended_by', rel: 'recommended_by' }]),
   ],
   timeline: timelineEntries,
+  recap, // a month or year in review (recap.js)
   listable: ['place', 'recipe', 'dish'], // what hub_lists can find by name to put on a list or a trip
 };

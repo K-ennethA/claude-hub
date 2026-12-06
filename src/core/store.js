@@ -464,8 +464,11 @@ export class Store {
    *          The other filters still apply to the records.
    *   top    only the N biggest groups, by the sum of `rank` (one of the `sum` fields) or else by
    *          count, biggest first: a bounded answer however many groups there are.
+   *   days   true: also `days`, how many distinct days the group's records fall on (days logged).
+   *   by: 'parent.<field>'  group by a field of each record's parent (visits by their place's
+   *          cuisine), looked up by primary key in SQL. An array field gives its JSON text as the key.
    */
-  async group(domain, { by, sum = [], avg = [], min = [], max = [], values = [], each, top, rank, ...q } = {}) {
+  async group(domain, { by, sum = [], avg = [], min = [], max = [], values = [], each, top, rank, days = false, ...q } = {}) {
     const base = this.#query(domain, q);
     const day = `substr(${WHEN}, 1, 10)`;
     const keys = { day, week: `date(${day}, '-6 days', 'weekday 1')`, month: `substr(${WHEN}, 1, 7)`, year: `substr(${WHEN}, 1, 4)` };
@@ -480,8 +483,13 @@ export class Store {
         return `json_extract(e.value, '$.${f}')`;
       };
     }
-    const key = by === undefined ? "''" : keys[by] ?? field(by);
+    const ofParent = each === undefined && typeof by === 'string' && by.startsWith('parent.') ? by.slice(7) : undefined;
+    if (ofParent !== undefined && (!FIELD_RE.test(ofParent) || COLUMN_FIELDS.has(ofParent))) throw new Error(`bad field name: ${by}`);
+    const key = by === undefined ? "''" : keys[by] ?? (ofParent !== undefined
+      ? `(SELECT json_extract(p.data, '$.${ofParent}') FROM records p WHERE p.domain = records.domain AND p.id = json_extract(records.data, '$.parent'))`
+      : field(by));
     const cols = ['COUNT(*) AS n'];
+    if (days) cols.push(`COUNT(DISTINCT ${day}) AS d`);
     const aggs = [];
     for (const [fn, list] of Object.entries({ sum, avg, min, max, values })) {
       for (const f of list) {
@@ -503,6 +511,7 @@ export class Store {
       .all();
     return results.map((row) => {
       const out = { key: row.k, count: row.n };
+      if (days) out.days = row.d;
       aggs.forEach(([fn, field], i) => {
         const v = row[`a${i}`];
         (out[fn] ||= {})[field] = fn === 'values' ? JSON.parse(v).filter((x) => x !== null) : v;

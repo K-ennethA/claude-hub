@@ -27,6 +27,7 @@ import { fold, search } from '../../core/search.js';
 import { withInput, withPeople, recommendedBy, putWithPeople, newPeople, recordsWith } from '../../core/people.js';
 import { tripInput, onTrip, listInput, onLists, addedTo } from '../../core/lists.js';
 import { toList, union, parseRating, parseDate, rankMatches, pickMatch, matchName, termMatches, nameKey, areaFits, cleanQuery } from '../food/lib.js';
+import { recap } from './recap.js';
 
 export const DOMAIN = 'places';
 export const STATUSES = ['been', 'want_to_go', 'avoid'];
@@ -554,5 +555,6 @@ export default {
     'Everywhere but restaurants (parks, hikes, beaches, museums, venues, cities): been and want-to-go lists, visits, ratings, search and counts. Restaurants stay in food.',
   tools: [logVisit, add, placesSearch],
   timeline: timelineEntries,
+  recap, // a month or year in review (recap.js)
   listable: ['place'], // what hub_lists can find by name to put on a list or a trip
 };

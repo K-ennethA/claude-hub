@@ -604,6 +604,33 @@ Each phase is shippable on its own and leaves every hub working.
   `put`/`remove`/`link`/`unlink`/`move` (no `patch`: a patch is a put). Scopes are kitchen, watchlist, reading,
   list and trip rather than "a record or a domain": each needs its own page and its own safe edits anyway.
 
+**Phase 7 (recap): a month or year in review (small). Done.**
+- `hub_timeline {recap}`: "2026", "2026-11", "november", "this month", "last month", "this year", "last year", or
+  "range" with since/until (at most 366 days), in the owner's time zone. A period still going stops at today and is
+  compared with the same days of the one before; a whole month with the whole month before. The answer is
+  `{ recap, since, until, compared_with, areas: { <domain>: { headline, highlights } }, people, trips, goals }`;
+  areas with nothing in the period are left out, and `domains` keeps only some.
+- Each domain declares `recap(ctx, period)` on its default export, written in its own `recap.js` (fitness, media,
+  books, food, places, kitchen, sessions; contract in `src/core/recap.js`, DOMAINS.md). The hub runs them in parallel
+  and adds what crosses domains: who the owner did the most with (`linkCounts` of `with`, then the top three by
+  kind), trips and occasions overlapping the period with how many things are on each, and each goal over the period
+  (one `group()` each: the average per week or month against the target, or the total against what these days
+  expect; a goal set after the period is left out; the weight goal reads the latest weigh-in and its milestones).
+- Firsts, bests and comparisons where they are one more total: new restaurants and places (their `first_visited`),
+  the best meal out, the best rated books and titles, the heaviest PRs, the longest run or ride, the most read
+  author, and the period before for every headline count.
+- `batchedReads(store)` (`src/core/batch.js`): a read-only Store whose reads started together go out in one
+  `db.batch()`, one query. Hooks use the ordinary Store API, and the recap costs as many queries as waves of reads:
+  two (everything; then the names of the top records, the goals' totals and the top people's kinds).
+- `Store.group`: `days: true` (distinct days: days logged, days trained) and `by: 'parent.<field>'` (log records by a
+  field of their parent, looked up by primary key: visits by the place's cuisine, watches by the title's genres).
+  An array field's key comes back as its JSON text; `tally()` splits it.
+- Against three years of history: a year is 2 queries, 195 rows and about 850 tokens; a month 2 queries, 124 rows
+  and about 600 tokens.
+- Different from the plan: an argument on `hub_timeline` rather than a new tool (it takes the same range and
+  `domains` arguments, and an argument costs less context than a tool). No "new people" (everyone the phase 2
+  backfill made would look new) and no busiest month (a dozen rows per area for one line).
+
 **Later, opt-in:** photo attachments (R2), live USDA and barcode lookups, sharing between hubs.
 
 ## 7. Tools: more done on the server, not more tools

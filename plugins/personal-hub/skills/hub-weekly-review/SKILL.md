@@ -1,6 +1,6 @@
 ---
 name: hub-weekly-review
-description: A weekly recap from the user's Claude Hub - eating, training, weight, what they watched and where they ate, with one chart. Use for "how was my week", a weekly review or a check-in.
+description: A weekly, monthly or yearly recap from the user's Claude Hub - eating, training, weight, watching, reading and places. Use for "how was my week" (or month, or year), a review or a check-in.
 ---
 
 # Weekly review
@@ -54,6 +54,22 @@ Skip any area that has no data at all. Don't mention it, and don't scold.
 
 Keep the text under about 200 words, plus the chart. Report numbers plainly. Celebrate real
 wins in one phrase, and don't moralise about misses.
+
+## A month or a year
+
+For "how was my month", "my year in review" or "how did 2026 go", call `hub_timeline` with `recap`
+instead of the calls above: `"last month"`, `"this month"`, `"this year"`, `"last year"`, `"2026"`,
+`"2026-11"`, or `"range"` with `since` and `until` (up to a year). One call returns, for each area
+with data, a `headline` and a few `highlights` compared with the period before (`compared_with`:
+the same days of the year before while a year is still going), plus `people` (who they spent it
+with), `trips` and `goals`.
+
+Write it like the weekly review, a little longer (under about 300 words for a year): a headline
+sentence with the biggest number; a short paragraph per area, in the order given; who they spent
+it with and the trips; then goals, met ones first. Use the numbers as given and skip what is
+missing. A chart is optional: for a month, calories per day from `fitness_stats`; for a year,
+only if they ask. For more on one area, its own tools (`fitness_stats`, `media_stats`,
+`books_list`, `food_history`) take the same dates.
 
 ## Optional
 
