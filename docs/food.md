@@ -53,6 +53,8 @@ Recommendations
 - **Trips, lists and goals.** `trip` on `food_log_visit` and `food_log_cooked` puts the meal on a trip or occasion by name ("dinner in Tokyo", "the cake for Mom's 60th"); a new name starts one. `list` on `food_add_place` and `food_save_recipe` puts the place or recipe on lists ("date night", "holiday menu"). The answer says what it was `added_to`. `hub_lists` shows and edits them. `food_history` reports cooking and eating-out goals (`hub_goals`, e.g. "cook 3 times a week") with their pace.
 - **Food memory.** What you eat is also remembered for calories: `food` records (one per food; a restaurant dish gets its own), kept by `fitness_log_meal` (see docs/fitness.md). Dishes you keep eating at home without a saved recipe show up in `food_recommend` (cook) as `recipes.from_meals`, with an offer to save them.
 - **Dates** default to today in your time zone (`TIMEZONE`). "today" and "yesterday" are accepted.
+- **Quick add.** `/food/intake` lists about 80 US chains by kind plus rows for your own spots. Been (recently or a while ago, tagged `been before hub`), want to try, a rating and your usual order are saved as `food_add_place` and `food_rate_dish` would (the usual order is a dish with `would_order_again`), in one write. No visit is invented.
+- **Not restaurants.** Parks, hikes, museums, venues and cities are in [places](places.md).
 
 ## Tools
 

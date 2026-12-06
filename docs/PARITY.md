@@ -124,6 +124,20 @@ why owning your own data matters.
 | Year recap | P7 |
 | Share a list or a trip's places with someone (view, or suggest places) | ✅ `hub_lists` share, `/s/` page |
 | Friends' match score, feed | — |
+| Quick start: tap chains you've been to, with a rating and your usual order | ✅ `/food/intake` |
+
+## Places beyond restaurants (Beli, Google Maps saved lists, Wanderlog, national park checklists)
+
+| Feature | Hub |
+|---|---|
+| Been and want-to-go lists for parks, hikes, museums, venues, cities | ✅ `places_add`, `/places` |
+| Visits with dates, ratings, notes and who you were with | ✅ `places_log_visit` |
+| Counts by kind ("how many national parks?") and search by kind, area, rating, date | ✅ `places_search` |
+| Checklist start: all 63 US national parks, theme parks, landmarks, cities | ✅ `/places/intake` |
+| Places on trips and in ranked lists | ✅ `trip`, `list`, `hub_lists` |
+| Visit goals ("12 outings this year") | ✅ `hub_goals` `places_visited` |
+| Map of your places, coordinates | P8 (map links) |
+| Opening hours, photos, reviews | — |
 
 ## Recipes, meal planning and groceries (Paprika, AnyList, Plan to Eat, Flipp)
 

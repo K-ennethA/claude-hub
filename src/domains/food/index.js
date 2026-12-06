@@ -64,7 +64,7 @@ async function getById(ctx, s) {
   return ctx.store.get(DOMAIN, id);
 }
 
-function prep(rec) {
+export function prep(rec) {
   const { created_at, updated_at, device, _score, ...r } = rec;
   for (const k of Object.keys(r)) if (r[k] === undefined || r[k] === null) delete r[k];
   return r;
@@ -113,7 +113,7 @@ function findDish(dishes, name, { allowFuzzy = true, createHint = '' } = {}) {
   return pickMatch(matches, name, { what: 'dish', label: dishLabel, allowFuzzy, createHint }).rec;
 }
 
-function newPlaceRecord(input, ctx, status) {
+export function newPlaceRecord(input, ctx, status) {
   return {
     id: newId('pl_'),
     type: 'place',
@@ -134,7 +134,7 @@ function newPlaceRecord(input, ctx, status) {
 }
 
 /** Fill in / update place fields from input. overwrite=false only fills blanks (visit logging). */
-function mergePlace(p, input, { overwrite }) {
+export function mergePlace(p, input, { overwrite }) {
   const out = { ...p };
   for (const k of ['area', 'city', 'address', 'url', 'recommended_by']) {
     if (input[k] && (overwrite || !out[k])) out[k] = input[k];
@@ -1472,7 +1472,7 @@ export { logVisit, logCooked }; // fitness_log_meal logs a visit or cook with th
 export default {
   name: 'food',
   description:
-    'Taste tracker for restaurants (visited + want-to-try), dishes and ratings, home recipes and cooking; search, favorites ("what do I usually get at X") and "where/what should we eat" recommendations. Ratings are 0-10. Calories live in fitness (fitness_log_meal).',
+    'Taste tracker for restaurants (visited + want-to-try), dishes and ratings, home recipes and cooking; search, favorites ("what do I usually get at X") and "where/what should we eat" recommendations. Calories live in fitness (fitness_log_meal).',
   tools: [logVisit, addPlace, rateDish, saveRecipe, logCooked, foodSearch, favorites, history, getTool, update, remove, recommend],
   backfills: [
     parentBackfill('food-visit-parent', DOMAIN, 'visit', 'place_id'),

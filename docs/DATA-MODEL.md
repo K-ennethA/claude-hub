@@ -1,6 +1,6 @@
 # Data model plan
 
-Status: December 2026. Phases 0, 1 and 2 are built; phase 3 is next.
+Status: December 2026. Phases 0 to 6 are built, plus a places domain (docs/places.md). docs/PARITY.md proposes what comes next.
 
 The hub stores everything in one table, `records`. That has worked well, but the next features
 connect things across domains: a meal to the food it was, a book to its movie, a dinner to the

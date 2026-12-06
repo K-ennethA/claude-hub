@@ -1,5 +1,5 @@
-// Shared parts of the intake pages (/books/intake, /media/intake): a long list of well-known
-// titles, grouped by genre in sections that fold, where the owner ticks what they have read or
+// Shared parts of the intake pages (/books/intake, /media/intake, /food/intake, /places/intake): a
+// long list of well-known titles or places, grouped by genre in sections that fold, where the owner ticks what they have read or
 // watched in one go. One form, one save. Works without JavaScript.
 import { esc } from '../html.js';
 import { hidden, ratingSelect } from './shell.js';
@@ -26,16 +26,17 @@ export const haveNote = (text) => `<span class="tag">In your library</span>${esc
 
 /**
  * The page: heading, a short explanation, then one form with a folding section per genre and a
- * save button that stays in reach. `groups`: [{ id, name, rows: [html], have: count in library }].
+ * save button that stays in reach. `groups`: [{ id, name, rows: [html], have: count in library }];
+ * `top` (trusted HTML) goes first in the form, e.g. rows for the owner's own entries.
  */
-export function intakePage({ heading, lede, back, groups, saveLabel = 'Save' }) {
+export function intakePage({ heading, lede, back, groups, saveLabel = 'Save', top = '' }) {
   const sections = groups.map((g) => `<section class="card" id="g-${esc(g.id)}"><details class="fold">
 <summary><span><span class="h2">${esc(g.name)}</span> <span class="count">${esc(g.rows.length)}</span></span>${g.have ? `<span class="meta">${esc(g.have)} in your library</span>` : ''}</summary>
 <ul class="rows">${g.rows.join('')}</ul></details></section>`).join('\n');
   return `<h1>${esc(heading)}</h1>
 <p class="lede">${lede} <a href="${esc(back.href)}">${esc(back.label)}</a></p>
 <form method="post">${hidden({ action: 'save' })}
-${sections}
+${top}${sections}
 <div class="savebar"><button class="primary">${esc(saveLabel)}</button><span class="muted">Saves your picks in every section.</span></div>
 </form>`;
 }

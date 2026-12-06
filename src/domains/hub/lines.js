@@ -98,7 +98,7 @@ export function byDay(lines) {
 
 /** A catalog record (a title, book, place, recipe) as a short line: "Dune (movie, 2021, finished, rated 9)". */
 export function itemLine(r) {
-  const what = r.type === 'title' ? ({ tv: 'show' }[r.kind] || r.kind || 'title') : r.type;
+  const what = r.type === 'title' ? ({ tv: 'show' }[r.kind] || r.kind || 'title') : r.category?.replace(/_/g, ' ') || r.type;
   const bits = [
     r.author && `by ${r.author}`,
     r.year,
@@ -111,7 +111,7 @@ export function itemLine(r) {
 }
 
 /** Fields itemLine reads. */
-export const ITEM_FIELDS = ['name', 'title', 'kind', 'year', 'author', 'area', 'place_name', 'status', 'rating'];
+export const ITEM_FIELDS = ['name', 'title', 'kind', 'category', 'year', 'author', 'area', 'place_name', 'status', 'rating'];
 
 /** The trip or occasion a name means, or a ToolError. One query. */
 export async function requireTrip(ctx, name) {

@@ -1375,7 +1375,7 @@ const timelineEntries = [
 export default {
   name: 'media',
   description:
-    'TV shows and movies: watchlist, watch log with episode progress and 0-10 ratings, search, history, stats, and taste-based recommendations (media_recommend).',
+    'TV shows and movies: watchlist, watch log with episode progress and ratings, search, history, stats, and taste-based recommendations (media_recommend).',
   tools: [addTitle, logWatch, rate, updateTitle, remove, searchTool, watchlist, history, stats, recommend],
   backfills: [
     watchParentBackfill, titleTotalsBackfill, foldBackfill('media-search-fold', D), watchPeopleBackfill, titlePeopleBackfill,

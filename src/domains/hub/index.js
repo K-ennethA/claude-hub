@@ -44,7 +44,7 @@ const timeline = defineTool({
   name: 'hub_timeline',
   description:
     'Everything the owner did in a date range, across all domains, by day: meals out and cooked, shows and movies watched, ' +
-    'workouts, weigh-ins, daily calories, books finished, Claude Code sessions. Use for "what did we do last weekend?", ' +
+    'workouts, weigh-ins, daily calories, books finished, places visited, Claude Code sessions. Use for "what did we do last weekend?", ' +
     '"what did I do with Sam this month?" (with), "what did we do in Tokyo?" (trip), or a year in review (totals cover the whole range). Default: the last 7 days. ' +
     'Returns { since, until, totals (per kind, whole range), days: { "Sat 2026-11-29": [lines, in time order] }, more? }. ' +
     'Days are listed newest first up to `limit` entries; `more` says which `until` gives earlier days. Details: the domain tools.',
@@ -54,7 +54,7 @@ const timeline = defineTool({
     days: { type: 'integer', minimum: 1, maximum: 3660, description: 'Instead of since: the last N days up to until.' },
     with: { type: 'string', description: 'Only things done with this person (name or id).' },
     trip: { type: 'string', description: 'Only what is on this trip or occasion (name or id); the range defaults to its dates.' },
-    domains: { type: ['array', 'string'], items: { type: 'string' }, description: 'Only these: food, media, fitness, books, sessions.' },
+    domains: { type: ['array', 'string'], items: { type: 'string' }, description: 'Only these: food, media, fitness, books, places, sessions.' },
     limit: { type: 'integer', minimum: 1, maximum: 80, description: 'Entries listed (default 40); daily totals lines are extra.' },
   },
   readOnly: true,

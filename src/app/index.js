@@ -1,4 +1,5 @@
-// The owner's pages for adding and browsing data by hand: /media, /books and /kitchen.
+// The owner's pages for adding and browsing data by hand: /media, /books, /kitchen and /places,
+// and the quick-add pages (/books/intake, /media/intake, /food/intake, /places/intake).
 // Signed in with the same passphrase session as /setup. Every change goes through the same
 // tools Claude uses, so the pages and Claude always see the same data.
 //
@@ -19,12 +20,15 @@ import media, { intake as mediaIntake } from './media.js';
 import books, { intake as booksIntake } from './books.js';
 import kitchen from './kitchen.js';
 import { booksImport, mediaImport } from './imports.js';
+import places, { intake as placesIntake } from './places.js';
+import { intake as foodIntake } from './food.js';
 import { handleShared } from './shared.js';
 
 export const PAGES = {
   '/media': media, '/media/intake': mediaIntake, '/media/import': mediaImport,
   '/books': books, '/books/intake': booksIntake, '/books/import': booksImport,
   '/kitchen': kitchen,
+  '/places': places, '/places/intake': placesIntake, '/food/intake': foodIntake,
 };
 
 async function render(page, ctx, url, error, status = 200, flash = '') {

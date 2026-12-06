@@ -2,7 +2,7 @@
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/K-ennethA/claude-hub)
 
-Your personal data hub for Claude. Talk to Claude from your phone or any machine to log meals, workouts, shows, movies, books and restaurants, plan the week's cooking, and to search them or get recommendations from your own history. It also keeps an index of your Claude Code sessions on every machine, so "let's keep working on X" finds the right one.
+Your personal data hub for Claude. Talk to Claude from your phone or any machine to log meals, workouts, shows, movies, books, restaurants and places you go, plan the week's cooking, and to search them or get recommendations from your own history. It also keeps an index of your Claude Code sessions on every machine, so "let's keep working on X" finds the right one.
 
 ```
  iPhone: Claude app (voice) ─┐                      ┌─ fitness  (meals, macros, workouts, weight)
@@ -10,18 +10,19 @@ Your personal data hub for Claude. Talk to Claude from your phone or any machine
  Claude Code (each machine) ─┘               │      ├─ books    (reading list, page progress, ratings, recommend)
  iPhone Shortcuts ─────────── HTTP (API key) ┼─ Worker ─┼─ food     (restaurants, dishes, recipes, recommend)
  Claude Code session hook ─── HTTP (API key) ┘      ├─ kitchen  (meal plan, groceries, pantry, deals)
- Your browser: /media /books /kitchen (passphrase) ─┘ └─ sessions (Claude Code sessions across machines)
+ Your browser: /media /books /kitchen /places ──────┘ ├─ places   (parks, hikes, museums, cities: been, want to go)
+                                                      └─ sessions (Claude Code sessions across machines)
                                                       D1 (SQLite)
 ```
 
 - **One Cloudflare Worker** (free tier) serves the same tools two ways: MCP at `/mcp` for Claude, and plain HTTP at `/api/tools/<name>` for Shortcuts and hooks.
 - **One D1 table** (`records`): each row is one entity, and domain fields live in JSON. Adding a field or a domain needs no migration.
 - **Recommendations:** the `*_recommend` tools return your taste profile, favourites, wishlist and recent history as data, and Claude makes the picks. No extra API key or model calls.
-- **Pages for adding by hand:** `/media`, `/books` and `/kitchen` on your hub (signed in with your passphrase) let you add shows and books, track progress, plan meals and tick off groceries from any browser, including your phone. They use the same tools as Claude, so both always see the same data.
+- **Pages for adding by hand:** `/media`, `/books`, `/places` and `/kitchen` on your hub (signed in with your passphrase) let you add shows, books and places, track progress, log a visit, plan meals and tick off groceries from any browser, including your phone. They use the same tools as Claude, so both always see the same data.
 - **Store deals:** Claude reads your grocery stores' weekly ads in a browser (or from a screenshot or photo of the ad, in the Claude app) and saves them to the hub. Sale items then show on the grocery list and in cooking suggestions, which also point out meals that share ingredients.
-- **Quick add:** `/books/intake` and `/media/intake` list about 100 well-known books and 100 movies and shows by genre. Tap what you've read or seen (recently or a while ago), rate it, or add it to your list, and save once. A fast way to give recommendations something to go on.
-- **People and a timeline:** say who you were with ("dinner with Sam and Alex") or who recommended something, and the hub remembers them as people. `hub_timeline` shows everything you logged over some days, across fitness, food, shows, books and sessions, optionally only what you did with one person; `hub_people` lists who you spend time with and what they recommended.
-- **Trips, lists and goals:** say a meal, watch or workout was "on the Tokyo trip" (or for "Mom's 60th") and it is linked to it; `hub_lists` shows a trip day by day, suggests other things logged during its dates, and keeps ranked lists of anything (movies, books, places, recipes) with a note per item. `hub_goals` sets goals for books (count or pages), cooking, workouts (count or minutes) and weight (with milestones), and reports whether you are ahead or behind pace.
+- **Quick add:** `/books/intake` and `/media/intake` list about 100 well-known books and 100 movies and shows by genre; `/food/intake` lists about 80 restaurant chains (with a box for your usual order) and `/places/intake` the 63 US national parks, theme parks, landmarks, museums and cities, each with rows for your own local spots. Tap what you've read, seen or been to (recently or a while ago), rate it, or add it to your list, and save once. A fast way to give recommendations something to go on.
+- **People and a timeline:** say who you were with ("dinner with Sam and Alex") or who recommended something, and the hub remembers them as people. `hub_timeline` shows everything you logged over some days, across fitness, food, places, shows, books and sessions, optionally only what you did with one person; `hub_people` lists who you spend time with and what they recommended.
+- **Trips, lists and goals:** say a meal, visit, watch or workout was "on the Tokyo trip" (or for "Mom's 60th") and it is linked to it; `hub_lists` shows a trip day by day, suggests other things logged during its dates, and keeps ranked lists of anything (movies, books, places, recipes) with a note per item. `hub_goals` sets goals for books (count or pages), cooking, workouts (count or minutes) and weight (with milestones), and reports whether you are ahead or behind pace.
 - **Sharing:** ask Claude ("share my comfort movies list with Mom, she can add to it") or use the settings or kitchen page to make a private link (`/s/...`) to the meal plan and grocery list, the watchlist, the reading list, one list or one trip. It shows only that, can let them add to it (tick off groceries, add titles, books or places), and the kitchen link takes requests. Only a hash of the link is stored, and you can revoke it any time.
 - **History and undo:** every change is recorded with who made it (you through Claude or the pages, or someone through a share link), kept 90 days. Ask "what did Mom change?" or "undo that", even for a deletion with everything that went with it.
 - **Sign-in:** the Claude connector uses OAuth with your owner passphrase. Shortcuts and the hook use API keys made on the hub's settings page.

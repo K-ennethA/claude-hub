@@ -77,7 +77,7 @@ A log record that belongs to a catalog record (a watch of a title, a visit to a 
 
 **Filters** (`where`) run in SQL on any field: `{ status: 'wishlist' }`, `{ rating: { gte: 8 } }`, `{ status: { in: ['a', 'b'] } }`, `{ genres: { has: 'comedy' } }`, `{ genres: { has_contains: 'comedy' } }` (an element containing it: "dark comedy"), `{ author: { contains: 'le guin' } }` (case ignored), `{ name: { eqi: 'dune' } }`, `{ rating: null }` (missing), `{ parent: { exists: true } }`, `{ keys: { hasAny: ['a', 'b'] } }` (an array field holding any of these). `order: { by: 'rating' }` sorts by a field, newest first otherwise; `order` can be a list, and `{ by: 'priority', rank: ['high', '*', 'low'] }` sorts by a fixed order of values (`*` is every other value). On `list`, `parentWhere` filters log records by their parent record (watches of titles rated 8 or more: `{ type: 'watch', parentWhere: { rating: { gte: 8 } } }`). Work done in SQL does not count toward the Worker's 10 ms of CPU, so filter, sort and total there; keep fuzzy matching and scoring of short lists in code. `search(records, { query, fields, filters, since, until, limit, sort })` from `src/core/search.js` ranks loaded records.
 
-**Text matching** ignores case and accents everywhere: use `fold(text)` (or `foldIncludes(text, part)`) from `src/core/search.js` when comparing text in code, never `toLowerCase()`, so code agrees with `find`. For `find` to match accented text, `put` keeps folded words inside the record (as `_f`; reads never return it). A domain that uses `find` exports `foldBackfill('<domain>-search-fold', domain)` from `src/core/backfill.js` so records saved before get them.
+**Text matching** ignores case and accents everywhere: use `fold(text)` (or `foldIncludes(text, part)`) from `src/core/search.js` when comparing text in code, never `toLowerCase()`, so code agrees with `find`. To look up a catalog record by a spoken name (typos, partial names, the same name in another area), reuse `rankMatches`, `pickMatch` and `nameKey` from `src/domains/food/lib.js`, as food and places do. For `find` to match accented text, `put` keeps folded words inside the record (as `_f`; reads never return it). A domain that uses `find` exports `foldBackfill('<domain>-search-fold', domain)` from `src/core/backfill.js` so records saved before get them.
 
 **Outside ids** (`external_ids`, migration 0007): an ISBN, a TMDB or IMDb id, a Goodreads id. Pass them to `commit` as `ids: [{ source, ext_id, to: [domain, id] }]` (`source` is lowercase, e.g. `isbn`, `tmdb`); an id that already names a record keeps it (first wins), and the ids go when the record is deleted. Look one up with `findExternal` before matching by name, so the same id never makes two records. Normalise first (ISBN-13 digits; TMDB as `movie/603` or `tv/1399`).
 
@@ -149,7 +149,8 @@ with ids `li_`, `tr_`, `oc_` plus the name as a slug. What is on one is links, n
 - A tool that adds a catalog record (a title, book, place, recipe) takes `list: listInput()` and uses
   `onLists(ctx.store, [domain, rec.id], args.list)` the same way. A name may also be a trip ("books for Lisbon").
   Something already on a list keeps its place and note.
-- Declare `listable: ['place', 'recipe']` on the domain so `hub_lists` can find those records by name.
+- Declare `listable: ['place', 'recipe']` on the domain so `hub_lists` can find those records by name. A list line
+  shows the record's `category` as its kind when it has one ("national park"), else its type.
 - Kinds offered as a trip's suggestions are the timeline's one-line kinds; add `suggest: false` to a timeline entry
   to leave it out (weigh-ins).
 

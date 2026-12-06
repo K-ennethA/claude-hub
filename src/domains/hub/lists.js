@@ -102,8 +102,8 @@ async function resolveItems(ctx, parsed) {
     if (hits.length > 1) {
       throw new ToolError(`"${name}" could be: ${hits.slice(0, 5).map((r) => `${itemLine(r)} = "${ref(r)}"`).join('; ')}. Pass the one meant as "domain:id".`);
     }
-    const what = kinds.flatMap(([, ts]) => ts).join(', ');
-    throw new ToolError(`Nothing called "${name}" among ${what}. Add it first (media_add_title, books_add, food_add_place, food_save_recipe), or pass "domain:id" from another tool's answer.`);
+    const what = [...new Set(kinds.flatMap(([, ts]) => ts))].join(', ');
+    throw new ToolError(`Nothing called "${name}" among ${what}. Add it first (media_add_title, books_add, food_add_place, food_save_recipe, places_add), or pass "domain:id" from another tool's answer.`);
   }));
 }
 

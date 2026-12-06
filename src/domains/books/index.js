@@ -707,7 +707,7 @@ export const adaptationsBackfill = {
 export default {
   name: 'books',
   description:
-    'Books: reading list (to read), books in progress with page progress, finished books with 0-10 ratings, yearly counts, and "what should I read next" recommendations from the owner\'s taste (books_recommend).',
+    'Books: reading list (to read), books in progress with page progress, finished books with ratings, yearly counts, and "what should I read next" recommendations (books_recommend).',
   tools: [add, update, list, remove, recommend],
   backfills: [
     peopleBackfill('books-people', D, 'book', [{ field: 'recommended_by', rel: 'recommended_by' }]),
