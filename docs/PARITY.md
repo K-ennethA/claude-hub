@@ -1,0 +1,164 @@
+# Feature parity with single-purpose apps
+
+The hub replaces several apps, so it should do what people use those apps for. This page lists
+the personal-tracking features of the leading apps in each area (checked December 2026), what
+the hub does today, and where each gap is planned.
+
+What we aim to match, and what we don't:
+- **Tracking, organising and stats** (diaries, shelves, goals, trends, PRs, lists): match these.
+- **Recommendations**: Claude already makes the picks from the data the `*_recommend` tools
+  return; match the inputs those apps use (mood, pace, "why this").
+- **Things Claude does without new code**: photo or voice meal logging, reading a recipe from a
+  web page or a cookbook photo, warm-up and plate maths, explaining a recommendation. Marked ⓒ.
+- **Big external databases** (posters, episode air dates, where-to-stream, barcodes): later and
+  opt-in, because they need outside services and keys (section 6 of DATA-MODEL.md, "Later").
+- **Social feeds, leaderboards, public reviews**: not a goal for a private hub. Showing a list or
+  plan to chosen people is, through grants (phase 6).
+- **Live in-workout UI** (rest timers, watch apps): not Claude's medium.
+
+Key: ✅ done · ◐ partly · ✗ missing · P3–P8 planned phase · ⓒ Claude does it · later = opt-in
+external data · — not a goal.
+
+Two apps closed in 2026: TV Time (July) and Mealime (October, with no export). That is part of
+why owning your own data matters.
+
+## Nutrition (MyFitnessPal, Cronometer, MacroFactor)
+
+| Feature | Hub |
+|---|---|
+| Food diary by meal with calorie and macro targets | ✅ |
+| Charts and reports over a period | ✅ `fitness_stats`, hub-charts skill |
+| Logging streaks | ✅ |
+| Photo, voice or description logging | ⓒ Claude estimates; P3 fills from your own memory |
+| Saved and custom foods, "same as yesterday", repeat meals | P3 food memory |
+| Nutrition for common foods without a big database | P3 bundled USDA table (~400 foods) |
+| Micronutrients (sodium, sugar, saturated fat) with targets | P3 (three, from the bundled table); more later |
+| Top contributors: which foods drive calories or protein | P3 |
+| **Adaptive TDEE**: real maintenance from intake plus trend weight | P7 |
+| Weekly target suggestions for cut, bulk or maintain at a chosen rate | P7 |
+| Different targets by weekday (training and rest days) | P7 |
+| Fasting window from meal times | P7 (small) |
+| Barcode scan, verified database of millions of foods | later (Open Food Facts) |
+
+## Workouts (Strong, Hevy)
+
+| Feature | Hub |
+|---|---|
+| Log strength and cardio with sets, reps, weight, distance | ✅ |
+| Automatic PRs with call-outs | ✅ `pr` records |
+| **Routines and templates**, "do push day" | P7 |
+| Estimated 1RM, best set, session volume per exercise | ◐ volume; e1RM P7 |
+| Per-exercise progress over time | ◐ `fitness_search` + charts; P7 series |
+| Set types (warm-up, drop, failure), RPE, supersets | P7 |
+| Weekly sets per muscle group | P7 (exercise-to-muscle map) |
+| Warm-up and plate calculators | ⓒ |
+| Body measurements | ◐ body fat only; P7 measurements |
+| Progress photos | later (R2) |
+| Monthly report, year in review | P7 |
+| Training load and fatigue (Strava) | later |
+| Rest timer, watch app | — |
+
+## Body weight (Happy Scale, MacroFactor)
+
+| Feature | Hub |
+|---|---|
+| Weigh-ins in lb or kg | ✅ |
+| Change over a period | ✅ |
+| **Trend weight** (moving average that hides daily swings) | P7 |
+| Goal ETA: when you'll reach it at the current rate | P7 |
+| Milestones along the way | P5 goals |
+
+## Books (Goodreads, StoryGraph, Literal, Fable)
+
+| Feature | Hub |
+|---|---|
+| Shelves: to read, reading, finished, did not finish | ✅ (`dropped`); P4 keeps the page reached |
+| Page progress | ✅ |
+| Ratings with halves or quarters | ✅ 0–10 (P4 keeps one decimal everywhere) |
+| Filter by genre, author, rating, text | P4 |
+| Recommendations with mood and length | ✅; P4 one taste profile with shows and movies |
+| Yearly goal by books or pages, with "ahead/behind" pace | P5 |
+| Custom lists, ranked | P5 |
+| Import from Goodreads and StoryGraph (custom shelves become tags) | P4 |
+| Stats: pages per year or month, by genre, length, mood; ratings spread | P7 |
+| Year in review | P7 |
+| Quotes and highlights | P7 (small) |
+| Reading streaks | P7 (small, `runs`) |
+| Buddy reads, clubs, reviews feed | — |
+
+## Movies and TV (Letterboxd, Trakt, Serializd, JustWatch)
+
+| Feature | Hub |
+|---|---|
+| Watchlist | ✅ |
+| Diary with dates, rewatch flag, notes, tags | ✅ |
+| Show progress, next episode, watching / paused / dropped / finished | ✅ |
+| Ratings per watch and per title | ✅ |
+| Filter by genre, platform, rating | ✅ search, watchlist, recommend; P4 adds history |
+| Recommendations with "why this" | ✅ ⓒ |
+| Read-before-you-watch, the movie of the book you loved | P4 |
+| Import from Letterboxd (diary, rewatches, tags, ratings) | P4 |
+| Custom lists, ranked | P5 |
+| Stats: hours watched, ratings spread, by year or month | ◐ `media_stats`; P7 hours and spread |
+| Year in review | P7 |
+| Calendar of upcoming episodes, new-season alerts | later (TMDB), or ⓒ on request via web search |
+| Where to stream, "now on your services" alerts | later |
+| Top directors and actors | later (needs credits) |
+| Owned media | P7 (small: a tag or list) |
+
+## Restaurants (Beli, Google Maps lists)
+
+| Feature | Hub |
+|---|---|
+| Been and want-to-try lists | ✅ |
+| Notes and favourite dishes, "what do I get here" | ✅ |
+| Tags and occasions | ✅ tags; P5 occasions and trips |
+| Who you went with | ✅ P2 |
+| Personal recommendations by cuisine, price, area | ✅ |
+| Natural-language search over your own places | ✅ ⓒ |
+| **Ranking by head-to-head comparison** into a 0–10 score | P8 |
+| Map of your places | P8 (map links on a `/food` page) |
+| Year recap | P7 |
+| Friends' match score, feed | — |
+
+## Recipes, meal planning and groceries (Paprika, AnyList, Plan to Eat, Flipp)
+
+| Feature | Hub |
+|---|---|
+| Recipe library with ratings and cuisine | ✅ |
+| Recipe import from a web page, social post or cookbook photo | ⓒ Claude reads it, then `food_save_recipe` |
+| Meal-plan calendar | ✅ |
+| Grocery list from the plan, merged, pantry staples skipped | ✅ |
+| Aisle-sorted list, shared live with the household | ✅ `/kitchen`, share links |
+| Weekly ads matched to the list and recipes | ✅ |
+| Recipe scaling | ◐ servings stored; ⓒ scales on request; P8 scale in the plan and list |
+| **Pantry with quantities and expiry**, back on the list when out | P8 |
+| Reusable menus ("our usual week") | P8 |
+| Nutrition per serving from ingredients | P8 (P3's food table) |
+| Diet, allergy and dislike preferences used in plans | P8 |
+| Item prices and a grocery budget | P8 (small) |
+| Cook mode with steps and timers | ⓒ step by step in chat; a page later |
+| Coupons, loyalty cards | — |
+
+## Proposed phases after 6
+
+**Phase 7: the numbers people expect (medium-large).** Mostly new fields and arguments on
+existing tools, computed in SQL, with budget cases:
+- Weight trend (exponential moving average), goal ETA, adaptive TDEE from intake and trend,
+  and a weekly target suggestion. Targets by weekday.
+- Workouts: routines (records, "log push day"), set types, RPE, supersets, estimated 1RM in
+  PRs, per-exercise series, weekly sets per muscle group, measurements.
+- Books stats (pages, genres, length, mood, ratings spread), quotes, reading streaks; media
+  hours watched and ratings spread.
+- A month or year in review across every area (one tool or a `recap` argument on
+  `hub_timeline`).
+
+**Phase 8: kitchen and restaurants (medium).**
+- Pantry quantities and expiry, added back to the list when used up.
+- Reusable menus, recipe scaling carried into the plan and grocery list, nutrition per serving.
+- Diet, allergy and dislike preferences used by `food_recommend` and planning.
+- Restaurant ranking by comparison; a map view.
+
+**Later, opt-in external data:** TMDB (posters, runtimes, upcoming episodes, credits), Open Food
+Facts (barcodes), progress photos (R2). Where-to-stream needs a licensed source; JustWatch has
+no public API.
