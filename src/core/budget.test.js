@@ -85,6 +85,16 @@ function cases(S) {
     ['fitness_search', { type: 'measurement', since: '2023-12-01' }, 'measurements'],
     ['fitness_update_entry', { id: 'last', type: 'measurement', measurements: { waist: 34 } }, 'a measurement'],
     ['fitness_delete_entry', { id: 'leg day', type: 'routine' }, 'a routine'],
+    // phase 7 leftovers: fasting window, owned media, measurements on the timeline, weight goal on the trend
+    ['fitness_set_goals', { fasting: '16:8' }, 'fasting target'],
+    ['fitness_day_summary', { date: '2026-11-25' }, 'a past day, fasting'],
+    ['fitness_stats', { since: '2026-11-01', until: '2026-11-30' }, 'a month, fasting vs target'],
+    ['media_add_title', { title: S.movieFinished.name, owned: ['Blu-ray', '4K UHD'] }, 'owned formats'],
+    ['media_update_title', { title: S.movieFinished.name, owned: null }, 'not owned any more'],
+    ['media_search', { owned: 'blu-ray' }, 'owned on blu-ray'],
+    ['media_search', { owned: true, kind: 'movie', sort: 'name', limit: 50 }, 'every owned movie, 50'],
+    ['hub_timeline', { domains: ['fitness'], days: 31, limit: 80 }, 'fitness, 31 days, measurements'],
+    ['hub_goals', { metric: 'weight', milestones: [184, 180] }, 'weight on the trend'],
     // media
     ['media_add_title', { title: 'Andor', kind: 'tv', year: 2022, genres: ['sci-fi', 'drama'], platform: 'Disney+' }],
     ['media_add_title', { title: 'Glass Harbor', kind: 'movie', year: 2021, genres: ['drama'], creators: ['Ida Director'], tmdb_id: 990001, based_on: `${S.bookReading.title} by ${S.bookReading.author}`, series: 'Hollow Gate', series_position: 4 }, 'tmdb id, based_on, series'],

@@ -29,6 +29,7 @@ knowledge when you don't say them.
 | "What should I watch tonight? Something light, under 2 hours" | `media_recommend`, then Claude picks 3-5 and says why |
 | "Share my watchlist with Sam, she can add to it" | `hub_lists` (`name: "watchlist"`, `share: {with: "Sam", edit: true}`): a private link; Sam's page shows only the watchlist, where she can add titles (recommended by her) and mark them watched |
 | "What did Sam add?" / "Undo that" | `hub_changes` (`by: "Sam"`) / (`undo: "last"` or a change id) |
+| "We have Alien on 4K and Heat on Blu-ray" / "What do we own on Blu-ray?" | `media_add_title` / `media_update_title` (`owned: ["4k"]`) / `media_search` (`owned: "blu-ray"`) |
 
 Names don't have to be exact. Case, punctuation, a leading "The", accents, "Part Two" vs "Part 2"
 and small transcription typos ("Severence") are all handled. If a name could mean two titles (two
@@ -39,15 +40,15 @@ movies called "Dune"), the tool returns both with ids and Claude asks you which 
 
 | Tool | What it does |
 |---|---|
-| `media_add_title` | Add a movie/show (default status `watchlist`). Deduplicates by TMDB id (`tmdb_id`), then by name (+ year/kind): an existing title is updated and its genres/tags merged. A title you've already finished isn't moved back to the watchlist. Takes `based_on` (the book it adapts), `series` / `series_position` (a franchise) and `creators`. |
+| `media_add_title` | Add a movie/show (default status `watchlist`). Deduplicates by TMDB id (`tmdb_id`), then by name (+ year/kind): an existing title is updated and its genres/tags merged. A title you've already finished isn't moved back to the watchlist. Takes `based_on` (the book it adapts), `series` / `series_position` (a franchise), `creators` and `owned` (formats, added to the ones it has). |
 | `media_log_watch` | Log a viewing of a movie, episode(s) or season. Creates the title if new. Movies become `finished`. Shows become `watching` and their progress moves forward, never back. `finished: true` ends a series. A rating sets the title's rating. Rewatches are detected. Date defaults to today in your time zone. |
 | `media_rate` | Set a 0-10 rating, optionally with a short review. |
-| `media_update_title` | Change status, rating, platform, genres, tags, notes, priority, progress, name, kind, year, `based_on`, `series`, `creators` or `tmdb_id`. Setting `rating` or `platform` to `null` clears it. |
+| `media_update_title` | Change status, rating, platform, `owned` (replaces the list), genres, tags, notes, priority, progress, name, kind, year, `based_on`, `series`, `creators` or `tmdb_id`. Setting `rating`, `platform` or `owned` to `null` clears it. |
 | `media_remove` | Delete a title along with its watch logs, or delete one watch log by `watch_id`. |
-| `media_search` | Text search (fuzzy on names, plus genres, tags, people and notes) with filters for kind, status, genre, platform, tag, `min_rating` and a watched date range. Each result has `last_watched` and `watch_count`. Default 25 results, with `total`. |
+| `media_search` | Text search (fuzzy on names, plus genres, tags, people and notes) with filters for kind, status, genre, platform, tag, `min_rating`, `owned` and a watched date range. Each result has `last_watched` and `watch_count`. Default 25 results, with `total`. |
 | `media_watchlist` | Sections for `watching` (progress, next episode, days since you last watched), `paused` and `watchlist` (sorted by priority, date added, name, year or runtime). `counts` has every section's size; each section lists up to `limit` titles (default 10) and `more` says when one is cut. |
 | `media_history` | Watches in a date range (or with someone: `with_whom`, accents ignored), newest first (default: the last 30 days), up to `limit` rows (default 25), with a summary of the whole period. `genre` ("comedy" also matches "dark comedy") and `min_rating` filter by the watched title, in SQL. Rows are short: `ep` is an episode label such as `S2E5`, `S2E3-5` or `S2 done`. |
-| `media_stats` | The library: counts by kind/status, ratings (average, spread, `histogram` of counts for 0..10), top and lowest rated, genres (count and average rating), `genres_by_rating` (genres with 3+ rated titles, best first), platforms. And `watching` for the period (`year`, or `since`/`until`; all of history by default): watches, movies, episodes, rewatches, `hours_estimate`, `by_month` and `hours_by_month` (the last 12 months of the period), `ratings` given on watches in the period (average, spread, histogram), `genres` watched most (titles, episodes or movies watched, average rating), `most_rewatched`, and viewing streaks (`current_days`, `longest_days`, `longest_ended`: consecutive days with a watch). |
+| `media_stats` | The library: counts by kind/status, ratings (average, spread, `histogram` of counts for 0..10), top and lowest rated, genres (count and average rating), `genres_by_rating` (genres with 3+ rated titles, best first), platforms, `owned` (titles per format). And `watching` for the period (`year`, or `since`/`until`; all of history by default): watches, movies, episodes, rewatches, `hours_estimate`, `by_month` and `hours_by_month` (the last 12 months of the period), `ratings` given on watches in the period (average, spread, histogram), `genres` watched most (titles, episodes or movies watched, average rating), `most_rewatched`, and viewing streaks (`current_days`, `longest_days`, `longest_ended`: consecutive days with a watch). |
 | `media_recommend` | Taste profile (genre affinity from your ratings of shows, movies and books, top creators, loved ≥8, loved books, disliked ≤4, dropped, library size), the best-fitting watchlist candidates with reasons (default 8; `read_first` when the book it adapts is unread), `from_books` (the movie or show of a book you loved), `next_in_series` (franchises), shows to continue, optional rewatches, recently watched, and `guidance` for Claude. It doesn't list your whole library: Claude passes the new titles it is considering as `check`, and the hub says which you already have, how you rated them or that you dropped them. `check` on its own returns only that. Read-only. |
 
 Statuses: `watchlist`, `watching`, `finished`, `dropped`, `paused`. Ratings are 0-10 with one decimal, so 4 out of 5 stars is stored as 8 and 4.5 stars as 9.
@@ -76,6 +77,14 @@ to my comfort movies"); new names start new ones, and the answer says what it wa
 (`episodes` on the watch, 1 when not given). Watches of titles with no runtime are counted in
 `watches_without_runtime`. Hours are worked out when asked, from the watch log grouped in SQL by
 month and title, so setting a runtime later fixes every past month at once.
+
+**Owned media.** `owned` on a title lists the formats you own it in: `4k`, `blu-ray`, `dvd`,
+`digital`, `vhs` ("UHD", "Blu ray", "Movies Anywhere", "iTunes" and the like are mapped; other
+words are kept), or `owned` alone when you don't say which (`owned: true`). It is a field of the
+title, so no new tool: `media_search` filters with `owned` ("blu-ray", `true` for any format,
+`false` for titles you don't own) and finds the formats as text, and `media_stats` counts titles
+per format. Owning a title doesn't change its status: something owned but never watched can sit
+on the watchlist.
 
 For a month or year recap, `watchingStats(ctx, { since, until, kind })` (the `watching` part of
 `media_stats`, six or seven queries) and `watchingSummary(ctx, { since, until })` (watches,

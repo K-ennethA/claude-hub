@@ -45,7 +45,7 @@ const timeline = defineTool({
   name: 'hub_timeline',
   description:
     'Everything the owner did in a date range, across all domains, by day: meals out and cooked, shows and movies watched, ' +
-    'workouts, weigh-ins, daily calories, books finished, places visited, Claude Code sessions. Use for "what did we do last weekend?", ' +
+    'workouts, weigh-ins and body measurements, daily calories, books finished, places visited, Claude Code sessions. Use for "what did we do last weekend?", ' +
     '"what did I do with Sam this month?" (with), "what did we do in Tokyo?" (trip). Default: the last 7 days. ' +
     'Returns { since, until, totals (per kind, whole range), days: { "Sat 2026-11-29": [lines, in time order] }, more? }. ' +
     'Days are listed newest first up to `limit` entries; `more` says which `until` gives earlier days. Details: the domain tools. ' +

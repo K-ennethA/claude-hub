@@ -38,7 +38,7 @@ why owning your own data matters.
 | **Adaptive TDEE**: real maintenance from intake plus trend weight | ✅ `fitness_stats` `expenditure`, with confidence |
 | Weekly target suggestions for cut, bulk or maintain at a chosen rate | ✅ `weekly_rate` goal, suggested calories in stats |
 | Different targets by weekday (training and rest days) | ✅ `fitness_set_goals` `days` |
-| Fasting window from meal times | P7 (small) |
+| Fasting window from meal times | ✅ `fitness_day_summary` and `fitness_stats` `fasting`, with a `fasting` target ("16:8") |
 | Barcode scan, verified database of millions of foods | later (Open Food Facts) |
 
 ## Workouts (Strong, Hevy)
@@ -107,7 +107,7 @@ why owning your own data matters.
 | Share the watchlist or a list with someone (view, or add and mark watched) | ✅ `hub_lists` share, `/s/` page |
 | Where to stream, "now on your services" alerts | later |
 | Top directors and actors | later (needs credits) |
-| Owned media | P7 (small: a tag or list) |
+| Owned media | ✅ `owned` formats on a title (4K, Blu-ray, DVD, digital), `media_search` `owned` |
 
 ## Restaurants (Beli, Google Maps lists)
 

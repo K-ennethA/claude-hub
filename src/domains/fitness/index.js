@@ -14,7 +14,8 @@
 //   measurement { date, time?, unit: in|cm, waist?, hips?, chest?, neck?, shoulders?, arm?, forearm?, thigh?, calf?, body_fat_pct?, notes? }
 //   routine  id 'rt_<name slug>': a saved workout template { name, kind, exercises: [...] } (a catalog: read whole)
 //   goals    id 'goals': { calories?, protein_g?, carbs_g?, fat_g?, fiber_g?, sugar_g?, sat_fat_g?, sodium_mg?, workouts_per_week?, target_weight?, weight_unit?,
-//              weekly_rate? (weight change per week wanted, negative to lose), by_weekday?: { sat: { calories: 2600 }, ... } }
+//              weekly_rate? (weight change per week wanted, negative to lose), by_weekday?: { sat: { calories: 2600 }, ... },
+//              fasting_hours? (a daily fasting target: 16 is 16:8) }
 //   pr       id 'pr_<exercise key>_<metric>': the best so far, derived from workouts
 //            { date, key, metric: weight|e1rm|reps|distance, exercise, value, unit, cmp (kg/km/reps), workout_id, previous?, previous_date? }
 // `date` is the owner's local day (YYYY-MM-DD); `time` is local HH:MM.
@@ -608,18 +609,93 @@ function longestStreak(days, since, until) {
 /**
  * One row per day with anything logged, computed in SQL: meal totals (null when no meal) and
  * whether there was a workout. Meals and workouts share one query: `totals.*` only exists on
- * meals and `kind` only on workouts, so MAX(kind) is non-null exactly on training days.
- * Returns { meals: Map(day -> totals), trained: Set(day) }.
+ * meals and `kind` only on workouts, so MAX(kind) is non-null exactly on training days. The
+ * first and last meal times of each day come from the same rows (MIN/MAX of meals' `time`).
+ * Returns { meals: Map(day -> totals), trained: Set(day), times: Map(day -> { first, last }) }.
  */
 async function dailyActivity(ctx, since, until) {
-  const rows = await ctx.store.group(D, { type: ['meal', 'workout'], by: 'day', since, until, sum: MEAL_SUMS, max: ['kind'] });
+  const rows = await ctx.store.group(D, { type: ['meal', 'workout'], by: 'day', since, until, sum: MEAL_SUMS, min: [MEAL_TIME.first], max: ['kind', MEAL_TIME.last] });
   const meals = new Map();
   const trained = new Set();
+  const times = new Map();
   for (const r of rows) {
     if (r.sum['totals.calories'] !== null) meals.set(r.key, totalsFromSums(r.sum));
     if (r.max.kind !== null) trained.add(r.key);
+    if (r.min.first_meal) times.set(r.key, { first: r.min.first_meal, last: r.max.last_meal });
   }
-  return { meals, trained };
+  return { meals, trained, times };
+}
+
+// ---------- fasting window ----------
+
+// Each day's first and last meal time, totalled in SQL over meals only.
+const MEAL_TIME = { first: { field: 'time', type: 'meal', as: 'first_meal' }, last: { field: 'time', type: 'meal', as: 'last_meal' } };
+const minutesOf = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+const clock = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(Math.round(m % 60)).padStart(2, '0')}`;
+const hoursOf = (min) => round(min / 60, 1);
+const fastingLabel = (h) => `${h}:${round(24 - h, 1)}`;
+
+/**
+ * A day's eating window from its first and last meal times, or null unless they differ (it
+ * needs two timed meals), and the fast before its first meal from the day before's last meal,
+ * when that day has a window too: { first, last, window, fast? } (minutes).
+ */
+function eatingWindow(day, prev) {
+  if (!day?.first || !day.last || day.first >= day.last) return null;
+  const out = { first: minutesOf(day.first), last: minutesOf(day.last) };
+  out.window = out.last - out.first;
+  if (prev?.first && prev.last && prev.first < prev.last) out.fast = 24 * 60 - minutesOf(prev.last) + out.first;
+  return out;
+}
+/** Whether a day met the fasting target (hours fasting a day): the fast before its first meal, else its eating window. */
+const fastMet = (w, target) => (w.fast !== undefined ? w.fast >= target * 60 : w.window <= (24 - target) * 60);
+
+/**
+ * Fasting over a period's days (fitness_stats): the averages of each counted day's first and
+ * last meal, eating window and fast before the first meal, from dailyActivity's times. Days
+ * with meals but fewer than two meal times are not counted and are said so (today only once it is over).
+ */
+function fastingStats(activity, since, until, goals, today) {
+  const days = [];
+  for (let d = since; d <= until; d = addDays(d, 1)) {
+    const w = eatingWindow(activity.times.get(d), activity.times.get(addDays(d, -1)));
+    if (w) days.push(w);
+  }
+  const open = activity.meals.has(today) && !eatingWindow(activity.times.get(today)) ? 1 : 0; // today, still eating
+  const missing = activity.meals.size - days.length - open;
+  if (!days.length) return missing > 0 ? { days: 0, note: 'meal times needed: at least two meals a day with a time' } : null;
+  const avg = (k) => days.reduce((s, w) => s + w[k], 0) / days.length;
+  const fasts = days.filter((w) => w.fast !== undefined);
+  const out = { days: days.length, avg_first_meal: clock(avg('first')), avg_last_meal: clock(avg('last')), avg_eating_window_h: hoursOf(avg('window')) };
+  if (fasts.length) out.avg_fasted_h = hoursOf(fasts.reduce((s, w) => s + w.fast, 0) / fasts.length);
+  if (goals.fasting_hours !== undefined) Object.assign(out, { target: fastingLabel(goals.fasting_hours), days_met: days.filter((w) => fastMet(w, goals.fasting_hours)).length });
+  if (missing > 0) out.days_without_times = missing;
+  return out;
+}
+
+/**
+ * One day's fasting (fitness_day_summary): its first and last meal, eating window, and the fast
+ * before its first meal since the day before's last meal (one group() for that day, read only
+ * when this day has a meal time; the day before needs two). A past day needs two meal times;
+ * today shows its first meal and fast as soon as one is logged. A note when times are missing.
+ */
+async function dayFasting(ctx, date, meals, goals, isToday) {
+  const times = meals.map((m) => m.time).filter(Boolean).sort();
+  const whole = times.length > 1 && times[0] < times.at(-1);
+  if (!whole && !(isToday && times.length)) return meals.length > 1 ? { note: 'meal times needed: at least two meals with a time' } : null;
+  const prevDay = addDays(date, -1);
+  const [prev] = await ctx.store.group(D, { type: 'meal', since: prevDay, until: prevDay, min: ['time'], max: ['time'] });
+  const w = whole
+    ? eatingWindow({ first: times[0], last: times.at(-1) }, prev && { first: prev.min.time, last: prev.max.time })
+    : { first: minutesOf(times[0]), ...(prev?.min.time && prev.min.time < prev.max.time ? { fast: 24 * 60 - minutesOf(prev.max.time) + minutesOf(times[0]) } : {}) };
+  const out = { first_meal: times[0] };
+  if (whole) Object.assign(out, { last_meal: times.at(-1), eating_window_h: hoursOf(w.window) });
+  if (w.fast !== undefined) out.fasted_h = hoursOf(w.fast);
+  if (goals.fasting_hours !== undefined) {
+    out.target = fastingLabel(goals.fasting_hours);
+    if (w.fast !== undefined || !isToday) out.met = fastMet(w, goals.fasting_hours);
+  }
+  return out;
 }
 
 /**
@@ -1152,10 +1228,17 @@ const GOAL_FIELDS = {
   sodium_mg: 'Daily sodium mg (a limit)',
   workouts_per_week: 'Workouts per week',
 };
+/** A fasting target, "16:8", "16 hours" or 16, as the hours fasting a day. */
+function fastingHours(v) {
+  const m = /^\s*(\d+(?:\.\d+)?)\s*(?:(?::|\/)\s*(\d+(?:\.\d+)?))?\s*(h|hours?)?\s*$/i.exec(String(v));
+  const h = m ? Number(m[1]) : NaN;
+  if (!(h >= 1 && h <= 23) || (m[2] !== undefined && Math.abs(h + Number(m[2]) - 24) > 0.01)) throw new ToolError(`fasting must be like "16:8" or 16 (hours fasting a day, 1-23); got "${v}"`);
+  return round(h, 1);
+}
 const setGoals = defineTool({
   name: 'fitness_set_goals',
   description:
-    'Set or change the owner\'s daily nutrition targets (calories, macros, fiber; limits on sugar, saturated fat and sodium, which are only shown once they have a goal), weekly workout target, target body weight, the weekly weight change wanted and preferred weight unit. ' +
+    'Set or change the owner\'s daily nutrition targets (calories, macros, fiber; limits on sugar, saturated fat and sodium, which are only shown once they have a goal), weekly workout target, target body weight, the weekly weight change wanted, a daily fasting target ("16:8") and preferred weight unit. ' +
     'days: the nutrition targets given apply only on those weekdays ("2,600 calories on weekends": {calories: 2600, days: "weekends"}); day summaries and remaining use each day\'s own targets. ' +
     'Only the fields given change; pass null to clear one (with days: that day\'s own target, back to the daily one). Returns all goals.',
   input: {
@@ -1163,6 +1246,7 @@ const setGoals = defineTool({
     target_weight: { type: ['number', 'string', 'null'], description: 'Target body weight, e.g. 175 or "80 kg"' },
     weekly_rate: { type: ['number', 'string', 'null'], description: 'Weight change wanted per week in weight_unit, negative to lose ("lose half a pound a week" = -0.5); fitness_stats suggests calories for it' },
     weight_unit: { type: 'string', description: 'Preferred unit for body weight and lifts: lb or kg' },
+    fasting: { type: ['number', 'string', 'null'], description: 'Daily fasting target: "16:8" or the hours fasting (16); day summaries and stats show the eating window against it' },
     days: { type: ['string', 'array'], items: { type: 'string' }, description: 'Weekdays the nutrition targets given are for: "sat", ["sat", "sun"], "weekends", "weekdays", "mon-fri"' },
   },
   handler: async (args, ctx) => {
@@ -1213,6 +1297,8 @@ const setGoals = defineTool({
       next.weekly_rate = round(convertWeight(lose ? -Math.abs(w.value) : w.value, w.unit || unit, unit), 2);
       if (Math.abs(convertWeight(next.weekly_rate, unit, 'kg')) > 1) throw new ToolError(`weekly_rate ${next.weekly_rate} ${unit} a week is more than 1 kg (2.2 lb): too fast to plan for`);
     }
+    if (args.fasting === null) delete next.fasting_hours;
+    else if (args.fasting !== undefined) next.fasting_hours = fastingHours(args.fasting);
     if (args.target_weight === null) delete next.target_weight;
     else if (args.target_weight !== undefined) {
       const w = weightQty(args.target_weight, 'target_weight', { min: 1, max: 1500, required: true });
@@ -1250,7 +1336,7 @@ const getGoalsTool = defineTool({
 const daySummary = defineTool({
   name: 'fitness_day_summary',
   description:
-    'Everything logged for one day (default today): calories/macros per meal and in total vs goals, remaining calories, workouts and calories burned, weigh-in. ' +
+    'Everything logged for one day (default today): calories/macros per meal and in total vs goals, remaining calories, workouts and calories burned, weigh-in, and fasting (first and last meal, eating window, hours fasted since the last meal the day before, vs the fasting target). ' +
     'Use for "how am I doing today", "what did I eat yesterday", "how many calories do I have left". Entry ids are included for corrections.',
   input: {
     date: { type: 'string', description: 'YYYY-MM-DD, "today" or "yesterday". Default: today.' },
@@ -1287,6 +1373,8 @@ const daySummary = defineTool({
     if (weights.length) out.weight = compactWeight(weights[weights.length - 1]);
     if (measured.length) out.measurement = compactMeasurement(measured.at(-1));
     const isToday = date === localDate(ctx);
+    const fasting = await dayFasting(ctx, date, meals, goals, isToday);
+    if (fasting) out.fasting = fasting;
     out.message = `${isToday ? 'Today' : date}: ${meals.length} meal entr${meals.length === 1 ? 'y' : 'ies'}, ${dayMessage(out)}` +
       (workouts.length ? ` ${workouts.length} workout${workouts.length > 1 ? 's' : ''}: ${workouts.map((w) => w.kind).join(', ')}.` : ' No workouts.');
     return out;
@@ -1461,7 +1549,7 @@ const stats = defineTool({
   name: 'fitness_stats',
   description:
     'Trends over a period: average daily calories/macros on logged days vs goals (each day against its own target), days logged and logging streaks, by_day [calories, protein_g, carbs_g, fat_g] for charts (periods up to 31 days), workouts by kind, minutes, lifting volume, distance, working sets per week by muscle group, workout-week streak, ' +
-    'weight (with the trend weight, its weekly rate and ETA to the target), body fat and measurements, PRs set in the period (newest 10; prs_total when there are more), and expenditure: maintenance calories measured from intake and the trend weight over the last 28 days, with daily calories for a weekly rate (the goal\'s weekly_rate, or toward target_weight), or what data it still needs. ' +
+    'fasting (average first and last meal, eating window and hours fasted, from meal times; days met vs the fasting target), weight (with the trend weight, its weekly rate and ETA to the target), body fat and measurements, PRs set in the period (newest 10; prs_total when there are more), and expenditure: maintenance calories measured from intake and the trend weight over the last 28 days, with daily calories for a weekly rate (the goal\'s weekly_rate, or toward target_weight), or what data it still needs. ' +
     'top_foods: true adds which foods gave the most calories and protein ("where do my calories come from"). exercise: one lift\'s progress instead ("how has my bench progressed"): best set, estimated 1RM, sets and volume per session (default the last year). ' +
     `period: week (last 7 days), month (last 30), year (last 365), or give since/until for a custom range of up to ${MAX_STATS_DAYS} days (e.g. a calendar month).`,
   input: {
@@ -1510,6 +1598,8 @@ const stats = defineTool({
       // For charts: [calories, protein_g, carbs_g, fat_g] per logged day.
       if (days <= 31) nutrition.by_day = Object.fromEntries([...activity.meals].map(([d, t]) => [d, [t.calories, t.protein_g, t.carbs_g, t.fat_g]]));
     }
+    const fasting = fastingStats(activity, since, until, goals, today);
+    if (fasting) nutrition.fasting = fasting;
     if (Object.keys(goalMacros(goals)).length) nutrition.goals = goalMacros(goals);
     if (goals.by_weekday) nutrition.goals_by_weekday = goals.by_weekday;
     const streaks = await currentStreaks(ctx, today, { since, until, days: activity });
@@ -1961,7 +2051,29 @@ const prBackfill = {
   },
 };
 
-/** How fitness appears on the hub timeline (src/domains/hub): workouts and weigh-ins, and meals as one line a day. */
+/**
+ * The weight goal's level (src/core/goals.js `level.current`): the trend weight on `until` from
+ * the 63 days of weigh-ins ending then (one query, as fitness reads it), in the goal's unit, with
+ * the latest weigh-in as context: { value, date, latest: { value, date } }, or null without
+ * weigh-ins in that window (the goal then reads the latest weigh-in).
+ */
+async function trendLevel(store, { until, unit }) {
+  const recs = (await store.list(D, { type: 'weight', since: addDays(until, -(TREND_WINDOW - 1)), until, fields: ['weight', 'unit', 'time'], limit: 4 * TREND_WINDOW })).sort(byWhenAsc);
+  if (!recs.length) return null;
+  const u = unit || recs.at(-1).unit || 'lb';
+  const trend = dailyTrend(recs, u).at(-1);
+  const last = recs.at(-1);
+  return { value: round(trend.trend, 1), date: trend.date, latest: { value: round(convertWeight(last.weight, last.unit || u, u), 1), date: last.date } };
+}
+
+/** "Measured waist 34 in, hips 40 in, body fat 18%" (the sites measured, in the order of MEASURE_SITES). */
+function measurementLine(m) {
+  const sites = MEASURE_SITES.filter((k) => m[k] !== undefined).map((k) => `${k} ${m[k]} ${m.unit || ''}`.trim());
+  if (m.body_fat_pct !== undefined) sites.push(`body fat ${m.body_fat_pct}%`);
+  return `Measured ${sites.join(', ') || 'body'}`;
+}
+
+/** How fitness appears on the hub timeline (src/domains/hub): workouts, weigh-ins and measurements, and meals as one line a day. */
 const timelineEntries = [
   {
     type: 'workout',
@@ -1983,10 +2095,17 @@ const timelineEntries = [
     fields: ['weight', 'unit'],
     line: (w) => `Weighed ${w.weight} ${w.unit}`,
     suggest: false, // not offered for a trip (hub_lists)
-    // The weight goal: target_weight (in weight_unit) on the goals record, against the latest weigh-in.
+    // The weight goal: target_weight (in weight_unit) on the goals record, against the trend weight.
     metric: 'weight',
-    level: { field: 'weight', unit: 'unit' },
+    level: { field: 'weight', unit: 'unit', current: trendLevel },
     goal: { id: GOALS_ID, type: 'goals', field: 'target_weight', unit: 'weight_unit' },
+  },
+  {
+    type: 'measurement',
+    label: 'measurements',
+    fields: ['unit', ...MEASURE_SITES, 'body_fat_pct'],
+    line: measurementLine,
+    suggest: false,
   },
   {
     type: 'meal',

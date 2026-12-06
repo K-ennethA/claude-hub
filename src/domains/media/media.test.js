@@ -676,3 +676,25 @@ test('a release year can be cleared', async () => {
   const [t] = await ctx.store.list('media', { type: 'title' });
   assert.equal(t.year, undefined);
 });
+
+test('owned media: formats on a title, searchable and filterable, counted in stats', async () => {
+  const ctx = testContext();
+  const add = await run('media_add_title', { title: 'Heat', kind: 'movie', year: 1995, status: 'finished', owned: 'Blu ray and digital' }, ctx);
+  assert.deepEqual(add.title.owned, ['blu-ray', 'digital']);
+  await run('media_add_title', { title: 'Alien', kind: 'movie', year: 1979, status: 'finished', owned: ['4K UHD', 'Movies Anywhere'] }, ctx);
+  await run('media_add_title', { title: 'Fargo', kind: 'tv', year: 2014, status: 'finished', owned: true }, ctx);
+  await run('media_add_title', { title: 'Dune', kind: 'movie', year: 2021 }, ctx);
+  // Adding again merges formats; updating replaces them; null clears.
+  assert.deepEqual((await run('media_add_title', { title: 'Heat', owned: 'DVD' }, ctx)).title.owned, ['blu-ray', 'digital', 'dvd']);
+  assert.deepEqual((await run('media_update_title', { title: 'Heat', owned: ['bluray'] }, ctx)).title.owned, ['blu-ray']);
+  const names = async (args) => (await run('media_search', { ...args, sort: 'name' }, ctx)).results.map((t) => t.name);
+  assert.deepEqual(await names({ owned: 'Blu-Ray' }), ['Heat']);
+  assert.deepEqual(await names({ owned: '4k' }), ['Alien']);
+  assert.deepEqual(await names({ owned: true }), ['Alien', 'Fargo', 'Heat']);
+  assert.deepEqual(await names({ owned: false }), ['Dune']);
+  assert.deepEqual(await names({ owned: 'digital', kind: 'movie' }), ['Alien']);
+  assert.deepEqual(await names({ query: 'blu-ray' }), ['Heat'], 'formats are searchable text');
+  assert.deepEqual((await run('media_stats', {}, ctx)).owned, { 'blu-ray': 1, '4k': 1, digital: 1, owned: 1 });
+  assert.equal((await run('media_update_title', { title: 'Fargo', owned: null }, ctx)).title.owned, undefined);
+  assert.deepEqual(await names({ owned: 'any' }), ['Alien', 'Heat']);
+});

@@ -468,6 +468,9 @@ export class Store {
    *   by: [a, b]  several keys (e.g. ['month', 'title_id']): one row per combination, `key` an array.
    *   by: 'parent.<field>'  group by a field of each record's parent (visits by their place's
    *          cuisine), looked up by primary key in SQL. An array field gives its JSON text as the key.
+   *   { field, type, as }  in place of a field name in `sum`, `avg`, `min` or `max`: that total over
+   *          the records of one type only, named `as` (default the field). Meals' first and last
+   *          time per day, in the same query as the workouts of those days.
    */
   async group(domain, { by, sum = [], avg = [], min = [], max = [], values = [], days = false, each, top, rank, ...q } = {}) {
     const base = this.#query(domain, q);
@@ -500,9 +503,14 @@ export class Store {
     const aggs = [];
     for (const [fn, list] of Object.entries({ sum, avg, min, max, values })) {
       for (const f of list) {
-        const sql = fn === 'values' ? `json_group_array(DISTINCT ${field(f)})` : `${fn.toUpperCase()}(${field(f)})`;
+        let col = field(f.field ?? f);
+        if (f.type !== undefined) {
+          if (each !== undefined || fn === 'values' || !/^[a-z_][a-z0-9_]*$/.test(f.type)) throw new Error(`bad typed aggregate: ${JSON.stringify(f)}`);
+          col = `CASE WHEN type = '${f.type}' THEN ${col} END`;
+        }
+        const sql = fn === 'values' ? `json_group_array(DISTINCT ${col})` : `${fn.toUpperCase()}(${col})`;
         cols.push(`${sql} AS a${aggs.length}`);
-        aggs.push([fn, f]);
+        aggs.push([fn, f.as ?? f.field ?? f]);
       }
     }
     let order = `ORDER BY ${groupBy}`;
