@@ -37,6 +37,8 @@ import {
 } from './lib.js';
 import { currentDeals, recipeOnSale, sharedIngredients, recipeKeys } from '../kitchen/deals.js';
 import { ingredientKeys } from '../kitchen/lib.js';
+import { stockKeys, useSoon, usesSoon } from '../kitchen/pantry.js';
+import { batchedReads } from '../../core/batch.js';
 import { foodKey, usdaFor } from './memory.js';
 import { recap } from './recap.js';
 
@@ -1358,17 +1360,20 @@ const recommend = defineTool({
     }
 
     if (wantRecipes) {
-      // What is on sale, and what the week already needs, so suggestions can share a shop. Only the
-      // ingredient keys of the pantry and the grocery list are needed: one row each, from SQL.
-      const [deals, keyRows, plans] = await Promise.all([
-        currentDeals(ctx, today),
-        ctx.store.group('kitchen', { type: ['pantry', 'grocery'], where: { checked: { exists: false } }, by: 'type', values: ['key'] }),
-        ctx.store.list('kitchen', { type: 'plan', since: today, until: addDays(today, 6), fields: ['recipe_id'], limit: 100 }),
+      // What is on sale, what the week already needs (so suggestions can share a shop) and what in
+      // the pantry is near its use-by day. Only the grocery list's keys are needed: one row, from
+      // SQL; the pantry is a small catalog. The four reads go out as one query (batchedReads).
+      const kitchen = batchedReads(ctx.store);
+      const [deals, keyRows, plans, pantry] = await Promise.all([
+        currentDeals({ ...ctx, store: kitchen }, today),
+        kitchen.group('kitchen', { type: 'grocery', where: { checked: { exists: false } }, by: 'type', values: ['key'] }),
+        kitchen.list('kitchen', { type: 'plan', since: today, until: addDays(today, 6), fields: ['recipe_id'], limit: 100 }),
+        kitchen.list('kitchen', { type: 'pantry', fields: ['name', 'key', 'qty', 'unit', 'expires', 'out'], all: true }),
       ]);
-      const keysOf = (type) => keyRows.find((g) => g.key === type)?.values.key ?? [];
-      const staples = keysOf('pantry');
+      const staples = stockKeys(pantry);
+      const soon = useSoon(pantry, today);
       const plannedIds = new Set(plans.map((p) => p.recipe_id).filter(Boolean));
-      const weekKeys = [...recipes.filter((r) => plannedIds.has(r.id)).flatMap((r) => recipeKeys(r, staples)), ...keysOf('grocery')];
+      const weekKeys = [...recipes.filter((r) => plannedIds.has(r.id)).flatMap((r) => recipeKeys(r, staples)), ...(keyRows[0]?.values.key ?? [])];
       const cands = [];
       for (const r of recipes) {
         if (r.would_make_again === false || r.rating <= 4) continue;
@@ -1382,18 +1387,21 @@ const recommend = defineTool({
         const recent = isRecent(r.last_cooked);
         const onSale = recipeOnSale(r, deals, staples);
         const shares = plannedIds.has(r.id) ? [] : sharedIngredients(r, weekKeys, staples);
+        const useUp = plannedIds.has(r.id) ? [] : usesSoon(r, soon);
         if (onSale.length) matches.push('on_sale');
         if (shares.length) matches.push('shares_ingredients');
+        if (useUp.length) matches.push('uses_soon');
         cands.push({
           r,
           score: (r.times_cooked ? favScore(r.rating ?? 6, r.times_cooked) : 0) + 3 * crave + (occ ? 1 : 0) - (recent ? 3 : 0)
-            + Math.min(onSale.length, 3) * 0.5 + Math.min(shares.length, 3) * 0.4,
+            + Math.min(onSale.length, 3) * 0.5 + Math.min(shares.length, 3) * 0.4 + Math.min(useUp.length, 2) * 0.8,
           view: clean({
             id: r.id, name: r.name, cuisine: r.cuisine, time_min: r.time_min, rating: r.rating, cooked: r.times_cooked || undefined,
             days_since: r.last_cooked ? daysBetween(r.last_cooked, today) : undefined,
             time_unknown: args.time_available_min && !r.time_min ? true : undefined, matches, recent: recent || undefined,
             on_sale: onSale.slice(0, 3).map((x) => `${x.ingredient} (${x.deal}, ${x.item})`),
             shares_with_this_week: shares.slice(0, 4),
+            uses_soon: useUp.slice(0, 3),
             planned_this_week: plannedIds.has(r.id) || undefined,
           }),
         });
@@ -1419,6 +1427,7 @@ const recommend = defineTool({
       out.recipes && [...out.recipes.favorites, ...out.recipes.untried].some((c) => c.on_sale || c.shares_with_this_week)
         ? 'For cooking picks, say which ingredients are on sale (on_sale, with the store) and which are shared with meals already planned or on the grocery list (shares_with_this_week), since one shop can cover several meals.'
         : '',
+      out.recipes && [...out.recipes.favorites, ...out.recipes.untried].some((c) => c.uses_soon) ? 'uses_soon: pantry items near their use-by day that a recipe uses; favour such a pick and say so.' : '',
       out.recipes?.from_meals ? 'recipes.from_meals are dishes they often eat with no saved recipe: one can be a pick, and offer to save it with food_save_recipe.' : '',
       'Skip anything in taste_profile.avoid, and avoid repeating recently_eaten (items flagged recent) unless they asked for it. Use food_get with an id for a recipe\'s ingredients or a place\'s full menu.',
       args.craving && !cravingFound ? `Nothing in their history matched the craving "${args.craving}": lean on your own knowledge for it.` : '',
