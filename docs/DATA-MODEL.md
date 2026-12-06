@@ -631,6 +631,38 @@ Each phase is shippable on its own and leaves every hub working.
   `domains` arguments, and an argument costs less context than a tool). No "new people" (everyone the phase 2
   backfill made would look new) and no busiest month (a dozen rows per area for one line).
 
+**Phase 7 (books and media): Done.**
+- The reading log: a `progress` record per update of a book (`books_update` page or percent, a start, finish or drop;
+  `books_add` with a status), child of the book, written in the same batch as the book: the page reached, `read` (pages
+  since the previous known page; a finish counts the pages left, a book finished without page updates adds none) and the
+  status it moved to. `books_update` takes `date` ("yesterday"), used for the log and the started, finished or dropped
+  date. Old books get no log: reading days start with page updates, rather than inventing days from start and finish
+  dates.
+- `books_stats` (`src/domains/books/reading.js`): for a year (default this year) or a period, books and pages finished
+  by month, pages read and reading days by month, ratings (average, spread, a 0-10 histogram), lengths, genres, fiction
+  vs non-fiction (from genres), moods, pace, top authors, days per book, highlights, books dropped, and the current and
+  longest reading streak (`runs` over the log). Four queries for any period. The books finished in a period are catalog
+  rows (one per book, a few dozen a year), read in one query with only the fields stats need and counted in code; the
+  log, which grows with every update, is only grouped in SQL (`group` by month with `days`) and read by `runs`.
+- Moods (StoryGraph's fourteen, with synonyms: "uplifting" is hopeful) and `pace` (slow, medium, fast) on a book, filled
+  in by Claude; other words stay tags. StoryGraph imports fill both. `books_recommend` matches `mood` to the books'
+  moods first and takes `pace`.
+- Quotes: `quote` records of the book (`text`, `page`, `note`), saved with `books_update` {quote} (alone, the book is
+  not rewritten), listed and searched with `books_list` {quotes, book, query} (children or `find`, a page and a total),
+  deleted with `books_remove` {quote_id}. Deleting a book deletes its log and quotes, a page at a time.
+- `media_stats`: `year`; `watching` gains `hours_by_month`, the ratings given in the period (average, spread,
+  histogram), the genres watched most, `most_rewatched`; the library gains a ratings histogram and `genres_by_rating`.
+  Hours by month come from one `group` by month and title over the last 12 months of the period, times each title's
+  runtime: nothing is stored on watches, so a runtime set later fixes past months at once.
+- For a recap: `readingStats` / `readingSummary` (books) and `watchingStats` / `watchingSummary` (media) take
+  `(ctx, { since, until })`; the summaries are two queries each.
+- `Store.group`: `by` can be a list of keys (`['month', 'title_id']`, the key an array), and `days: true` counts the
+  distinct days of each group. No migration: the log and quotes are record types.
+- Different from the plan: a `books_stats` tool rather than a `stats` argument on `books_list`. Its answer is a
+  different shape with the stats budget (2,500), `books_list`'s filters and sections don't apply to it, and the
+  server's chart guidance already sends Claude to `*_stats`. Quotes are read through `books_list` and written
+  through `books_update`, so no other tool was added.
+
 **Later, opt-in:** photo attachments (R2), live USDA and barcode lookups, sharing between hubs.
 
 ## 7. Tools: more done on the server, not more tools

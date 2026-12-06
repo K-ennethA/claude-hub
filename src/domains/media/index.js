@@ -952,45 +952,161 @@ function streaks(runs, end) {
   return prune({ current_days: current, longest_days: runs.longest.days, longest_ended: runs.longest.last });
 }
 
+const STAT_FIELDS = ['name', 'kind', 'year', 'status', 'rating', 'genres', 'platform', 'runtime_min'];
+const avg1 = (xs) => (xs.length ? +(xs.reduce((a, b) => a + b, 0) / xs.length).toFixed(1) : undefined);
+
+/** Counts for ratings 0..10 (8.5 counts as 8), with the average and spread (standard deviation), from [rating, count] pairs. */
+function ratingSpread(pairs) {
+  const n = pairs.reduce((s, [, c]) => s + c, 0);
+  if (!n) return undefined;
+  const mean = pairs.reduce((s, [r, c]) => s + r * c, 0) / n;
+  const histogram = Array(11).fill(0);
+  for (const [r, c] of pairs) histogram[Math.min(10, Math.max(0, Math.floor(r)))] += c;
+  const spread = Math.sqrt(pairs.reduce((s, [r, c]) => s + c * (r - mean) ** 2, 0) / n);
+  return { rated: n, average: +mean.toFixed(1), spread: +spread.toFixed(1), histogram };
+}
+
+/** Each title's watches and episodes from group() rows keyed by title (rows of the same title add up). */
+function perTitle(rows, keyOf = (g) => g.key) {
+  const m = new Map();
+  for (const g of rows) {
+    const e = m.get(keyOf(g)) || { watches: 0, episodes: 0 };
+    e.watches += g.count;
+    e.episodes += episodesOf(g);
+    m.set(keyOf(g), e);
+  }
+  return m;
+}
+
+/** Minutes watched: a movie's runtime per watch, a show's episode runtime per episode. 0 when the runtime is unknown. */
+const minutesOf = (t, e) => (t?.runtime_min ? t.runtime_min * (t.kind === 'movie' ? e.watches : e.episodes) : 0);
+
+/**
+ * Viewing numbers for a period (days YYYY-MM-DD, both optional, inclusive), all from the watch
+ * log in SQL: per kind; per month and title over the last 12 months of the period (watches and
+ * hours by month); per title over the whole period when it is longer; rewatches per title; the
+ * ratings given on watches; and streaks. Runtimes, names and genres come from the titles:
+ * pass the catalog as `titles` when it is loaded already, else only the titles watched are read.
+ * Six or seven queries; rows grow with the titles watched, not with the watches.
+ */
+export async function watchingStats(ctx, { since, until, kind, titles } = {}) {
+  const today = localDate(ctx);
+  const end = until && until < today ? until : today;
+  const q = { type: 'watch', since, until, where: kind ? { kind } : undefined };
+  // By month: the last 12 months of the period, one row per month and title watched in it.
+  const [y, m] = end.split('-').map(Number);
+  const monthStart = new Date(Date.UTC(y, m - 12, 1)).toISOString().slice(0, 10);
+  const longer = !since || since < monthStart; // the period reaches past those 12 months
+  const eps = { sum: ['episodes'], avg: ['episodes'] };
+  const [byKind, byTitle, pairs, rewatched, rated, runs] = await Promise.all([
+    ctx.store.group(D, { ...q, by: 'kind', ...eps }),
+    longer ? ctx.store.group(D, { ...q, by: 'title_id', ...eps }) : null,
+    ctx.store.group(D, { ...q, since: longer ? monthStart : since, by: ['month', 'title_id'], ...eps }),
+    ctx.store.group(D, { ...q, where: { ...q.where, rewatch: 1 }, by: 'title_id' }),
+    ctx.store.group(D, { ...q, where: { ...q.where, rating: { exists: true } }, by: 'rating' }),
+    ctx.store.runs(D, { ...q, until: end }),
+  ]);
+  const watched = longer ? perTitle(byTitle) : perTitle(pairs, (g) => g.key[1]);
+  const byId = new Map(
+    (titles ?? (await ctx.store.getMany(D, [...watched.keys(), ...rewatched.map((g) => g.key)], { fields: STAT_FIELDS }))).map((t) => [t.id, t]),
+  );
+
+  let minutes = 0;
+  let unknown = 0;
+  const genres = new Map();
+  for (const [id, e] of watched) {
+    const t = byId.get(id);
+    const min = minutesOf(t, e);
+    minutes += min;
+    if (!min) unknown += e.watches;
+    for (const g of t?.genres || []) {
+      const x = genres.get(g) || { genre: g, titles: 0, watched: 0, ratings: [] };
+      x.titles++;
+      x.watched += t.kind === 'movie' ? e.watches : e.episodes;
+      if (typeof t.rating === 'number') x.ratings.push(t.rating);
+      genres.set(g, x);
+    }
+  }
+  const months = new Map();
+  for (const g of pairs) {
+    const [month, id] = g.key;
+    const x = months.get(month) || { watches: 0, minutes: 0 };
+    x.watches += g.count;
+    x.minutes += minutesOf(byId.get(id), { watches: g.count, episodes: episodesOf(g) });
+    months.set(month, x);
+  }
+  const kindRow = (k) => byKind.find((g) => g.key === k);
+  const label = (id) => (byId.get(id) ? `${byId.get(id).name}${byId.get(id).year ? ` (${byId.get(id).year})` : ''}` : id);
+
+  return prune({
+    watches: byKind.reduce((n, g) => n + g.count, 0),
+    movies: kindRow('movie')?.count ?? 0,
+    episodes: kindRow('tv') ? episodesOf(kindRow('tv')) : 0,
+    titles: watched.size,
+    rewatches: rewatched.reduce((n, g) => n + g.count, 0),
+    hours_estimate: Math.round(minutes / 6) / 10,
+    watches_without_runtime: unknown,
+    by_month: Object.fromEntries([...months].map(([k, x]) => [k, x.watches])),
+    hours_by_month: Object.fromEntries([...months].filter(([, x]) => x.minutes).map(([k, x]) => [k, Math.round(x.minutes / 6) / 10])),
+    ratings: ratingSpread(rated.map((g) => [g.key, g.count])),
+    genres: [...genres.values()]
+      .sort((a, b) => b.watched - a.watched || b.titles - a.titles)
+      .slice(0, 6)
+      .map((x) => prune({ genre: x.genre, titles: x.titles, watched: x.watched, avg_rating: avg1(x.ratings) })),
+    most_rewatched: [...rewatched].sort((a, b) => b.count - a.count).slice(0, 5).map((g) => ({ title: label(g.key), rewatches: g.count })),
+    streaks: streaks(runs, end),
+  });
+}
+
+/**
+ * A few numbers for a recap of a period: watches, movies, episodes, hours, the best-rated titles
+ * watched and the most watched. Two queries; rows: the titles watched in the period.
+ */
+export async function watchingSummary(ctx, { since, until } = {}) {
+  const byTitle = await ctx.store.group(D, { type: 'watch', since, until, by: 'title_id', sum: ['episodes'], avg: ['episodes'] });
+  const titles = await ctx.store.getMany(D, byTitle.map((g) => g.key), { fields: STAT_FIELDS });
+  const watched = perTitle(byTitle);
+  const rows = titles.map((t) => ({ t, ...watched.get(t.id) }));
+  const name = (t) => (t.year ? `${t.name} (${t.year})` : t.name);
+  const most = [...rows].sort((a, b) => (b.t.kind === 'movie' ? b.watches : b.episodes) - (a.t.kind === 'movie' ? a.watches : a.episodes))[0];
+  return prune({
+    watches: byTitle.reduce((n, g) => n + g.count, 0),
+    movies: rows.filter((r) => r.t.kind === 'movie').reduce((n, r) => n + r.watches, 0),
+    episodes: rows.filter((r) => r.t.kind === 'tv').reduce((n, r) => n + r.episodes, 0),
+    titles: rows.length,
+    hours_estimate: Math.round(rows.reduce((n, r) => n + minutesOf(r.t, r), 0) / 6) / 10,
+    best: rows.filter((r) => typeof r.t.rating === 'number').sort((a, b) => b.t.rating - a.t.rating).slice(0, 3).map((r) => `${name(r.t)}: ${r.t.rating}`),
+    most_watched: most && most.t.kind === 'tv' && most.episodes > 1 ? `${name(most.t)}: ${most.episodes} episodes` : most && most.watches > 1 ? `${name(most.t)}: ${most.watches} times` : undefined,
+  });
+}
+
 const stats = defineTool({
   name: 'media_stats',
   description:
-    'Numbers about the owner\'s viewing: titles by kind and status, average rating, top rated, genres (count and average ' +
-    'rating), platforms, and for the period (default all time; since/until as YYYY-MM-DD): watches, movies, episodes, ' +
-    'estimated hours (from runtime_min where known), watches per month (the last 12 months of the period), and viewing ' +
-    'streaks (consecutive days with a watch: the current one and the longest in the period).',
+    'Numbers about the owner\'s viewing: the library (titles by kind and status; ratings: average, histogram 0-10, top and lowest rated; ' +
+    'genres with count and average rating, genres_by_rating; platforms) and `watching` for the period (default all time; year, or since/until ' +
+    'as YYYY-MM-DD): watches, movies, episodes, rewatches, estimated hours (runtime_min x watches or episodes), by_month and hours_by_month ' +
+    '(the last 12 months of the period), ratings given in the period (average, spread, histogram), top genres watched, most_rewatched, ' +
+    'and viewing streaks (consecutive days with a watch). For "my year in watching" pass year.',
   input: {
+    year: { type: 'integer', description: 'A calendar year, e.g. 2025 (instead of since/until).' },
     since: str('First day (inclusive).'),
     until: str('Last day (inclusive).'),
     kind: FILTER_INPUT.kind,
   },
   readOnly: true,
   handler: async (args, ctx) => {
-    const today = localDate(ctx);
-    const since = args.since ? parseDay(args.since, ctx, 'since') : undefined;
-    const until = args.until ? parseDay(args.until, ctx, 'until') : undefined;
-    const end = until && until < today ? until : today;
-    const q = { type: 'watch', since, until, where: args.kind ? { kind: args.kind } : undefined };
-    // Months only need the end of the period.
-    const [y, m] = end.split('-').map(Number);
-    const monthStart = new Date(Date.UTC(y, m - 12, 1)).toISOString().slice(0, 10);
-    const later = (a, b) => (a && a > b ? a : b);
-    // Totals are computed in SQL: per kind, per title (for hours), per month, and streaks.
-    const [all, byKind, byTitle, rewatches, months, runs] = await Promise.all([
-      loadTitles(ctx, ['name', 'kind', 'year', 'status', 'rating', 'genres', 'platform', 'runtime_min']),
-      ctx.store.group(D, { ...q, by: 'kind', sum: ['episodes'], avg: ['episodes'] }),
-      ctx.store.group(D, { ...q, by: 'title_id', sum: ['episodes'], avg: ['episodes'] }),
-      ctx.store.count(D, { ...q, where: { ...q.where, rewatch: 1 } }),
-      ctx.store.group(D, { ...q, since: later(since, monthStart), by: 'month' }),
-      ctx.store.runs(D, { ...q, until: end }),
-    ]);
+    if (args.year !== undefined && (args.since || args.until)) throw new ToolError('Pass year, or since/until, not both.');
+    if (args.year !== undefined && (args.year < 1900 || args.year > 2100)) throw new ToolError(`year must be a 4-digit year, got ${args.year}`);
+    const since = args.year ? `${args.year}-01-01` : args.since ? parseDay(args.since, ctx, 'since') : undefined;
+    const until = args.year ? `${args.year}-12-31` : args.until ? parseDay(args.until, ctx, 'until') : undefined;
+    if (since && until && since > until) throw new ToolError(`since (${since}) is after until (${until}).`);
+    const all = await loadTitles(ctx, STAT_FIELDS);
+    const watching = await watchingStats(ctx, { since, until, kind: args.kind, titles: all });
     const titles = args.kind ? all.filter((t) => t.kind === args.kind) : all;
-    const byId = new Map(all.map((t) => [t.id, t]));
 
     const count = (arr, key) => arr.reduce((m, x) => ((m[key(x)] = (m[key(x)] || 0) + 1), m), {});
     const rated = titles.filter((t) => typeof t.rating === 'number');
-    const avg = (xs) => (xs.length ? +(xs.reduce((a, b) => a + b, 0) / xs.length).toFixed(1) : undefined);
-
     const genres = new Map();
     for (const t of titles) {
       for (const g of t.genres || []) {
@@ -1003,41 +1119,26 @@ const stats = defineTool({
     const topGenres = [...genres.values()]
       .sort((a, b) => b.titles - a.titles)
       .slice(0, 10)
-      .map((e) => prune({ genre: e.genre, titles: e.titles, avg_rating: avg(e.ratings) }));
-
-    // Hours: each title's runtime times its movie watches or episodes in the period.
-    let minutes = 0;
-    let unknown = 0;
-    for (const g of byTitle) {
-      const t = byId.get(g.key);
-      if (t?.runtime_min) minutes += t.runtime_min * (t.kind === 'movie' ? g.count : episodesOf(g));
-      else unknown += g.count;
-    }
-    const kindRow = (k) => byKind.find((g) => g.key === k);
-    const watchCount = byKind.reduce((n, g) => n + g.count, 0);
+      .map((e) => prune({ genre: e.genre, titles: e.titles, avg_rating: avg1(e.ratings) }));
+    const byRating = [...genres.values()]
+      .filter((e) => e.ratings.length >= 3)
+      .map((e) => ({ genre: e.genre, avg_rating: avg1(e.ratings), rated: e.ratings.length }))
+      .sort((a, b) => b.avg_rating - a.avg_rating || b.rated - a.rated)
+      .slice(0, 5);
+    const spread = ratingSpread(rated.map((t) => [t.rating, 1]));
 
     return prune({
       period: prune({ since, until }),
       library: { titles: titles.length, by_kind: count(titles, (t) => t.kind), by_status: count(titles, (t) => t.status) },
       ratings: prune({
-        rated: rated.length,
-        average: avg(rated.map((t) => t.rating)),
+        ...spread,
         top_rated: [...rated].sort((a, b) => b.rating - a.rating).slice(0, 10).map(shortRef),
         lowest_rated: rated.length > 10 ? [...rated].sort((a, b) => a.rating - b.rating).slice(0, 5).map(shortRef) : undefined,
       }),
       genres: topGenres,
+      genres_by_rating: byRating,
       platforms: count(titles.filter((t) => t.platform), (t) => t.platform),
-      watching: {
-        watches: watchCount,
-        movies: kindRow('movie')?.count ?? 0,
-        episodes: kindRow('tv') ? episodesOf(kindRow('tv')) : 0,
-        titles: byTitle.length,
-        rewatches,
-        hours_estimate: Math.round(minutes / 6) / 10,
-        watches_without_runtime: unknown,
-        by_month: Object.fromEntries(months.map((g) => [g.key, g.count])),
-        streaks: streaks(runs, end),
-      },
+      watching,
     });
   },
 });

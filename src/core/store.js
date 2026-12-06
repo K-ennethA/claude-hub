@@ -465,10 +465,11 @@ export class Store {
    *   top    only the N biggest groups, by the sum of `rank` (one of the `sum` fields) or else by
    *          count, biggest first: a bounded answer however many groups there are.
    *   days   true: also `days`, how many distinct days the group's records fall on (days logged).
+   *   by: [a, b]  several keys (e.g. ['month', 'title_id']): one row per combination, `key` an array.
    *   by: 'parent.<field>'  group by a field of each record's parent (visits by their place's
    *          cuisine), looked up by primary key in SQL. An array field gives its JSON text as the key.
    */
-  async group(domain, { by, sum = [], avg = [], min = [], max = [], values = [], each, top, rank, days = false, ...q } = {}) {
+  async group(domain, { by, sum = [], avg = [], min = [], max = [], values = [], days = false, each, top, rank, ...q } = {}) {
     const base = this.#query(domain, q);
     const day = `substr(${WHEN}, 1, 10)`;
     const keys = { day, week: `date(${day}, '-6 days', 'weekday 1')`, month: `substr(${WHEN}, 1, 7)`, year: `substr(${WHEN}, 1, 4)` };
@@ -483,11 +484,17 @@ export class Store {
         return `json_extract(e.value, '$.${f}')`;
       };
     }
-    const ofParent = each === undefined && typeof by === 'string' && by.startsWith('parent.') ? by.slice(7) : undefined;
-    if (ofParent !== undefined && (!FIELD_RE.test(ofParent) || COLUMN_FIELDS.has(ofParent))) throw new Error(`bad field name: ${by}`);
-    const key = by === undefined ? "''" : keys[by] ?? (ofParent !== undefined
-      ? `(SELECT json_extract(p.data, '$.${ofParent}') FROM records p WHERE p.domain = records.domain AND p.id = json_extract(records.data, '$.parent'))`
-      : field(by));
+    const keyOf = (b) => {
+      if (b === undefined) return "''";
+      if (keys[b]) return keys[b];
+      const ofParent = each === undefined && typeof b === 'string' && b.startsWith('parent.') ? b.slice(7) : undefined;
+      if (ofParent === undefined) return field(b);
+      if (!FIELD_RE.test(ofParent) || COLUMN_FIELDS.has(ofParent)) throw new Error(`bad field name: ${b}`);
+      return `(SELECT json_extract(p.data, '$.${ofParent}') FROM records p WHERE p.domain = records.domain AND p.id = json_extract(records.data, '$.parent'))`;
+    };
+    const bys = Array.isArray(by) ? by : [by];
+    const key = bys.map((b, i) => `${keyOf(b)} AS k${i || ''}`).join(', ');
+    const groupBy = bys.map((_, i) => `k${i || ''}`).join(', ');
     const cols = ['COUNT(*) AS n'];
     if (days) cols.push(`COUNT(DISTINCT ${day}) AS d`);
     const aggs = [];
@@ -498,19 +505,19 @@ export class Store {
         aggs.push([fn, f]);
       }
     }
-    let order = 'ORDER BY k';
+    let order = `ORDER BY ${groupBy}`;
     const args = [...base.args];
     if (top !== undefined) {
       if (rank !== undefined && !sum.includes(rank)) throw new Error('rank must be one of the sum fields');
-      order = `ORDER BY ${rank === undefined ? 'n' : `a${aggs.findIndex(([fn, f]) => fn === 'sum' && f === rank)}`} DESC, k LIMIT ?`;
+      order = `ORDER BY ${rank === undefined ? 'n' : `a${aggs.findIndex(([fn, f]) => fn === 'sum' && f === rank)}`} DESC, ${groupBy} LIMIT ?`;
       args.push(top);
     }
     const { results } = await this.db
-      .prepare(`SELECT ${key} AS k, ${cols.join(', ')} FROM ${from} GROUP BY k ${order}`)
+      .prepare(`SELECT ${key}, ${cols.join(', ')} FROM ${from} GROUP BY ${groupBy} ${order}`)
       .bind(...args)
       .all();
     return results.map((row) => {
-      const out = { key: row.k, count: row.n };
+      const out = { key: Array.isArray(by) ? bys.map((_, i) => row[`k${i || ''}`]) : row.k, count: row.n };
       if (days) out.days = row.d;
       aggs.forEach(([fn, field], i) => {
         const v = row[`a${i}`];

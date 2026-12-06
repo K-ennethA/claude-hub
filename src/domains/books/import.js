@@ -12,7 +12,8 @@
 //               My Rating 1-5 stars -> 2-10 (0 = not rated). "Title (Series, #2)" -> series.
 //   StoryGraph  Read Status read / currently-reading / to-read / did-not-finish (dropped) / paused
 //               (reading, tagged paused). Star Rating keeps quarter stars (4.25 -> 8.5).
-//               Moods and Tags -> tags (or genres).
+//               Moods -> moods (StoryGraph's own words; any others -> tags), Pace -> pace,
+//               Tags -> tags (or genres).
 import { ToolError, localDate } from '../../core/tools.js';
 import { newId } from '../../core/store.js';
 import { putWithPeople } from '../../core/people.js';
@@ -20,6 +21,7 @@ import { asGenre, genreList } from '../../core/genres.js';
 import { csvDate, csvList, csvInt } from '../../core/csv.js';
 import { titleKey, splitSeriesTitle, seriesChanges } from '../../core/works.js';
 import { normIsbn, checkRating, authorFits, normalized, linkChanges } from './index.js';
+import { moodList, PACES } from './reading.js';
 
 const D = 'books';
 export const BOOK_SOURCES = { goodreads: 'Goodreads', storygraph: 'StoryGraph' };
@@ -93,8 +95,10 @@ function storygraphRow(r) {
   const status = DNF.test(readStatus) ? 'dropped' : STATUS[readStatus] || 'to_read';
   const uid = String(r['ISBN/UID'] || '').trim();
   const isbn = normIsbn(uid);
-  const sorted = sortTags([...csvList(r.Tags), ...csvList(r.Moods)]);
+  const { moods, other } = moodList(csvList(r.Moods));
+  const sorted = sortTags([...csvList(r.Tags), ...other]);
   if (readStatus === 'paused') sorted.tags = [...new Set(['paused', ...sorted.tags])];
+  const pace = String(r.Pace || '').trim().toLowerCase();
   return {
     title, series, series_position: position, status,
     author: String(r.Authors || '').split(/\s*,\s*/)[0],
@@ -105,6 +109,8 @@ function storygraphRow(r) {
     added_date: csvDate(r['Date Added']),
     date: csvDate(r['Last Date Read']),
     times_read: csvInt(r['Read Count']),
+    moods,
+    pace: PACES.includes(pace) ? pace : undefined,
     ...sorted,
   };
 }
@@ -145,6 +151,8 @@ function merge(book, it, today, isNew) {
   if (isNew) b.added_date = it.added_date || today;
   b.genres = genreList([...(b.genres || []), ...it.genres]);
   b.tags = [...new Set([...(b.tags || []), ...it.tags])];
+  if (it.moods?.length) b.moods = [...new Set([...(b.moods || []), ...it.moods])];
+  if (it.pace && !b.pace) b.pace = it.pace;
   return normalized(b);
 }
 
