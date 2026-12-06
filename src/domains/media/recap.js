@@ -2,7 +2,8 @@
 // src/core/recap.js). Totals in SQL: watches per kind (episodes, distinct titles), the most
 // watched titles, genres through each watch's title (counted once per title), titles finished
 // and the best rated of them, rewatches. Then one getMany for the names shown.
-import { plural, tally, listTop } from '../../core/recap.js';
+import { num, plural, tally, listTop } from '../../core/recap.js';
+import { watchingSummary } from './index.js';
 
 const D = 'media';
 
@@ -27,7 +28,7 @@ export async function recap(ctx, p) {
   const s = ctx.store;
   const range = { since: p.since, until: p.until };
   const finishedIn = { finished_date: { gte: p.since, lte: p.until } };
-  const [kinds, kindsBefore, top, genres, finished, best, rewatches] = await Promise.all([
+  const [kinds, kindsBefore, top, genres, finished, best, rewatches, summary] = await Promise.all([
     s.group(D, { type: 'watch', ...range, by: 'kind', sum: ['episodes'], avg: ['episodes'], values: ['parent'] }),
     s.group(D, { type: 'watch', ...p.prev, by: 'kind', sum: ['episodes'], avg: ['episodes'] }),
     s.group(D, { type: 'watch', ...range, by: 'parent', sum: ['episodes'], avg: ['episodes'], top: 3 }),
@@ -35,6 +36,7 @@ export async function recap(ctx, p) {
     s.group(D, { type: 'title', where: finishedIn, by: 'kind' }),
     s.list(D, { type: 'title', where: { ...finishedIn, rating: { exists: true } }, order: { by: 'rating' }, fields: ['name', 'rating'], limit: 3 }),
     s.count(D, { type: 'watch', ...range, where: { rewatch: 1 } }),
+    watchingSummary(ctx, range),
   ]);
   if (!kinds.length && !finished.length) return null;
   const titles = new Map((await s.getMany(D, top.map((g) => g.key), { fields: ['name', 'kind'] })).map((t) => [t.id, t]));
@@ -51,7 +53,7 @@ export async function recap(ctx, p) {
   if (genres.length) highlights.push(`Genres (titles): ${listTop(tally(genres, (r) => r.values.parent.length), 4)}${rewatches ? `; ${plural(rewatches, 'rewatch', 'rewatches')}` : ''}`);
   const prev = watched(kindsBefore, { titles: false });
   return {
-    headline: `${kinds.length ? watched(kinds) : 'no watches logged'}${prev ? ` (${p.prev.label}: ${prev})` : ''}`,
+    headline: `${kinds.length ? watched(kinds) : 'no watches logged'}${summary.hours_estimate ? `, about ${num(summary.hours_estimate)} h` : ''}${prev ? ` (${p.prev.label}: ${prev})` : ''}`,
     highlights,
   };
 }

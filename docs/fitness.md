@@ -18,6 +18,9 @@ Logging
 - "Log my workout: bench 3x8 at 185, rows 3x10 at 135, pull-ups 3 sets of 10."
 - "I ran 5k in 27 minutes this morning, effort 7." / "Climbed with Jordan for an hour."
 - "I weighed 182.4 this morning." / "Log my weight, 82.5 kilos."
+- "Bench: 135x5 warm-up, then 185x8, 185x8, 185x7 at RPE 9, and a drop set of 135x12."
+- "Did push day." (a saved routine, filled in with the weights from last time) / "Save that as push day."
+- "Waist 34, hips 40 this morning." (body measurements, with or without a weigh-in)
 
 Fixing mistakes
 
@@ -34,22 +37,65 @@ Questions
 - "When did I last do squats?" / "How often did I have pizza this month?"
 - "What should I work out today?" / "Plan a 45-minute leg day."
 - "Set my goals: 2,200 calories, 160 g protein, 4 workouts a week, target weight 175."
+- "2,600 calories on weekends." / "I want to lose half a pound a week: how much should I eat?"
+- "What's my real maintenance?" / "When will I reach 175 at this rate?"
+- "How's my bench going this year?" / "How many sets for legs am I doing a week?"
 
 ## Tools
 
 | Tool | What it does |
 |---|---|
 | `fitness_log_meal` | Log foods (`items: [{name, quantity?, calories?, protein_g?, carbs_g?, fat_g?, fiber_g?, sugar_g?, sat_fat_g?, sodium_mg?, grams?, estimated?}]`), `meal` (breakfast/lunch/dinner/snack; inferred from local time if omitted), `date`, `time`, `notes`. Nutrition left out comes from food memory (see below). `place` (`new_place`, `rating`, item `rating`, `with`, `trip`) also logs the restaurant visit in food; `recipe` (`new_recipe`, `rating`, `with`, `trip`) the cook. `trip` puts that visit or cook on a trip or occasion (see `hub_lists`). `repeat` logs an earlier meal again: `"usual"`, `"last"`, a day like `"yesterday"` (with `meal`), or a meal id; `items` adds to it. Returns the entry plus the day's totals and remaining vs goals, and a message saying what came from memory. |
-| `fitness_log_workout` | Log a workout: `kind` (strength, run, walk, hike, cycle, swim, row, hiit, yoga, pilates, mobility, sport, other; synonyms mapped, new kinds kept), `duration_min`, `exercises: [{name, sets?, reps? (number or per-set list), weight?, unit lb/kg, distance?, distance_unit?, duration_min?}]` (strings like `"bench 3x8 at 185"` also work), `distance`, `distance_unit`, `calories_burned`, `effort` 1-10, `muscle_groups`, `date`, `time`, `notes`, `with` (who trained with you, by name: linked to people in the hub, see `hub_people`), `trip` (a trip or occasion it was part of, by name; see `hub_lists`). Returns new PRs (heaviest weight, most bodyweight reps, longest distance), first-time exercises, and 7-day count vs goal. |
-| `fitness_log_weight` | Log a weigh-in: `weight` (number or `"82.5 kg"`), `unit` (lb/lbs/pounds/kg/kilos), `body_fat_pct`, `date`, `time`. Returns change since the previous weigh-in and distance to target. |
-| `fitness_set_goals` | Set daily `calories`, `protein_g`, `carbs_g`, `fat_g`, `fiber_g`, limits on `sugar_g`, `sat_fat_g`, `sodium_mg`, `workouts_per_week`, `target_weight`, `weight_unit` (lb/kg). Only given fields change; `null` clears one. `workouts_per_week` and `target_weight` are also the workout and weight goals of `hub_goals`, which reports their pace next to the others and adds weight milestones; other workout goals there count one kind ("run twice a week") or minutes. |
-| `fitness_get_goals` | Current goals plus the latest weigh-in. |
-| `fitness_day_summary` | One day (default today): per-meal calories/macros with entry ids, totals vs goals, remaining, workouts, calories burned, net, weigh-in. Sugar, saturated fat and sodium appear when they have a goal, or with `micros: true`. |
-| `fitness_stats` | `period` week (7 days) / month (30) / year (365), or `since`/`until` (at most 366 days per call): average daily intake on logged days vs goals, days logged, logging streak, `by_day` (periods up to 31 days, for charts: `[calories, protein_g, carbs_g, fat_g]` per day; days with nothing logged are absent), workouts by kind, minutes, lifting volume, distance, weekly-goal streak, weight trend, PRs set in the period (newest 10; `prs_total` when there are more). `top_foods: true` adds the 8 foods that gave the most calories and the most protein (`{food, calories or protein_g, pct, times}`); `micros: true` averages sugar, saturated fat and sodium. |
-| `fitness_search` | `query`, `type` (meal/workout/weight), `since`, `until`, `meal`, `kind`, `sort`, `limit` (default 20, at most 100). Ignores case, accents and plurals ("squats" finds "back squat", "pho" finds "phở"). Without `since`/`until` it searches the last year, then all history if nothing matched. Answers `total` matches and the first `limit` results, each with `id` and `days_ago`; a meal's `items` are one line ("2 slices pizza, 1 apple") with its `totals` (calories, protein, carbs, fat). |
-| `fitness_suggest_workout` | Read-only data for a recommendation: days since each muscle group and activity, weekly goal progress, consecutive training days, recent workouts, recent working sets per exercise with best weights, PRs from the last 30 days, plus a `guidance` string. Days since each muscle group and activity cover all history. Optional `focus` ("legs", "upper body", "push", "squat") and `lookback_days`. Claude picks the workout. |
-| `fitness_update_entry` | Correct a meal, workout or weigh-in by `id` (or `id: "last"` with optional `type`). Only the given fields change. For one meal item pass `item: {name or index, quantity?, calories?, ...}` (numbers you give are remembered for that food; a new quantity alone rescales); to change several, the full corrected `items` list. |
-| `fitness_delete_entry` | Delete a meal, workout or weigh-in by `id` (or `"last"`). A visit or cook logged with a meal stays in food. |
+| `fitness_log_workout` | Log a workout: `kind` (strength, run, walk, hike, cycle, swim, row, hiit, yoga, pilates, mobility, sport, other; synonyms mapped, new kinds kept), `duration_min`, `exercises: [{name, sets?, reps? (number or per-set list), weight?, unit lb/kg, rpe?, superset?, distance?, distance_unit?, duration_min?}]` (strings like `"bench 3x8 at 185"` also work), `distance`, `distance_unit`, `calories_burned`, `effort` 1-10, `muscle_groups`, `date`, `time`, `notes`, `with` (who trained with you, by name: linked to people in the hub, see `hub_people`), `trip` (a trip or occasion it was part of, by name; see `hub_lists`). `sets` may list each set: `[{reps, weight, type, rpe}]` or strings (`"135x5 warmup"`, `"225x5 rpe 8"`), `type` warmup, working, drop or failure; warm-ups count toward nothing (PRs, volume, sets per muscle). `routine` logs a saved routine by name (`kind` optional), with each lift's sets and weights from the last time it was done; exercises given replace that lift's. `save_routine` saves the exercises as a routine (`save_only: true` saves without logging). Returns the entry (each lift with its `e1rm`; a lift with set details as one line, `"3x8 @ 185 lb, 1x7 @ 185 lb RPE 9, 1x12 @ 135 lb drop (+1 warm-up)"`), new PRs (heaviest weight, best estimated 1RM, most bodyweight reps, longest distance), first-time exercises, `routine`/`routine_saved`, and 7-day count vs goal. |
+| `fitness_log_weight` | Log a weigh-in: `weight` (number or `"82.5 kg"`), `unit` (lb/lbs/pounds/kg/kilos), `body_fat_pct`, `date`, `time`, and body `measurements` (`{waist, hips, chest, neck, shoulders, arm, forearm, thigh, calf}`, numbers or `"86 cm"`; `measure_unit` in or cm, default in for lb users and cm for kg users). `weight` is optional when only measuring. Returns change since the previous weigh-in, distance to target, the `trend` (below), and `measurement` with `measurement_change` (each site since the last measurement). |
+| `fitness_set_goals` | Set daily `calories`, `protein_g`, `carbs_g`, `fat_g`, `fiber_g`, limits on `sugar_g`, `sat_fat_g`, `sodium_mg`, `workouts_per_week`, `target_weight`, `weight_unit` (lb/kg). Only given fields change; `null` clears one. `workouts_per_week` and `target_weight` are also the workout and weight goals of `hub_goals`, which reports their pace next to the others and adds weight milestones; other workout goals there count one kind ("run twice a week") or minutes. `weekly_rate`: weight change wanted per week, negative to lose (`"lose 0.5 lb"` works; at most 1 kg a week), used for the suggested calories in `fitness_stats`. `days` (`"sat"`, `["sat", "sun"]`, `"weekends"`, `"weekdays"`, `"mon-fri"`) makes the nutrition targets given apply on those days only (`by_weekday`; `null` values clear them); summaries, remaining and averages then use each day's own target. |
+| `fitness_get_goals` | Current goals (with `weekly_rate` and `by_weekday`) plus the latest weigh-in and the weight `trend`. |
+| `fitness_day_summary` | One day (default today): per-meal calories/macros with entry ids, totals vs goals (that weekday's own targets when set), remaining, workouts, calories burned, net, weigh-in, measurement. Sugar, saturated fat and sodium appear when they have a goal, or with `micros: true`. |
+| `fitness_stats` | `period` week (7 days) / month (30) / year (365), or `since`/`until` (at most 366 days per call): average daily intake on logged days vs goals, days logged, logging streak, `by_day` (periods up to 31 days, for charts: `[calories, protein_g, carbs_g, fat_g]` per day; days with nothing logged are absent), workouts by kind, minutes, lifting volume, distance, weekly-goal streak, weight trend, PRs set in the period (newest 10; `prs_total` when there are more). `top_foods: true` adds the 8 foods that gave the most calories and the most protein (`{food, calories or protein_g, pct, times}`); `micros: true` averages sugar, saturated fat and sodium. Averages are compared with each day's own target (`goals_by_weekday` lists them). `weight.trend` and `expenditure` are below; `workouts.sets_per_week` is working sets per muscle group per week (an exercise's main group counts 1, the others it trains 0.5); `measurements` gives each site's latest and change. `exercise: "bench"` answers with that lift's progress only (default the last year; see below). |
+| `fitness_search` | `query`, `type` (meal/workout/weight/measurement), `since`, `until`, `meal`, `kind`, `sort`, `limit` (default 20, at most 100). Ignores case, accents and plurals ("squats" finds "back squat", "pho" finds "phở"). Without `since`/`until` it searches the last year, then all history if nothing matched. Answers `total` matches and the first `limit` results, each with `id` and `days_ago`; a meal's `items` are one line ("2 slices pizza, 1 apple") with its `totals` (calories, protein, carbs, fat). |
+| `fitness_suggest_workout` | Read-only data for a recommendation: days since each muscle group and activity, weekly goal progress, consecutive training days, recent workouts, recent working sets per exercise with best weights, PRs from the last 30 days, plus a `guidance` string. Days since each muscle group and activity cover all history. Best weights include `best_e1rm`, and `routines` lists the saved ones (`{name, exercises, last_done}`, least recently done first). Optional `focus` ("legs", "upper body", "push", "squat") and `lookback_days`. Claude picks the workout. |
+| `fitness_update_entry` | Correct a meal, workout, weigh-in or measurement by `id` (or `id: "last"` with optional `type`). Only the given fields change. For one meal item pass `item: {name or index, quantity?, calories?, ...}` (numbers you give are remembered for that food; a new quantity alone rescales); to change several, the full corrected `items` list. A measurement takes `measurements` (`null` removes a site), `measure_unit` and `body_fat_pct`. |
+| `fitness_delete_entry` | Delete a meal, workout, weigh-in or measurement by `id` (or `"last"`), or a saved routine (`type: "routine"`, `id` its name). A visit or cook logged with a meal stays in food. |
+
+### Trend, expenditure and lift progress
+
+Weight trend (`trend` in `fitness_log_weight`, `fitness_get_goals` and `fitness_stats`'s `weight`): an
+exponential moving average of the weigh-ins (alpha 0.1 a day; a gap of n days moves it as n days
+would; same-day weigh-ins averaged), read from the last 63 days only. `per_week` is its change over
+the last 28 days (given from 4 weigh-ins); `eta` is when it reaches `target_weight` at that rate,
+else `eta_note` says why not (no rate yet, not moving toward the target, or over 2 years);
+`reached` once within half a pound (0.25 kg). In stats, `change` is the
+trend's change over the period when the 63 days cover its start.
+
+```jsonc
+"trend": { "weight": 181.7, "date": "2026-11-30", "per_week": -0.1, "to_go": 3.7, "eta": "2027-08-13" }
+```
+
+Expenditure (`fitness_stats`): real maintenance from the 28 days ending yesterday (or `until`):
+average intake on logged days minus the trend's change times 3,500 kcal per lb (7,700 per kg).
+Days with meals logged are taken as complete. `confidence` is high from 24 logged days and 12
+weigh-ins, else medium; under 14 logged days or 6 weigh-ins it answers `needs_more_data` instead.
+`targets` suggests daily calories for the goal's `weekly_rate` and for maintenance (without a
+rate: two rates toward `target_weight`), `too_low` under 1,200 kcal.
+
+```jsonc
+"expenditure": { "since": "2026-11-03", "until": "2026-11-30", "days_logged": 27, "weigh_ins": 12, "calories": 2510,
+                 "avg_intake": 2454, "trend_change": -0.4, "confidence": "high",
+                 "targets": [ { "per_week": -0.5, "calories": 2260 }, { "per_week": 0, "calories": 2510 } ] }
+```
+
+One lift (`fitness_stats {exercise: "bench"}`): one row per session (per week past 60 sessions),
+best working set by estimated 1RM (Epley, sets of 12 reps or fewer), plus `e1rm_change` over the
+period, `best_in_period` and `all_time` from the PR records. A bodyweight lift has columns
+`[date, max_reps, sets]`.
+
+```jsonc
+{ "since": "2026-11-02", "until": "2026-12-01",
+  "exercise": { "name": "bench press", "unit": "lb", "sessions": 1, "per": "session",
+                "columns": ["date", "weight", "reps", "e1rm", "sets", "volume"], "rows": [["2026-11-15", 210, 8, 266, 3, 5040]],
+                "best_in_period": { "date": "2026-11-15", "weight": 210, "reps": 8, "e1rm": 266 },
+                "all_time": { "weight": { "value": 220, "date": "2026-10-26" }, "e1rm": { "value": 294, "date": "2026-10-08" } } } }
+```
 
 Every logging tool also returns a one-line `message` (for example
 `"Logged breakfast: 2 eggs, 1 slice toast (220 kcal, estimated). Today: 220 kcal of 2200 (1980 left), 15 g protein of 150."`),
@@ -186,6 +232,10 @@ vary by iOS version (**verify** whether your version offers a workout-logging ac
   kg users).
 - PRs compare against every earlier logged workout for the same exercise. The hub keeps one `pr` record per exercise and measure (best value, date, workout, and the best it beat), updated when a workout is logged, corrected or deleted; on an existing hub a background backfill builds them from past workouts once. Exercise names are
   matched loosely ("bench" = "Bench Press", "pullups" = "Pull-ups", "squats" = "back squat"), but
-  distinct lifts like "front squat" stay separate.
+  distinct lifts like "front squat" stay separate. Estimated 1RM PRs on an existing hub are built
+  from past workouts by the `fitness-prs-e1rm` backfill, and sets per muscle group by
+  `fitness-workout-sets`.
+- Routines are `routine` records (id `rt_<name>`): a name, a kind and its exercises. Saving
+  one with the same name replaces it. Logging one reads the newest 30 workouts that have its lifts.
 - Corrections keep the entry's id. Use `id: "last"` right after logging, or get ids from
   `fitness_day_summary` / `fitness_search`.

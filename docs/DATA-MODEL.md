@@ -663,6 +663,35 @@ Each phase is shippable on its own and leaves every hub working.
   server's chart guidance already sends Claude to `*_stats`. Quotes are read through `books_list` and written
   through `books_update`, so no other tool was added.
 
+**Phase 7 (fitness): Done.**
+- Weight trend: an exponential moving average of weigh-ins (alpha 0.1 a day, a gap of n days weighted as n days,
+  same-day weigh-ins averaged) from one 63-day window (28 days of rate plus 35 to settle), never the whole log. Its
+  weekly rate and an ETA to `target_weight` are in `fitness_log_weight`, `fitness_get_goals` and the stats weight
+  trend; a period's trend change is given only when the window covers its start.
+- Adaptive expenditure in `fitness_stats`: average intake on logged days over the 28 days ending yesterday (or
+  `until`), minus the trend's change at 3,500 kcal a lb (7,700 a kg). High or medium confidence, or
+  `needs_more_data` under 14 logged days or 6 weigh-ins; suggested calories for the new goal `weekly_rate` (else
+  toward `target_weight`) and for maintenance. Intake reuses the period's daily totals when they cover the window.
+- Targets by weekday: `fitness_set_goals` `days` writes `goals.by_weekday`; day summaries, remaining and stats
+  averages compare each day with its own target.
+- Workouts: exercises keep `sets_detail` (`{reps, weight, type: warmup|working|drop|failure, rpe}`), `rpe` and
+  `superset`; `sets`/`reps`/`weight` describe working sets, so warm-ups count toward no PR, volume or sets. A
+  new `e1rm` PR metric (Epley, sets of 12 reps or fewer). `group_sets` (working sets per muscle group, main group 1,
+  others 0.5) is derived at save time, so weekly sets per muscle are a SQL sum. `fitness_stats` `exercise` gives one
+  lift's progress (`exercise_keys has`, at most 400 workouts, one row a session or a week past 60).
+- `routine` records (catalog, id `rt_<slug>`): saved with `save_routine` (`save_only`), logged with `routine`
+  filled from the newest 30 workouts with those lifts (`exercise_keys hasAny`), listed with last done in
+  `fitness_suggest_workout`, deleted with `fitness_delete_entry` {type: "routine"}.
+- `measurement` records (date, unit in|cm, nine sites, body fat) logged with `fitness_log_weight` `measurements`
+  (weight optional), searchable, editable; latest and change per site in stats.
+- No migration: new record types and fields. Backfills `fitness-workout-sets` (`group_sets` on old
+  workouts, 200 a step) and `fitness-prs-e1rm` (replays workouts; only e1RM records are new). Every new argument and answer has a
+  budget case; the costliest new one is `fitness_stats` (a past month) at 9 queries, 148 rows, 745 tokens.
+- Different from the plan: no new tools and nothing added to the server instructions; routines are listed by
+  `fitness_suggest_workout` rather than a list argument; per-exercise history is an argument on `fitness_stats`
+  rather than `fitness_search`. Not done: the fasting window, measurements on `hub_timeline`, and `hub_goals`'s
+  weight goal still reads the latest weigh-in, not the trend. The monthly report is the recap work.
+
 **Later, opt-in:** photo attachments (R2), live USDA and barcode lookups, sharing between hubs.
 
 ## 7. Tools: more done on the server, not more tools

@@ -1,7 +1,10 @@
 // Fitness in a month or year in review (hub_timeline {recap}; contract in src/core/recap.js).
 // One wave of reads, all totals in SQL: meals (sum and days logged), workouts per kind, the
-// first and last weigh-ins, PRs set, and the goals record. About 20 rows for a year.
-import { convertWeight, convertDistance, round } from './lib.js';
+// first and last weigh-ins, the trend weight at the end (the 9 weeks before it: the EMA needs about
+// 5 to settle, then 4 for the rate), PRs set (e1RM records count with their lift, not again),
+// the best estimated 1RMs, and the goals record. About 60 rows for a year.
+import { convertWeight, convertDistance, round, addDays } from './lib.js';
+import { dailyTrend, trendSummary } from './index.js';
 import { num, plural, before } from '../../core/recap.js';
 
 const D = 'fitness';
@@ -9,9 +12,10 @@ const D = 'fitness';
 export async function recap(ctx, p) {
   const s = ctx.store;
   const range = { since: p.since, until: p.until };
-  const prs = { type: 'pr', ...range, where: { previous: { exists: true } } };
+  const prs = { type: 'pr', ...range, where: { previous: { exists: true }, metric: { ne: 'e1rm' } } };
+  const e1rm = { type: 'pr', ...range, where: { metric: 'e1rm' } };
   const weighIn = { type: 'weight', ...range, fields: ['weight', 'unit'], limit: 1 };
-  const [[meals], [mealsBefore], kinds, [trained], [trainedBefore], [first], [last], lows, prCount, lifts, goals] = await Promise.all([
+  const [[meals], [mealsBefore], kinds, [trained], [trainedBefore], [first], [last], lows, prCount, lifts, oneRm, recent, goals] = await Promise.all([
     s.group(D, { type: 'meal', ...range, sum: ['totals.calories', 'totals.protein_g'], days: true }),
     s.group(D, { type: 'meal', ...p.prev, sum: ['totals.calories'], days: true }),
     s.group(D, { type: 'workout', ...range, by: 'kind', sum: ['duration_min', 'distance_km'], max: ['distance_km'] }),
@@ -22,6 +26,8 @@ export async function recap(ctx, p) {
     s.group(D, { type: 'weight', ...range, by: 'unit', min: ['weight'] }),
     s.count(D, prs),
     s.list(D, { ...prs, where: { ...prs.where, metric: 'weight' }, order: { by: 'cmp' }, fields: ['exercise', 'value', 'unit', 'previous'], limit: 3 }),
+    s.list(D, { ...e1rm, order: { by: 'cmp' }, fields: ['exercise', 'value', 'unit'], limit: 3 }),
+    s.list(D, { type: 'weight', since: addDays(p.until, -62), until: p.until, fields: ['weight', 'unit', 'date', 'when'], order: { by: 'when', desc: false }, limit: 200 }),
     s.get(D, 'goals'),
   ]);
   if (!meals && !trained && !first) return null;
@@ -50,6 +56,8 @@ export async function recap(ctx, p) {
     const dist = (km) => num(convertDistance(km, 'km', dUnit), 1);
     if (far.length) distance = (`Distance: ${far.slice(0, 3).map((k) => `${k.key} ${dist(k.sum.distance_km)} ${dUnit} (longest ${dist(k.max.distance_km)})`).join(', ')}`);
   }
+  const t = recent.length >= 4 ? trendSummary(dailyTrend(recent, wUnit), g, wUnit) : null;
+  const trend = t ? `; trend ${t.weight}${t.per_week !== undefined ? ` (${t.per_week > 0 ? '+' : ''}${t.per_week} a week)` : ''}${t.eta ? `, target around ${t.eta}` : ''}` : '';
   if (first) {
     const w = (r) => round(convertWeight(r.weight, r.unit || wUnit, wUnit), 1);
     const low = Math.min(...lows.map((r) => convertWeight(r.min.weight, r.key || wUnit, wUnit)));
@@ -62,16 +70,17 @@ export async function recap(ctx, p) {
     }
     if (last.id === first.id) {
       parts.push(`weighed in at ${w(last)} ${wUnit}`);
-      if (target) highlights.push(`Weight: ${w(last)} ${wUnit} on ${last.date.slice(0, 10)}${target}`);
+      if (target || trend) highlights.push(`Weight: ${w(last)} ${wUnit} on ${last.date.slice(0, 10)}${target}${trend}`);
     } else {
       parts.push(`weight ${w(first)} → ${w(last)} ${wUnit}`);
-      highlights.push(`Weight: ${w(first)} on ${first.date.slice(0, 10)} → ${w(last)} ${wUnit} on ${last.date.slice(0, 10)} (${change > 0 ? '+' : ''}${change}), lowest ${round(low, 1)}${target}`);
+      highlights.push(`Weight: ${w(first)} on ${first.date.slice(0, 10)} → ${w(last)} ${wUnit} on ${last.date.slice(0, 10)} (${change > 0 ? '+' : ''}${change}), lowest ${round(low, 1)}${target}${trend}`);
     }
   }
+  const oneRmText = oneRm.length ? `best est. 1RM: ${oneRm.map((r) => `${r.exercise} ${num(r.value)} ${r.unit}`).join(', ')}` : '';
   if (prCount) {
     const best = lifts.map((r) => `${r.exercise} ${num(r.value, 1)} ${r.unit}${r.previous !== undefined ? ` (was ${num(r.previous, 1)})` : ''}`).join(', ');
-    highlights.push(`PRs: ${prCount} set${best ? `; heaviest: ${best}` : ''}`);
-  }
+    highlights.push(`PRs: ${prCount} set${best ? `; heaviest: ${best}` : ''}${oneRmText ? `; ${oneRmText}` : ''}`);
+  } else if (oneRmText) highlights.push(oneRmText.replace(/^b/, 'B'));
   if (distance) highlights.push(distance);
   return { headline: parts.join('; '), highlights };
 }
