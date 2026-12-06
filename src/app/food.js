@@ -2,7 +2,11 @@
 // plus your own local spots, and save once. Writes the records food_add_place and food_rate_dish
 // would, so Claude's food tools (search, favorites, food_recommend) see them right away.
 import { esc } from '../html.js';
-import { text, num, ratingSelect, meta, sectionHead } from './shell.js';
+import { text, num, ratingSelect, meta, sectionHead, emptyState } from './shell.js';
+import { rankingView, TIERS } from '../core/ranking.js';
+import { RESTAURANTS } from '../domains/food/ranking.js';
+import { mapLinksHtml } from './map.js';
+import { rankHref } from './rank.js';
 import { fieldKey, chips, rating, pickRow, haveNote, intakePage, summary } from './intake.js';
 import { POPULAR_RESTAURANTS } from '../domains/food/popular.js';
 import { addRestaurants, loadRestaurants, matchRestaurant, BEEN_BEFORE_HUB } from '../domains/food/intake.js';
@@ -92,4 +96,54 @@ export const intake = {
       };
     },
   },
+};
+
+// ---------------------------------------------------------------- /food
+
+// /food: the restaurants: the ranking (places ranked by comparison, with the ones rated by hand
+// between them by rating), places been to but not rated yet, and the want-to-try list. Each has
+// links to open it in a map app; "Rank" opens /places/rank.
+const RANK_FIELDS = ['cuisine', 'address', 'lat', 'lng'];
+const TIER_HEAD = { liked: 'Liked', fine: 'Fine', disliked: "Didn't like" };
+const SHOWN = 100; // rows per tier on the page; the rest are counted
+
+function rankedRow(p) {
+  return `<li><div class="what"><b>#${p.position} ${esc(p.name)}</b> <span class="meta">${esc(p.score)}${p.compared ? '' : ' · rated'}</span>
+<div class="meta">${meta(p.area || p.city, p.cuisine?.[0], p.status === 'closed' && 'closed', p.status === 'avoid' && 'not again')}</div>${mapLinksHtml(p)}</div>
+<div class="acts"><a class="btn" href="${esc(rankHref('food', p.id))}" aria-label="Rank ${esc(p.name)}">Rank</a></div></li>`;
+}
+
+function plainRow(p, button) {
+  return `<li><div class="what"><b>${esc(p.name)}</b><div class="meta">${meta(p.area || p.city, p.cuisine?.[0])}</div>${mapLinksHtml(p)}</div>
+<div class="acts"><a class="btn" href="${esc(rankHref('food', p.id))}" aria-label="${esc(button)}: ${esc(p.name)}">${esc(button)}</a></div></li>`;
+}
+
+export default {
+  title: 'Restaurants',
+  nav: '/places',
+  async render(ctx) {
+    const [view, all] = await Promise.all([
+      rankingView(ctx.store, RESTAURANTS, RANK_FIELDS),
+      loadRestaurants(ctx, ['name', 'area', 'city', 'status', 'wishlist_added', ...RANK_FIELDS]),
+    ]);
+    const want = all.filter((p) => p.status === 'want_to_try').sort((a, b) => String(b.wishlist_added || '').localeCompare(String(a.wishlist_added || '')) || a.name.localeCompare(b.name));
+    const ranked = TIERS.reduce((n, t) => n + view[t].filter((p) => p.compared).length, 0);
+    const scored = TIERS.reduce((n, t) => n + view[t].length, 0);
+    const tiers = TIERS.filter((t) => view[t].length).map((t, i) => {
+      const rows = view[t].slice(0, SHOWN).map(rankedRow).join('');
+      const more = view[t].length > SHOWN ? `<p class="muted">And ${view[t].length - SHOWN} more.</p>` : '';
+      return `<details class="fold"${i === 0 ? ' open' : ''}><summary><span class="h2">${TIER_HEAD[t]}</span><span class="count">${view[t].length}</span></summary><ol class="rows">${rows}</ol>${more}</details>`;
+    });
+    return `<h1>Restaurants</h1>
+<p class="lede">${scored} rated · ${ranked} ranked by comparison · ${want.length} want to try</p>
+<nav class="jump" aria-label="Sections"><a href="#ranking">Ranking</a><a href="#unrated">Not rated</a><a href="#want">Want to try</a><a href="/places/map">Map</a><a href="/food/intake">Quick add</a></nav>
+<section class="card" id="ranking">${sectionHead('Your ranking', { count: scored })}
+<p class="sec-sub">After a visit, tap Rank: say how it was, then a few taps of "which was better?" put it in order, and its score follows from where it lands. Places you only rated sit between them by their rating.</p>
+${tiers.length ? tiers.join('\n') : emptyState('Nothing rated yet', '<p>Rank a place below, or tell Claude <q>dinner at Kin Khao was great, let\'s rank it</q>.</p>')}</section>
+<section class="card" id="unrated">${sectionHead('Been, not rated yet', { count: view.unscored.length })}
+${view.unscored.length ? `<ul class="rows">${view.unscored.slice(0, SHOWN).map((p) => plainRow(p, 'Rank')).join('')}</ul>` : '<p class="muted">Every place you have been to has a rating.</p>'}</section>
+<section class="card" id="want">${sectionHead('Want to try', { count: want.length })}
+${want.length ? `<ul class="rows">${want.slice(0, SHOWN).map((p) => plainRow(p, 'Been? Rank it')).join('')}</ul>` : emptyState('Your list is empty', '<p>Tell Claude <q>I want to try that ramen place downtown</q>.</p>')}</section>`;
+  },
+  actions: {},
 };

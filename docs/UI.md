@@ -1,7 +1,7 @@
 # Page design notes
 
 The owner's pages (`/media`, `/books`, `/kitchen`, `/places`, the quick-add pages `/books/intake`,
-`/media/intake`, `/places/intake` and `/food/intake`, and the import pages `/books/import` and `/media/import`) and the shared pages (`/s/<token>`) are
+`/media/intake`, `/places/intake` and `/food/intake`, `/food`, `/places/rank`, `/places/map`, and the import pages `/books/import` and `/media/import`) and the shared pages (`/s/<token>`) are
 plain server-rendered HTML forms. They are used mostly on a phone, often one-handed in a store.
 
 These notes list the patterns borrowed from well-regarded apps for the same jobs, and why. Only
@@ -100,6 +100,22 @@ Letterboxd:
 - Owner-only things (ratings, notes, people, pantry, deals overview, sharing) are not shown.
 - The owner sees what was changed through each link, with an Undo button per change, under
   Sharing on the kitchen page and on the settings page.
+
+**Ranking by comparison** (`/places/rank`), as in Beli:
+- First "How was it?" with three buttons (liked it, fine, didn't like it, with their score ranges), then
+  "Which was better?" with the two places as two large side-by-side buttons. The one being ranked
+  is on the left with its area, and the other on the right with its score. Below them are "About the same", "Stop
+  here and place it" and "Start over".
+- The search position is in the address (`s`), so reloading or going back shows the same
+  question and writes nothing. Only an answer writes, and only the last one lands the place.
+- The result shows the place's score and rank in its tier with two neighbours above and below, and
+  marks places rated by hand. `/food` lists restaurants by tier with a Rank button on each.
+
+**Map** (`/places/map`):
+- Places grouped by city (else area, state or country), largest groups first, the first three
+  open, with Want to go / Been filters. Each row links "Open in Maps" (Apple) and "Google Maps".
+- No drawn map: tiles and embeds would send the owner's places to a map service as the page
+  opens. Links send nothing until tapped, and `rel="noreferrer"` keeps the hub's address out.
 
 **General mobile**:
 - On phones the page links sit in a bar at the bottom, within thumb reach. On wide screens

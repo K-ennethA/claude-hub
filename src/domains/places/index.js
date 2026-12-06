@@ -9,6 +9,9 @@
 //            rating?, rating_visit?, tags[], notes?, url?, recommended_by?, added_date,
 //            visit_count?, first_visited?, last_visited?, date_estimated? }
 //   visit  (log)     { date, parent (the place id), rating?, notes? }
+// Where it is (phase 8): address?, lat?, lng? (src/core/maps.js), for map links on the pages.
+// Ranked by comparison within its category (src/core/ranking.js): rank_score is then its rating,
+// and hand_rating keeps the rating it had by hand (or from its newest rated visit) for unranking.
 // Running totals: visit_count, first_visited and last_visited on a place are updated in the same
 // write as each visit (and recounted from the place's own visits when one is edited or removed),
 // so no tool reads the visit log to answer "how often" or "when last". `rating` is the owner's
@@ -28,6 +31,8 @@ import { withInput, withPeople, recommendedBy, putWithPeople, newPeople, records
 import { tripInput, onTrip, listInput, onLists, addedTo } from '../../core/lists.js';
 import { toList, union, parseRating, parseDate, rankMatches, pickMatch, matchName, termMatches, nameKey, areaFits, cleanQuery } from '../food/lib.js';
 import { recap } from './recap.js';
+import { parseCoords, withCoords, coordsText, ADDRESS_INPUT, COORDS_INPUT } from '../../core/maps.js';
+import { rankPlace, rerankNote, unrankLink } from '../../core/ranking.js';
 
 export const DOMAIN = 'places';
 export const STATUSES = ['been', 'want_to_go', 'avoid'];
@@ -148,12 +153,12 @@ export function matchPlace(places, name, where = {}) {
 function newPlace(args, ctx, status) {
   const name = String(args.name ?? args.place).trim();
   const cat = args.category !== undefined && args.category !== null && args.category !== '' ? categoryOf(args.category) : categoryFromName(name);
-  return clean({
+  return clean(withCoords({
     id: newId('pc_'), type: 'place', name, category: cat.category,
-    area: args.area, city: args.city, region: args.region, country: countryOf(args.country), status,
+    area: args.area, city: args.city, region: args.region, country: countryOf(args.country), address: args.address, status,
     tags: union(toList(args.tags), cat.tag ? [cat.tag] : []), notes: args.notes, url: args.url,
     recommended_by: args.recommended_by, added_date: localDate(ctx),
-  });
+  }, parseCoords(args.coords) || undefined));
 }
 
 /** Details from args onto a place. overwrite: false only fills blanks (logging a visit); notes: false keeps notes for the visit. */
@@ -164,7 +169,14 @@ function mergeDetails(p, args, { overwrite, notes = true }) {
     if (overwrite || out.category === 'other' || !out.category) out.category = cat.category;
     if (cat.tag) out.tags = union(out.tags, [cat.tag]);
   }
-  for (const k of ['area', 'city', 'region', 'url', 'recommended_by']) if (args[k] && (overwrite || !out[k])) out[k] = args[k];
+  for (const k of ['area', 'city', 'region', 'address', 'url', 'recommended_by']) if (args[k] && (overwrite || !out[k])) out[k] = args[k];
+  if (overwrite && args.address === '') delete out.address;
+  const coords = parseCoords(args.coords);
+  if (coords !== undefined && (overwrite || out.lat === undefined)) {
+    delete out.lat;
+    delete out.lng;
+    if (coords) Object.assign(out, coords);
+  }
   if (args.country && (overwrite || !out.country)) out.country = countryOf(args.country);
   if (args.tags !== undefined) out.tags = union(out.tags, toList(args.tags));
   if (notes && args.notes) {
@@ -182,7 +194,8 @@ function withVisit(p, v) {
   if (newest) out.last_visited = v.date;
   delete out.date_estimated;
   if (v.rating !== undefined && (newest || out.rating === undefined)) {
-    out.rating = v.rating;
+    // A place ranked by comparison keeps its rank as its rating; the visit's is kept for unranking.
+    out[typeof out.rank_score === 'number' ? 'hand_rating' : 'rating'] = v.rating;
     out.rating_visit = v.id;
   }
   return out;
@@ -195,15 +208,51 @@ function recount(p, visits) {
   const dates = visits.map((v) => v.date).sort();
   if (dates.length) Object.assign(out, { visit_count: dates.length, first_visited: dates[0], last_visited: dates.at(-1) });
   if (p.rating_visit) {
-    // The rating came from a visit: follow the newest visit with one, or drop it.
+    // The rating came from a visit: follow the newest visit with one, or drop it (a ranked place: its hand rating).
+    const field = typeof p.rank_score === 'number' ? 'hand_rating' : 'rating';
     const rated = visits.filter((v) => v.rating !== undefined).sort((a, b) => b.date.localeCompare(a.date))[0];
-    if (rated) Object.assign(out, { rating: rated.rating, rating_visit: rated.id });
+    if (rated) Object.assign(out, { [field]: rated.rating, rating_visit: rated.id });
     else {
-      delete out.rating;
+      delete out[field];
       delete out.rating_visit;
     }
   }
   return out;
+}
+
+// ---------------------------------------------------------------- ranking (src/core/ranking.js)
+
+const RANK_PLURAL = { national_park: 'national parks', city: 'cities', beach: 'beaches', cafe: 'cafés', nature: 'nature spots', lodging: 'places to stay', theme_park: 'theme parks', other: 'other places' };
+
+/** A ranked place's record: rank_score is its rating, the rating it had kept as hand_rating; score undefined takes it out. */
+function rankScored(rec, score) {
+  const r = strip(rec);
+  if (score === undefined) {
+    if (typeof r.rank_score === 'number') {
+      if (r.hand_rating !== undefined) r.rating = r.hand_rating;
+      else delete r.rating;
+    }
+    delete r.rank_score;
+    delete r.hand_rating;
+  } else {
+    if (typeof r.rank_score !== 'number' && r.rating !== undefined) r.hand_rating = r.rating;
+    Object.assign(r, { rank_score: score, rating: score });
+  }
+  return prep(r);
+}
+
+/** The ranking of one category: places are ranked with their own kind (museums with museums). */
+export function rankingOf(category) {
+  const c = CATEGORIES.includes(category) ? category : 'other';
+  const words = c.replace(/_/g, ' ');
+  return {
+    domain: DOMAIN,
+    list: { id: `li_rank-${c.replace(/_/g, '-')}`, name: `${words.charAt(0).toUpperCase()}${words.slice(1)} ranking`, description: 'ranked by comparison; places only rated by hand sit between these by rating' },
+    noun: RANK_PLURAL[c] || `${words}s`,
+    where: { category: c, status: { in: ['been', 'avoid'] } },
+    fields: ['city', 'region'],
+    scored: rankScored,
+  };
 }
 
 // ---------------------------------------------------------------- answers
@@ -216,7 +265,10 @@ export const placeRow = (p) => clean({
   visits: p.visit_count, last: p.last_visited, estimated: p.date_estimated || undefined,
 });
 
-const placeView = (p) => clean({ ...placeRow(p), tags: p.tags, recommended_by: p.recommended_by, url: p.url, notes: p.notes });
+const placeView = (p) => clean({
+  ...placeRow(p), ranked: typeof p.rank_score === 'number' || undefined, address: p.address, coords: coordsText(p),
+  tags: p.tags, recommended_by: p.recommended_by, url: p.url, notes: p.notes,
+});
 
 const visitView = (v, people) => clean({ id: v.id, date: v.date, rating: v.rating, with: people?.length ? people : undefined, notes: v.notes });
 
@@ -230,6 +282,8 @@ const LOCATION = {
   city: { type: 'string' },
   region: { type: 'string', description: 'State or province, full name ("Utah")' },
   country: { type: 'string' },
+  address: ADDRESS_INPUT,
+  coords: COORDS_INPUT,
 };
 const CATEGORY = {
   type: 'string',
@@ -286,6 +340,7 @@ const logVisit = defineTool({
       status_change: before !== saved.status && before !== 'new' ? `${before} -> ${saved.status}` : undefined,
       new_people: newPeople(people),
       added_to: addedTo(trip),
+      rank_note: rerankNote(saved, rating, 'places_add'),
     });
   },
 });
@@ -324,7 +379,8 @@ const add = defineTool({
   description:
     'Add a place to the owner\'s lists, or change or delete one (matched by name and location). "I want to go to Zion" (want_to_go), "add the Louvre, been, a 9" (a rating means been), ' +
     '"Sam recommended Point Reyes", "mark Muir Woods as avoid". Not restaurants: food_add_place. A new place defaults to want_to_go unless rated. ' +
-    'Changes merge in (tags add up); rename renames; remove: true deletes the place and its visits. To log going there on a day, use places_log_visit. Returns the place.',
+    'Changes merge in (tags add up); rename renames; remove: true deletes the place and its visits. To log going there on a day, use places_log_visit. Returns the place. ' +
+    'rank ranks it among places of its kind they have been to, by a few "better or worse than X?" questions.',
   input: {
     name: { type: 'string', description: 'Place name, or a place id to change' },
     category: CATEGORY,
@@ -339,53 +395,95 @@ const add = defineTool({
     rename: { type: 'string', description: 'New name' },
     new_place: { type: 'boolean', description: 'true = a new place even if a similar name exists' },
     remove: { type: 'boolean', description: 'Delete the place and its visits' },
+    rank: {
+      type: 'string',
+      enum: ['liked', 'fine', 'disliked', 'none'],
+      description:
+        'Rank it by comparison within its kind (museums with museums): how the owner found it (from a rating: 7+ liked, 4-6.9 fine, below disliked; else ask). The answer asks "better or worse than X?": ask the owner, then call again with rank_step and answer. Its 0-10 score follows from where it lands. none: take it out.',
+    },
+    rank_step: { type: 'string', description: 'The step of the last ranking question' },
+    answer: { type: 'string', enum: ['better', 'worse', 'same', 'stop'], description: 'Better or worse than the place asked about? same: about as good; stop: rank it here now' },
   },
   required: ['name'],
   handler: async (args, ctx) => {
-    const places = await loadPlaces(ctx);
-    if (args.remove) {
-      const { rec } = findPlace(places, args.name, { area: args.area, allowFuzzy: false });
-      if (!rec) throw new ToolError(`No place matching "${args.name}". places_search lists them.`);
-      const visits = await ctx.store.children(DOMAIN, rec.id, { type: 'visit', fields: [], limit: 500 });
-      await ctx.store.commit({ remove: { [DOMAIN]: [rec.id, ...visits.map((v) => v.id)] } });
-      return clean({ removed: placeRow(rec), visits_removed: visits.length || undefined });
-    }
-    const rating = parseRating(args.rating);
-    const found = findPlace(places, args.name, { area: args.area, create: true, newPlace: args.new_place });
-    const created = !found.rec;
-    if (!created && ctx.grant) {
-      // Through a share link, an add only puts the owner's place on the list or trip: its own fields stay theirs.
-      const lists = await onLists(ctx.store, [DOMAIN, found.rec.id], args.list);
-      if (lists.link.length) await putWithPeople(ctx.store, DOMAIN, [], lists);
-      return clean({ place: placeRow(found.rec), added_to: addedTo(lists) });
-    }
-    let place;
-    if (created) place = newPlace(args, ctx, args.status || (rating !== undefined ? 'been' : 'want_to_go'));
-    else {
-      place = mergeDetails(strip(found.rec), args, { overwrite: true });
-      if (args.status) place.status = args.status;
-    }
-    if (args.rename) place.name = args.rename.trim();
-    if (rating !== undefined) {
-      place.rating = rating;
-      delete place.rating_visit;
-      if (place.status === 'want_to_go' && !args.status) place.status = 'been';
-    }
-    const rb = await recommendedBy(ctx.store, [DOMAIN, place.id], args.recommended_by);
-    const lists = await onLists(ctx.store, [DOMAIN, place.id], args.list);
-    const [saved] = await putWithPeople(ctx.store, DOMAIN, [prep(place)], rb, lists);
-    const before = found.rec?.status;
-    return clean({
-      place: placeView(saved),
-      created: created || undefined,
-      updated: !created || undefined,
-      matched_from: !created && found.level < 3 ? args.name : undefined,
-      status_change: before && before !== saved.status ? `${before} -> ${saved.status}` : undefined,
-      new_people: newPeople(rb),
-      added_to: addedTo(lists),
-    });
+    if (args.rank !== undefined || args.rank_step !== undefined || args.answer !== undefined) return rankFromAdd(args, ctx);
+    return addOrChange(args, ctx);
   },
 });
+
+/** places_add with rank: a ranking step, or a start (after adding or changing the place, when asked to). */
+async function rankFromAdd(args, ctx) {
+  if (ctx.grant) throw new ToolError('Ranking is for the owner only.');
+  const name = String(args.name ?? '').trim();
+  const byId = /^pc_\S+$/.test(name) ? await ctx.store.get(DOMAIN, name) : null;
+  const stepping = args.rank_step !== undefined || args.answer !== undefined;
+  let place = byId?.type === 'place' ? byId : null;
+  if (!place) place = findPlace(await loadPlaces(ctx), name, { area: args.area, create: !stepping, newPlace: !stepping && args.new_place }).rec;
+  if (stepping) {
+    if (!place) throw new ToolError(`No place matching "${name}": pass the id from the last ranking answer.`);
+    return rankPlace(ctx, rankingOf(place.category), place, { tier: args.rank, step: args.rank_step, answer: args.answer });
+  }
+  let out = {};
+  const changes = Object.keys(args).filter((k) => !['name', 'area', 'rank', 'new_place'].includes(k) && args[k] !== undefined);
+  const been = args.rank !== 'none' && (!place || place.status === 'want_to_go') && !args.status;
+  if (!place || changes.length || been) {
+    // A new place, other details, or a want-to-go place: saved first (ranking one means they have been).
+    out = await addOrChange({ ...args, rank: undefined, name: place ? place.id : name, new_place: place ? undefined : true, status: been ? 'been' : args.status }, ctx);
+    place = await ctx.store.get(DOMAIN, out.place.id);
+  }
+  return clean({ ...out, ...(await rankPlace(ctx, rankingOf(place.category), place, { tier: args.rank })) });
+}
+
+async function addOrChange(args, ctx) {
+  const places = await loadPlaces(ctx);
+  if (args.remove) {
+    const { rec } = findPlace(places, args.name, { area: args.area, allowFuzzy: false });
+    if (!rec) throw new ToolError(`No place matching "${args.name}". places_search lists them.`);
+    const visits = await ctx.store.children(DOMAIN, rec.id, { type: 'visit', fields: [], limit: 500 });
+    await ctx.store.commit({ remove: { [DOMAIN]: [rec.id, ...visits.map((v) => v.id)] } });
+    return clean({ removed: placeRow(rec), visits_removed: visits.length || undefined });
+  }
+  const rating = parseRating(args.rating);
+  const found = findPlace(places, args.name, { area: args.area, create: true, newPlace: args.new_place });
+  const created = !found.rec;
+  if (!created && ctx.grant) {
+    // Through a share link, an add only puts the owner's place on the list or trip: its own fields stay theirs.
+    const lists = await onLists(ctx.store, [DOMAIN, found.rec.id], args.list);
+    if (lists.link.length) await putWithPeople(ctx.store, DOMAIN, [], lists);
+    return clean({ place: placeRow(found.rec), added_to: addedTo(lists) });
+  }
+  let place;
+  if (created) place = newPlace(args, ctx, args.status || (rating !== undefined ? 'been' : 'want_to_go'));
+  else {
+    place = mergeDetails(strip(found.rec), args, { overwrite: true });
+    if (args.status) place.status = args.status;
+  }
+  if (args.rename) place.name = args.rename.trim();
+  // A rating given by hand replaces a rank from comparisons: the place leaves its ranking and sits in it by that rating.
+  const unranked = rating !== undefined && typeof place.rank_score === 'number' ? found.rec.category : undefined;
+  if (rating !== undefined) {
+    place.rating = rating;
+    delete place.rating_visit;
+    delete place.rank_score;
+    delete place.hand_rating;
+    if (place.status === 'want_to_go' && !args.status) place.status = 'been';
+  }
+  const rb = await recommendedBy(ctx.store, [DOMAIN, place.id], args.recommended_by);
+  const lists = await onLists(ctx.store, [DOMAIN, place.id], args.list);
+  const off = unranked ? { link: [], unlink: [unrankLink(rankingOf(unranked), place.id)] } : undefined;
+  const [saved] = await putWithPeople(ctx.store, DOMAIN, [prep(place)], rb, lists, off);
+  const before = found.rec?.status;
+  return clean({
+    place: placeView(saved),
+    created: created || undefined,
+    updated: !created || undefined,
+    matched_from: !created && found.level < 3 ? args.name : undefined,
+    status_change: before && before !== saved.status ? `${before} -> ${saved.status}` : undefined,
+    new_people: newPeople(rb),
+    added_to: addedTo(lists),
+    unranked: unranked ? 'Out of its ranking: the rating given replaces its rank.' : undefined,
+  });
+}
 
 // ---------------------------------------------------------------- places_search
 
@@ -524,6 +622,9 @@ export async function addPlaces(ctx, items) {
     if (rating !== undefined && rating !== p.rating && p.status !== 'want_to_go') {
       p.rating = rating;
       delete p.rating_visit;
+      // A rating given by hand replaces a rank (its stale list link goes with the next ranking).
+      delete p.rank_score;
+      delete p.hand_rating;
       if (!counted) counts.rated++;
     }
     if (found) p = mergeDetails(p, { category: it.category, area: it.area, city: it.city, region: it.region, country: it.country }, { overwrite: false });

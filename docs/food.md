@@ -24,6 +24,11 @@ Asking
 - "What did I eat this week?" / "Where did we go out in October?"
 - "How do I make my chili?"
 
+Ranking (as in Beli)
+- "Rank Kin Khao, I liked it." Claude asks "better or worse than Lotus Thai (8)?" a few times, then says where it landed: "8.5, #3 of 40 restaurants you liked".
+- "Rank it again, it wasn't as good this time." / "Take Kin Khao out of the ranking."
+- "Add the address of Kin Khao." (Claude fills the address or coordinates from what it knows.)
+
 Sharing and undo
 - "Share our Lisbon trip with Mom, she can suggest places." (`hub_lists` share: her page shows the trip and lets her add places, recommended by her)
 - "Share the date night list with Sam." (view only unless you say she can add)
@@ -54,6 +59,9 @@ Recommendations
 - **Food memory.** What you eat is also remembered for calories: `food` records (one per food; a restaurant dish gets its own), kept by `fitness_log_meal` (see docs/fitness.md). Dishes you keep eating at home without a saved recipe show up in `food_recommend` (cook) as `recipes.from_meals`, with an offer to save them.
 - **Dates** default to today in your time zone (`TIMEZONE`). "today" and "yesterday" are accepted.
 - **Quick add.** `/food/intake` lists about 80 US chains by kind plus rows for your own spots. Been (recently or a while ago, tagged `been before hub`), want to try, a rating and your usual order are saved as `food_add_place` and `food_rate_dish` would (the usual order is a dish with `would_order_again`), in one write. No visit is invented.
+- **Ranking by comparison.** `food_add_place` with `rank` (liked, fine or disliked) asks "better or worse than X?" through `rank_step` and `answer` (better, worse, same, stop) about log2(n) times; each answer is one small call. The place lands in order within its tier (liked 7-10, fine 4-6.9, didn't like 0-3.9) and its `rank_score` becomes its rating, so `food_recommend` and `food_favorites` use it. Places rated by hand are anchors: they keep their rating, and a ranked place gets a score between the anchors around it. A rating given by hand later replaces the rank (`unranked`); a visit rated in another tier keeps it and says so (`rank_note`). `rank: "none"` takes a place out. The order is the "Restaurant ranking" list (`hub_lists`), and each landing is one change `hub_changes` can undo. Ranking is the owner's only: share links cannot rank.
+- **Maps.** `address` and `coords` ("37.78, -122.41") on `food_add_place` and `food_update` (empty clears). `/food` and `/places/map` link each place to Apple Maps and Google Maps. Nothing is sent anywhere until you tap a link, and then only that place.
+- **Pages.** `/food` lists your restaurants by tier with a Rank button each; `/places/rank` ranks one with two big "which was better?" buttons.
 - **Not restaurants.** Parks, hikes, museums, venues and cities are in [places](places.md).
 
 ## Tools
@@ -61,7 +69,7 @@ Recommendations
 | Tool | What it does |
 |---|---|
 | `food_log_visit` | Log a meal at a place (dine-in, takeout or delivery) with dishes, ratings and would-order-again. Creates or dedupes the place and its dishes, and updates the stats. |
-| `food_add_place` | Add or update a place, including want-to-try wishlist entries, status, tags, price level and who recommended it. |
+| `food_add_place` | Add or update a place, including want-to-try wishlist entries, status, tags, price level, address, coordinates and who recommended it. With `rank`, ranks it by comparison: answers `{ rank: { id, place, tier, ask, step, questions_left } }` until it lands with `{ message, ranked: { id, score, tier, position, of }, rescored? }`. |
 | `food_rate_dish` | Rate or re-rate one dish without logging a visit. Use place `"home"` for home food that isn't a saved recipe. |
 | `food_save_recipe` | Save or update a recipe: ingredients, steps, time, servings, tags and source URL. |
 | `food_log_cooked` | Log cooking a recipe at home, with a rating and tweaks. Creates a minimal recipe if it's new. |
@@ -69,7 +77,7 @@ Recommendations
 | `food_favorites` | Your top places, dishes and recipes, optionally by cuisine or area. With `place`, it answers "what do I usually get there?" |
 | `food_history` | Visits and home-cooked meals in a period: a summary first (counts, spend, top places and recipes), then the latest entries as short rows (`limit`, default 30, up to 500; `more` says how many were left out). Defaults to the last 30 days. |
 | `food_get` | Full details of one record: a recipe's steps and last cooks, a place's dishes (top 30, with `dish_count`) and recent visits, a dish's last 10 ratings (with `history_count`). |
-| `food_update` | Rename, or fix the area, cuisine, price, tags, status, a rating, or a visit's date. A rename writes one record; visits and dishes show the new name from then on. |
+| `food_update` | Rename, or fix the area, address, coordinates, cuisine, price, tags, status, a rating, or a visit's date. A rename writes one record; visits and dishes show the new name from then on. |
 | `food_remove` | Delete a record. A place with history, or a recipe with cook logs, needs `cascade: true`. |
 | `food_recommend` | Gathers your taste profile, matching favorites with their go-to dishes ("Khao Soi 9"), your wishlist, recent meals (to avoid repeats) and matching recipes, with what is on sale and what shares ingredients with this week's plan, plus up to 3 dishes you often eat at home with no saved recipe (`from_meals`). Short lists (`limit`, default 5). Claude then makes 3 picks with reasons. |
 

@@ -2,6 +2,7 @@
 // Pure functions except the `resolve*` helpers, which throw ToolError with candidates.
 import { ToolError, localDate } from '../../core/tools.js';
 import { fold } from '../../core/search.js';
+import { coordsText } from '../../core/maps.js';
 
 export const DOMAIN = 'food';
 export const STATUSES = ['visited', 'want_to_try', 'closed', 'avoid'];
@@ -269,6 +270,8 @@ export function summarize(rec) {
     out.avg_rating = mean(rated.map((e) => e.rating));
     out.ratings_count = rated.length;
   }
+  // A place ranked by comparison (src/core/ranking.js): its score from the ranking is its rating.
+  if (rec.type === 'place' && typeof out.rank_score === 'number') out.rating = out.rank_score;
   const again = h.filter((e) => typeof e.again === 'boolean');
   if (rec.type === 'place') {
     const visits = h.filter((e) => e.visit_id);
@@ -337,8 +340,8 @@ function clean(o) {
 
 export function placeView(p) {
   return clean({
-    id: p.id, kind: 'place', name: p.name, area: p.area, city: p.city, address: p.address, cuisine: p.cuisine, price: p.price,
-    status: p.status, rating: p.rating, avg_rating: p.avg_rating, visit_count: p.visit_count, last_visited: p.last_visited,
+    id: p.id, kind: 'place', name: p.name, area: p.area, city: p.city, address: p.address, coords: coordsText(p), cuisine: p.cuisine, price: p.price,
+    status: p.status, rating: p.rating, ranked: typeof p.rank_score === 'number' || undefined, avg_rating: p.avg_rating, visit_count: p.visit_count, last_visited: p.last_visited,
     tags: p.tags, notes: p.notes, recommended_by: p.recommended_by, url: p.url, wishlist_added: p.status === 'want_to_try' ? p.wishlist_added : undefined,
   });
 }

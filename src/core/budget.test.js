@@ -171,6 +171,11 @@ function cases(S) {
     ['food_recommend', { mode: 'cook' }],
     ['food_recommend', { craving: 'noodles' }, 'craving'],
     ['food_recommend', { with_whom: 'Sam', mode: 'eat_out' }, 'with Sam'],
+    ['food_add_place', { name: S.place.name, rank: 'liked' }, 'rank: first question'],
+    ['food_add_place', { name: 'Kin Khao', area: 'Union Square', cuisine: 'thai', rank: 'liked' }, 'new place, rank'],
+    ['food_add_place', { name: S.place.name, rank: 'none' }, 'rank none, not ranked'],
+    ['food_add_place', { name: 'Kin Khao', city: 'San Francisco', address: '55 Cyril Magnin St', coords: '37.7853, -122.4087' }, 'address, coords'],
+    ['food_update', { id: S.place.id, address: '123 Main St', coords: '45.52, -122.68' }, 'address, coords'],
     // places
     ['places_log_visit', { place: S.spot.name, rating: 9, with: ['Sam', 'Riley'] }],
     ['places_log_visit', { place: 'Mount Tamalpais', category: 'hike', city: 'Mill Valley', region: 'California', trip: 'Bay Area weekend' }, 'new place, new trip'],
@@ -179,6 +184,8 @@ function cases(S) {
     ['places_add', { name: 'Great Sand Dunes National Park', category: 'national park', region: 'Colorado', country: 'USA', recommended_by: 'Sam', list: 'Colorado road trip' }],
     ['places_add', { name: S.spotWant.name, rating: 8 }, 'rate a want-to-go'],
     ['places_add', { name: S.spot.name, remove: true }, 'remove the busiest place'],
+    ['places_add', { name: S.spot.name, rank: 'liked' }, 'rank: first question'],
+    ['places_add', { name: 'Zion National Park', region: 'Utah', address: 'Springdale, UT 84767', coords: [37.2982, -113.0263] }, 'address, coords'],
     ['places_search', {}],
     ['places_search', { query: 'museum' }, 'text'],
     ['places_search', { area: 'Portland', status: 'been' }, 'been in Portland'],
@@ -354,5 +361,32 @@ test('reading and watching stats for a recap stay small', { timeout: 60_000 }, a
     assert.ok(row.queries <= maxQ, `${what}: ${row.queries} queries`);
     assert.ok(row.rows <= 300, `${what}: ${row.rows} rows`);
     assert.ok(row.tokens <= TOKENS.big, `${what}: ${row.tokens} tokens`);
+  }
+});
+
+// Ranking by comparison (src/core/ranking.js): every step of a whole conversation, start to landing,
+// is a small write, for the busiest restaurant and place of three years of history.
+test('ranking a restaurant or a place: each step of the conversation stays small', { timeout: 60_000 }, async () => {
+  const { ctx, samples: S } = await historyContext();
+  for (const [tool, name, answer] of [['food_add_place', S.place.name, 'better'], ['food_add_place', S.place.name, 'worse'], ['places_add', S.spot.name, 'better'], ['food_add_place', 'Kin Khao', 'worse']]) {
+    await ctx.undoing(async () => {
+      let args = { name, rank: 'liked' };
+      const steps = [];
+      for (let i = 0; i < 12; i++) {
+        const q0 = ctx.queries();
+        const r0 = ctx.rows();
+        const out = await runTool(TOOLS.get(tool), args, ctx);
+        steps.push({ queries: ctx.queries() - q0, rows: ctx.rows() - r0, tokens: tokens(out) });
+        if (!out.rank) break;
+        args = { name: out.rank.id, rank_step: out.rank.step, answer };
+      }
+      if (process.env.BUDGET_REPORT) console.log(`rank ${name} (${tool}, always ${answer}): ${steps.length} calls`, JSON.stringify(steps));
+      assert.ok(steps.length <= 9, `${name}: ${steps.length} calls`);
+      for (const st of steps) {
+        assert.ok(st.tokens <= TOKENS.write, `${name}: ${st.tokens} tokens`);
+        assert.ok(st.rows <= MAX_ROWS, `${name}: ${st.rows} rows`);
+        assert.ok(st.queries <= MAX_READ_QUERIES, `${name}: ${st.queries} queries`);
+      }
+    });
   }
 });

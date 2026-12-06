@@ -1,5 +1,7 @@
 // The owner's pages for adding and browsing data by hand: /media, /books, /kitchen and /places,
 // and the quick-add pages (/books/intake, /media/intake, /food/intake, /places/intake).
+// /food (restaurants and their ranking), /places/map (everything by city, with map links) and
+// /places/rank (rank a restaurant or place by comparison) sit under the Places tab.
 // Signed in with the same passphrase session as /setup. Every change goes through the same
 // tools Claude uses, so the pages and Claude always see the same data.
 //
@@ -21,7 +23,9 @@ import books, { intake as booksIntake } from './books.js';
 import kitchen from './kitchen.js';
 import { booksImport, mediaImport } from './imports.js';
 import places, { intake as placesIntake } from './places.js';
-import { intake as foodIntake } from './food.js';
+import food, { intake as foodIntake } from './food.js';
+import placesMap from './map.js';
+import rank from './rank.js';
 import { handleShared } from './shared.js';
 
 export const PAGES = {
@@ -29,6 +33,7 @@ export const PAGES = {
   '/books': books, '/books/intake': booksIntake, '/books/import': booksImport,
   '/kitchen': kitchen,
   '/places': places, '/places/intake': placesIntake, '/food/intake': foodIntake,
+  '/food': food, '/places/map': placesMap, '/places/rank': rank,
 };
 
 async function render(page, ctx, url, error, status = 200, flash = '') {

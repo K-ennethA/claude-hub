@@ -7,6 +7,8 @@ import { call, text, num, ratingSelect, hidden, fmtDay, meta, act, sectionHead, 
 import { fieldKey, chips, rating, pickRow, haveNote, intakePage, summary } from './intake.js';
 import { POPULAR_PLACES } from '../domains/places/popular.js';
 import { CATEGORIES, BEEN_BEFORE_HUB, addPlaces, loadPlaces, matchPlace } from '../domains/places/index.js';
+import { mapLinksHtml } from './map.js';
+import { rankHref } from './rank.js';
 
 const LABELS = { national_park: 'National park', theme_park: 'Theme park', cafe: 'Café or tea', bar: 'Bar or brewery', zoo: 'Zoo or aquarium', trail: 'Hike or trail', city: 'City or town', lodging: 'Hotel or campsite', venue: 'Venue (concert, game, show)' };
 export const categoryLabel = (c) => LABELS[c] || (c ? c.charAt(0).toUpperCase() + c.slice(1).replace(/_/g, ' ') : '');
@@ -47,17 +49,21 @@ function addForms(open, today) {
 ${restaurantsNote}</section>`;
 }
 
+// Map links search for the name and where it is (places_search rows carry no address).
+const links = (p) => mapLinksHtml({ name: p.name, city: p.where });
+
 function wantRow(p) {
-  return `<li><div class="what"><b>${esc(p.name)}</b><div class="meta">${meta(lower(p.category), p.where)}</div></div>
+  return `<li><div class="what"><b>${esc(p.name)}</b><div class="meta">${meta(lower(p.category), p.where)}</div>${links(p)}</div>
 <div class="acts"><form class="inline" method="post">${hidden({ action: 'visit', place: p.id })}${ratingSelect('rating', undefined, 'Rate', `Rate ${p.name}`)}<button aria-label="Went to ${esc(p.name)} today">Went today</button></form>
 ${act('remove', { id: p.id }, 'Remove', { cls: 'ghost', label: `Remove ${p.name}`, confirm: `Remove ${p.name} from your places?` })}</div></li>`;
 }
 
 function beenRow(p) {
   const last = p.last && `${p.estimated ? 'around ' : 'last '}${fmtDay(p.last)}`;
-  return `<li><div class="what"><b>${esc(p.name)}</b><div class="meta">${meta(lower(p.category), p.where, p.visits && `${p.visits} visit${p.visits === 1 ? '' : 's'}`, last)}</div></div>
+  return `<li><div class="what"><b>${esc(p.name)}</b><div class="meta">${meta(lower(p.category), p.where, p.visits && `${p.visits} visit${p.visits === 1 ? '' : 's'}`, last)}</div>${links(p)}</div>
 <div class="acts"><form class="inline" method="post">${hidden({ action: 'rate', id: p.id })}${ratingSelect('rating', p.rating, 'Rate', `Rate ${p.name}`)}<button>Save</button></form>
-${act('visit', { place: p.id }, 'Went today', { label: `Went to ${p.name} today` })}</div></li>`;
+${act('visit', { place: p.id }, 'Went today', { label: `Went to ${p.name} today` })}
+<a class="btn" href="${esc(rankHref('places', p.id))}" aria-label="Rank ${esc(p.name)}">Rank</a></div></li>`;
 }
 
 // ---------------------------------------------------------------- /places/intake
@@ -159,7 +165,7 @@ ${sectionHead(title, { count })}
 ${rows.length ? `<ul class="rows">${rows.join('')}</ul>` : empty}</section>`;
     return `<h1>Places</h1>
 <p class="lede">${been.count} been · ${want.count} want to go${kinds.length ? ` · ${esc(kinds.join(', '))}` : ''}</p>
-<nav class="jump" aria-label="Sections"><a href="#want">Want to go</a><a href="#been">Been</a><a href="#add">Add</a></nav>
+<nav class="jump" aria-label="Sections"><a href="#want">Want to go</a><a href="#been">Been</a><a href="#add">Add</a><a href="/food">Restaurants</a><a href="/places/map">Map</a></nav>
 ${addForms(!been.count && !want.count, localDate(ctx))}
 <datalist id="place-names">${names}</datalist>
 ${section('want', 'Want to go', want.count, (want.places || []).map(wantRow), emptyState('Your list is empty', '<p>Add a place above, or <a href="/places/intake">pick from popular destinations</a>.</p>'))}
