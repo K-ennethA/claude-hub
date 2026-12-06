@@ -10,6 +10,8 @@
 //   sale     { store, date, valid_until, count, deals[{item, deal, price?, unit?, until?}], index{key: [i]} }
 //            one per store, written with its deals: the current deals read in one row per store
 //   request  { date, text, from (a share link's name), link_id, status: open|done|dismissed, reply? }
+//   swap     { date (the day it is for), meal?, text, deal?, status: open|done|dismissed } a swap idea
+//            for the plan from Claude (often the weekly deals run): shown with the plan, never applied
 // A plan entry of a saved recipe is also linked to it (`of`, src/core/links.js), across domains:
 // deleting the recipe removes the link, and the kitchen-plan-recipe backfill links older plans.
 //
@@ -23,7 +25,7 @@ import { rankMatches } from '../food/lib.js';
 import { parseIngredient, ingredientKey, pantryCovers, addQuantity, MEALS, weekday } from './lib.js';
 import {
   parsePrice, parseDealLine, dealsFor, dealLabel, currentDeals, recipeKeys, recipeOnSale, sameIngredient, dealKeys, dealMatcher,
-  saleRecord, matcherFromSales, storeKey,
+  saleRecord, matcherFromSales, storeKey, meatKind,
 } from './deals.js';
 import { recap } from './recap.js';
 
@@ -226,9 +228,16 @@ const planMeals = defineTool({
 /** Open requests from people the plan is shared with, newest first. */
 const openRequests = (ctx) => ctx.store.list(D, { type: 'request', where: { status: 'open' }, limit: 30 });
 
+/** Open swap ideas for the days since..until, by day. */
+const openSwaps = (ctx, since, until) =>
+  ctx.store.list(D, { type: 'swap', where: { status: 'open', date: { gte: since, lte: until } }, order: { by: 'date', desc: false }, limit: 30 });
+
+/** "sw_1 Thu 2026-12-11 dinner: Chicken pozole rojo (thighs $2.99/lb at Superior)". */
+const swapLine = (w) => `${w.id} ${weekday(w.date).slice(0, 3)} ${w.date}${w.meal ? ` ${w.meal}` : ''}: ${w.text}${w.deal ? ` (${w.deal})` : ''}`;
+
 /** The meal plan for since..until, as kitchen_meal_plan returns it. Used by the pages too. */
 export async function mealPlanReport(ctx, { since, until }, reads = kitchenReads(ctx)) {
-  const [{ days, plans }, requests] = await Promise.all([weekPlan(ctx, since, until), openRequests(ctx)]);
+  const [{ days, plans }, requests, swaps] = await Promise.all([weekPlan(ctx, since, until), openRequests(ctx), openSwaps(ctx, since, until)]);
   const ids = [...new Set(plans.map((p) => p.recipe_id).filter(Boolean))];
   const recipes = {};
   let shared;
@@ -251,7 +260,12 @@ export async function mealPlanReport(ctx, { since, until }, reads = kitchenReads
     recipes,
     shared_ingredients: shared,
     open_requests: requests.map(requestView),
-    note: requests.length ? 'open_requests come from people the owner shared the plan with: mention them, and resolve them with kitchen_requests once handled.' : undefined,
+    swap_ideas: swaps.map(swapLine),
+    swaps, // for the page (not in the tool's answer)
+    note: [
+      requests.length && 'open_requests come from people the owner shared the plan with: mention them, and resolve them with kitchen_requests once handled.',
+      swaps.length && 'swap_ideas are suggestions only: change the plan only if the owner asks.',
+    ].filter(Boolean).join(' ') || undefined,
   });
 }
 
@@ -265,7 +279,10 @@ const mealPlan = defineTool({
     until: { type: 'string', description: 'Last day. Default 6 days after since.' },
   },
   readOnly: true,
-  handler: async (args, ctx) => mealPlanReport(ctx, range(args, ctx)),
+  handler: async (args, ctx) => {
+    const { swaps, ...report } = await mealPlanReport(ctx, range(args, ctx));
+    return report;
+  },
 });
 
 // ---------------------------------------------------------------- kitchen_groceries
@@ -537,6 +554,22 @@ function filterMatcher(m, pred) {
   return { deals, byKey, stores: dealMatcher(deals).stores };
 }
 
+/**
+ * Standout meat and seafood on their own merit, not only for saved recipes (meat is usually the
+ * dearest part of a meal, so a cheap cut can be worth changing a meal for): per-lb deals, cheapest
+ * first, and the ones priced per item, which have no weight to compare.
+ */
+export function meatDeals(deals, limit = 8) {
+  const meat = deals.deals.filter((d) => d.price && meatKind(d.item));
+  const money = (n) => `$${n.toFixed(2)}`;
+  const perLb = meat.filter((d) => d.unit === 'lb').sort((a, b) => a.price - b.price || a.item.localeCompare(b.item));
+  const each = meat.filter((d) => d.unit !== 'lb').sort((a, b) => a.price - b.price);
+  return {
+    perLb: perLb.slice(0, limit).map((d) => ({ ...d, label: `${d.item}: ${money(d.price)}/lb at ${d.store}, until ${d.valid_until}` })),
+    each: each.slice(0, 5).map((d) => ({ ...d, label: `${d.item}: ${d.deal} at ${d.store}` })),
+  };
+}
+
 /** Current deals matched to recipes and the grocery list, as kitchen_deals returns it. Used by the page too. */
 export async function dealsReport(ctx, args = {}, reads = kitchenReads(ctx)) {
   const limit = args.limit ?? 15;
@@ -562,8 +595,11 @@ export async function dealsReport(ctx, args = {}, reads = kitchenReads(ctx)) {
     const [d] = dealsFor(g.key, deals);
     if (d) groceriesOnSale.push(`${g.name}: ${dealLabel(d)} (${d.item})`);
   }
+  const meat = meatDeals(deals);
   return clean({
     stores: deals.stores,
+    potential_deals: meat.perLb.map((d) => d.label),
+    meat_priced_each: meat.each.length ? meat.each.map((d) => d.label) : undefined,
     query_deals: matching,
     recipes_on_sale: recipesOnSale,
     recipes_on_sale_total: ranked.length > recipesOnSale.length ? ranked.length : undefined,
@@ -577,8 +613,8 @@ const dealsTool = defineTool({
   name: 'kitchen_deals',
   description:
     'This week\'s saved store deals, matched to the owner\'s recipes and grocery list ("what\'s on sale?", "what should we cook with this week\'s deals?", "where is chicken cheapest?"). ' +
-    'Returns which stores have deals and until when, saved recipes ranked by how many ingredients are on sale, grocery items on sale (best deal each), and, with query or store, the matching deals. Lists show the first `limit`, with a *_total when there are more. ' +
-    'Matching is by words, so check the deal text before calling something a match. Deals are saved with kitchen_save_deals. When suggesting meals, also say which ingredients they share with each other so one shop covers several meals.',
+    'Returns which stores have deals and until when, potential_deals (the cheapest meat and seafood per lb, worth planning a meal around; meat_priced_each has no weight to compare), saved recipes ranked by how many ingredients are on sale, grocery items on sale (best deal each), and, with query or store, the matching deals. Lists show the first `limit`, with a *_total when there are more. ' +
+    'Matching is by what each item is, but check the deal text before calling something a match. Deals are saved with kitchen_save_deals. When suggesting meals, also say which ingredients they share with each other so one shop covers several meals.',
   input: {
     query: { type: 'string', description: 'An ingredient or item to look up, e.g. "chicken thighs"' },
     store: { type: 'string', description: 'Only this store' },
@@ -586,6 +622,63 @@ const dealsTool = defineTool({
   },
   readOnly: true,
   handler: async (args, ctx) => dealsReport(ctx, args),
+});
+
+// ---------------------------------------------------------------- swap ideas
+
+const suggestSwaps = defineTool({
+  name: 'kitchen_suggest_swaps',
+  description:
+    'Leave swap ideas on the meal plan for the owner to decide, never applied: a cheaper or better choice for a planned meal ("Mon tortas: use the birria instead of carne asada, flap meat is $12.99/lb") ' +
+    'or a meal for an open day built around a deal ("chicken pozole rojo, thighs $2.99/lb"). They show with the plan (kitchen_meal_plan swap_ideas, the kitchen page). ' +
+    'suggest: [{ day, meal?, text, deal? }] replaces the open ideas (replace: false adds to them). resolve: [{ id, status: done|dismissed }]. Change the plan itself only when the owner asks.',
+  input: {
+    suggest: {
+      type: 'array',
+      items: { type: 'object', properties: { day: { type: 'string' }, meal: { type: 'string' }, text: { type: 'string' }, deal: { type: 'string' } }, required: ['day', 'text'] },
+      description: 'day: YYYY-MM-DD, "today" or a weekday name; text: the idea; deal: the price behind it, e.g. "Superior: $2.99 lb, until 12-08"',
+    },
+    replace: { type: 'boolean', description: 'Remove the open ideas first. Default true.' },
+    resolve: {
+      type: 'array',
+      items: { type: 'object', properties: { id: { type: 'string' }, status: { type: 'string', enum: ['done', 'dismissed'] } }, required: ['id'] },
+      description: 'Ideas taken (done) or turned down (dismissed)',
+    },
+  },
+  handler: async (args, ctx) => {
+    const ideas = (args.suggest || []).map((x, i) => {
+      const text = String(x?.text ?? '').trim().slice(0, 300);
+      if (!text) throw new ToolError(`suggest[${i}]: text is empty`);
+      const meal = x.meal ? MEAL_ALIASES[String(x.meal).toLowerCase()] || String(x.meal).toLowerCase() : undefined;
+      if (meal && !MEALS.includes(meal)) throw new ToolError(`suggest[${i}].meal must be one of ${MEALS.join(', ')}`);
+      return clean({ id: newId('sw_'), type: 'swap', date: planDate(x.day, ctx, `suggest[${i}].day`), meal, text, deal: x.deal ? String(x.deal).trim().slice(0, 160) : undefined, status: 'open' });
+    });
+    if (ideas.length > 20) throw new ToolError('At most 20 swap ideas at a time.');
+    const asked = args.resolve || [];
+    if (!ideas.length && !asked.length) throw new ToolError('Pass suggest (swap ideas) or resolve (ids from kitchen_meal_plan swap_ideas).');
+    const today = localDate(ctx);
+    let removed = 0;
+    if (ideas.length && args.replace !== false) {
+      const open = await ctx.store.list(D, { type: 'swap', where: { status: 'open' }, fields: [], limit: 200 });
+      await ctx.store.removeMany(D, open.map((w) => w.id));
+      removed = open.length;
+    }
+    const found = new Map((await ctx.store.getMany(D, asked.map((r) => String(r?.id ?? '')))).map((r) => [r.id, r]));
+    const resolved = asked.map((r, i) => {
+      const rec = found.get(String(r?.id ?? ''));
+      if (!rec || rec.type !== 'swap') throw new ToolError(`resolve[${i}]: no swap idea with id ${r?.id}`);
+      return mergeRecord(rec, { status: r.status === 'dismissed' ? 'dismissed' : 'done' });
+    });
+    await ctx.store.commit({ put: { [D]: [...ideas, ...resolved] } });
+    const open = await openSwaps(ctx, today, addDays(today, 62));
+    return clean({
+      saved: ideas.length || undefined,
+      replaced: removed || undefined,
+      resolved: resolved.length || undefined,
+      swap_ideas: open.map(swapLine),
+      message: ideas.length ? `Left ${ideas.length} swap idea${ideas.length === 1 ? '' : 's'} on the plan; the plan itself is unchanged.` : undefined,
+    });
+  },
 });
 
 // ---------------------------------------------------------------- requests
@@ -654,6 +747,18 @@ const dealKeysBackfill = {
   },
 };
 
+/** Match keys again on every deal, 200 per step in id order, when the matching rule changes (v2: by what the item is). */
+const dealKeysAgainBackfill = {
+  name: 'kitchen-deal-keys-2',
+  async step({ store }, cursor) {
+    const PAGE = 200;
+    const recs = await store.list(D, { type: 'deal', where: cursor ? { id: { gt: cursor } } : {}, order: { by: 'id', desc: false }, limit: PAGE });
+    const changed = recs.filter((r) => JSON.stringify(r.keys) !== JSON.stringify(dealKeys(r.item)));
+    if (changed.length) await store.putMany(D, changed.map(({ device, created_at, updated_at, ...r }) => ({ ...r, keys: dealKeys(r.item) })));
+    return recs.length < PAGE ? { done: true } : { cursor: recs.at(-1).id };
+  },
+};
+
 /** One sale record per store from its saved deals, one store per step. Rebuilding is idempotent. */
 const saleIndexBackfill = {
   name: 'kitchen-sale-index',
@@ -687,8 +792,9 @@ const planRecipeBackfill = {
 export default {
   name: 'kitchen',
   description:
-    'Cooking at home: a meal plan (kitchen_plan_meals, kitchen_meal_plan), a grocery list from it that skips pantry staples (kitchen_groceries), store deals matched to recipes (kitchen_save_deals, kitchen_deals), and requests from people the plan is shared with (kitchen_requests). Recipes live in food.',
-  tools: [planMeals, mealPlan, groceries, saveDeals, dealsTool, requestsTool],
-  backfills: [dealKeysBackfill, saleIndexBackfill, planRecipeBackfill],
+    'Cooking at home: a meal plan (kitchen_plan_meals, kitchen_meal_plan), a grocery list from it that skips pantry staples (kitchen_groceries), store deals and swap ideas (kitchen_save_deals, kitchen_deals, kitchen_suggest_swaps), and requests from people the plan is shared with (kitchen_requests). Recipes live in food.',
+  tools: [planMeals, mealPlan, groceries, saveDeals, dealsTool, suggestSwaps, requestsTool],
+  // Matching rule v2: new keys on every deal, then every store's sale index rebuilt from them.
+  backfills: [dealKeysBackfill, saleIndexBackfill, planRecipeBackfill, dealKeysAgainBackfill, { ...saleIndexBackfill, name: 'kitchen-sale-index-2' }],
   recap, // a month or year in review (recap.js)
 };

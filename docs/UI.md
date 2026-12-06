@@ -23,6 +23,11 @@ patterns were taken: no names, artwork, colours or layouts were copied.
 - The deal shows on the item it applies to, where the buying decision is made. The tag starts
   with the word "Sale" and shows the store and price, so it does not rely on colour.
 - Each store shows how many deals it has and when the ad ends.
+- "Potential deals" lists the cheapest meat and seafood per pound across stores, whether or
+  not a recipe uses it, since meat is usually the dearest part of a meal. Meat priced per item
+  is listed apart: it has no weight to compare.
+- Swap ideas Claude leaves (`kitchen_suggest_swaps`) sit under the week as "You could swap",
+  each with Done and Dismiss. They never change the plan.
 
 **Meal plan**, as in Plan to Eat, Mealime and Paprika:
 - One row per day, stacked vertically for phone scrolling: a date block on the left, that

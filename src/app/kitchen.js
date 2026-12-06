@@ -34,6 +34,16 @@ function recipeSaleTag(s) {
   return saleTag(`${i > 0 ? m[2].slice(0, i) : m[2]} (${m[1]})`);
 }
 
+/** Swap ideas Claude left on the plan (kitchen_suggest_swaps): the owner takes or dismisses each. */
+function swapsBlock(swaps, back) {
+  if (!swaps?.length) return '';
+  const row = (w) => `<li><div class="what"><b>${esc(fmtDay(w.date))}${w.meal ? ` · ${esc(w.meal)}` : ''}</b><div>${esc(w.text)}</div>${w.deal ? `<div class="meta">${esc(w.deal)}</div>` : ''}</div>
+<div class="acts">${act('swap_resolve', { id: w.id, status: 'done', back }, 'Done', { label: `Mark done: ${w.text}` })}${act('swap_resolve', { id: w.id, status: 'dismissed', back }, 'Dismiss', { cls: 'ghost', label: `Dismiss: ${w.text}` })}</div></li>`;
+  return `<h3 style="margin-top:1.25rem" id="swaps">You could swap</h3>
+<p class="sec-sub">Ideas from Claude, often from this week's deals. Your plan stays as it is unless you change it.</p>
+<ul class="rows">${swaps.map(row).join('')}</ul>`;
+}
+
 function planSection(plan, back, today, recipesById) {
   const from = plan.since;
   const count = plan.days.reduce((n, d) => n + d.meals.length, 0);
@@ -58,6 +68,7 @@ ${meals.length ? `<ul class="meals">${meals.join('')}</ul>` : '<span class="noth
 ${sectionHead(from === today ? 'This week' : 'Meal plan', { side: weeknav })}
 <p class="sec-sub">${esc(shortDay(plan.since))} to ${esc(shortDay(plan.until))} · ${plural(count, 'meal')} planned. Or ask Claude: <q>plan dinners for this week from my favourites</q>.</p>
 <ul class="week">${days.join('')}</ul>
+${swapsBlock(plan.swaps, back)}
 ${count ? `<form method="post" style="margin-top:.75rem">${hidden({ action: 'grocery_from_plan', since: plan.since, until: plan.until, back })}<button class="primary block">Add this week's ingredients to the grocery list</button></form>` : ''}
 </section>`;
 }
@@ -167,12 +178,16 @@ ${emptyState('No store deals saved', '<p>Weekly ads need a browser, so ask Claud
   return `<section class="card" id="deals">
 ${sectionHead('Deals', { count: total })}
 <ul class="rows">${d.stores.map((s) => `<li><div class="what"><b>${esc(s.store)}</b> <span class="meta">${plural(s.deals, 'deal')}</span></div><span class="meta">until ${fmtDay(s.valid_until)}</span></li>`).join('')}</ul>
+${d.potential_deals?.length ? `<h3 style="margin-top:1rem">Potential deals</h3>
+<p class="sec-sub">The cheapest meat and seafood per pound this week, whether or not a recipe uses it: worth planning a meal around.</p>
+<ul class="rows">${d.potential_deals.map((x) => { const i = x.indexOf(': '); return `<li><div class="what"><b>${esc(x.slice(0, i))}</b></div><span class="meta">${esc(x.slice(i + 2))}</span></li>`; }).join('')}</ul>
+${d.meat_priced_each?.length ? `<p class="muted">Priced per item, so not compared by weight: ${d.meat_priced_each.map(esc).join(' · ')}</p>` : ''}` : ''}
 <h3 style="margin-top:1rem">Cook with what's on sale</h3>
 ${recipes.length
     ? `<ul class="rows">${recipes.map((r) => `<li><div class="what"><b>${esc(r.name)}</b><br>${(r.on_sale || []).map(recipeSaleTag).join('')}</div></li>`).join('')}</ul>`
     : emptyState("None of your recipes' ingredients are on sale", '')}
 ${d.shared_ingredients?.length ? `<p class="muted" style="margin-top:.75rem">Shared between them: ${d.shared_ingredients.map(esc).join(' · ')}</p>` : ''}
-<p class="muted" style="margin-top:.5rem">Deals are matched by name, so check the item in the ad before you buy.</p>
+<p class="muted" style="margin-top:.5rem">Deals are matched by what each item is, but check the ad before you buy.</p>
 </section>`;
 }
 
@@ -337,6 +352,10 @@ ${COPY_SCRIPT}`;
     async recipe_remove(form, ctx) {
       await call(ctx, 'food_remove', { id: text(form, 'id'), cascade: true });
       return 'recipes';
+    },
+    async swap_resolve(form, ctx) {
+      await call(ctx, 'kitchen_suggest_swaps', { resolve: [{ id: text(form, 'id'), status: text(form, 'status') === 'dismissed' ? 'dismissed' : 'done' }] });
+      return 'plan';
     },
     async request_resolve(form, ctx) {
       await call(ctx, 'kitchen_requests', { resolve: [{ id: text(form, 'id'), status: text(form, 'status') || 'done', reply: text(form, 'reply') }] });

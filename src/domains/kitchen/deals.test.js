@@ -4,7 +4,7 @@ import { testContext } from '../../testing/sqlite-d1.js';
 import { runTool } from '../../core/tools.js';
 import kitchen from './index.js';
 import food from '../food/index.js';
-import { parsePrice, parseDealLine, dealsFor, dealWords, sameIngredient } from './deals.js';
+import { parsePrice, parseDealLine, dealsFor, dealWords, sameIngredient, meatKind } from './deals.js';
 
 const tools = new Map([...kitchen.tools, ...food.tools].map((t) => [t.name, t]));
 const call = (ctx, n, args = {}) => runTool(tools.get(n), args, ctx);
@@ -112,7 +112,10 @@ test('backfills rebuild deal keys and sale indexes exactly as saving deals write
   assert.equal(sales.length, 2, 'one sale record per store');
   assert.equal(sales.find((s) => s.store === 'vons').count, 3, 'kept deals are indexed with the new ones');
   const deals = saved.filter((r) => r.type === 'deal');
-  assert.ok(deals.every((d) => d.keys.includes(dealWords(d.item).split(' ')[0])));
+  const keysOf = (item) => deals.find((d) => d.item === item).keys;
+  assert.ok(keysOf('Fresh Boneless Skinless Chicken Thighs').includes('chicken thigh') && keysOf('Fresh Boneless Skinless Chicken Thighs').includes('chicken'));
+  assert.ok(keysOf('Yellow Onions 3 lb bag').includes('onion'));
+  assert.ok(keysOf('Rice Krispies').includes('rice krispy') && !keysOf('Rice Krispies').includes('rice'), 'a cereal is not rice');
 
   // An old hub: deals without keys, and no sale records.
   await ctx.store.removeMany('kitchen', sales.map((s) => s.id));
@@ -135,5 +138,81 @@ test('backfills rebuild deal keys and sale indexes exactly as saving deals write
   // Matching from the rebuilt index finds the same deals.
   const d = await call(ctx, 'kitchen_deals', { query: 'chicken thighs' });
   assert.equal(d.query_deals[0].item, 'Fresh Boneless Skinless Chicken Thighs');
-  assert.equal((await call(ctx, 'kitchen_deals', { query: 'rice' })).query_deals[0].item, 'Rice Krispies', 'matching is by words: check the ad text');
+  assert.equal((await call(ctx, 'kitchen_deals', { query: 'rice' })).query_deals, undefined, 'a rice cereal is not rice');
+});
+
+test('deals match what the item is, not any word in it', () => {
+  const deals = [
+    'Beef Tripe or Feet', 'Beef Chuck Tender Steak', 'Clamato Tomato Cocktail', 'Roma Tomatoes', 'Post Honey Bunches of Oats or Pebbles Cereal',
+    'Peeled Sugar Cane', 'Zulka Pure Cane Sugar', 'Nestle Carnation Evaporated Milk', 'Lactaid Milk', 'White Onions', 'White or Red Potatoes',
+    'Chicken Thigh Fillet', 'Chicken Broth', 'Green Giant Corn on Cob', 'Fresh 80% Lean Ground Beef 3 lbs.', 'Brown Rice', 'Long Grain Rice 2 lb',
+  ].map((item) => ({ store: 'S', item, deal: '$1.99 lb', ...parsePrice('$1.99 lb') }));
+  const found = (k) => dealsFor(k, deals).map((d) => d.item);
+  assert.deepEqual(found('beef'), ['Beef Chuck Tender Steak', 'Fresh 80% Lean Ground Beef 3 lbs.'], 'not tripe');
+  assert.deepEqual(found('ground beef'), ['Fresh 80% Lean Ground Beef 3 lbs.']);
+  assert.deepEqual(found('tomato'), ['Roma Tomatoes'], 'not Clamato');
+  assert.deepEqual(found('honey'), [], 'not a cereal');
+  assert.deepEqual(found('oats'), [], 'Honey Bunches of Oats is a cereal');
+  assert.deepEqual(found('sugar'), ['Zulka Pure Cane Sugar'], 'not sugar cane');
+  assert.deepEqual(found('milk'), ['Lactaid Milk'], 'not evaporated milk');
+  assert.deepEqual(found('evaporated milk'), ['Nestle Carnation Evaporated Milk']);
+  assert.deepEqual(found('green onion'), [], 'not white onions');
+  assert.deepEqual(found('red onion'), [], 'not white onions');
+  assert.deepEqual(found('yellow onion'), [], 'not white onions');
+  assert.deepEqual(found('onion'), ['White Onions']);
+  assert.deepEqual(found('red potatoes'), ['White or Red Potatoes']);
+  assert.deepEqual(found('chicken'), ['Chicken Thigh Fillet'], 'not broth');
+  assert.deepEqual(found('corn'), ['Green Giant Corn on Cob']);
+  assert.deepEqual(found('white rice'), ['Long Grain Rice 2 lb'], 'not brown rice');
+  assert.equal(meatKind('Pork Loin Center Cut Chops'), 'pork');
+  assert.equal(meatKind('Whole Clean Tilapia'), 'seafood');
+  assert.equal(meatKind('Beef Tripe or Feet'), undefined);
+  assert.equal(meatKind('Chicken Broth'), undefined);
+});
+
+test('potential deals: meat and seafood by price per lb, on their own merit', async () => {
+  const ctx = testContext();
+  await call(ctx, 'kitchen_save_deals', {
+    store: 'Superior',
+    deals: ['Beef Flap Meat | $12.99 lb', 'Pork Loin Center Cut Chops | $2.99 lb', 'Whole Clean Tilapia | $2.69 lb', 'Beef Tripe or Feet | $2.99 lb',
+      'Chicken Broth | $1.99 ea', 'Superior Ranch Ground Beef 85% | $7.69 ea', 'Navel Oranges | $0.69 lb'],
+  });
+  await call(ctx, 'kitchen_save_deals', { store: 'Albertsons', deals: ['Boneless Skinless Chicken Thighs | $1.99 lb'] });
+  const d = await call(ctx, 'kitchen_deals');
+  assert.deepEqual(d.potential_deals.map((x) => x.split(':')[0]), ['Boneless Skinless Chicken Thighs', 'Whole Clean Tilapia', 'Pork Loin Center Cut Chops', 'Beef Flap Meat'],
+    'cheapest per lb first; no tripe, broth or oranges');
+  assert.match(d.potential_deals[0], /\$1\.99\/lb at Albertsons, until \d{4}-\d{2}-\d{2}/);
+  assert.deepEqual(d.meat_priced_each, ['Superior Ranch Ground Beef 85%: $7.69 ea at Superior']);
+});
+
+test('swap ideas sit on the plan and never change it', async () => {
+  const ctx = testContext(); // 2026-12-01, a Tuesday
+  await call(ctx, 'food_save_recipe', { name: 'Tortas', ingredients: ['bolillo rolls', 'carne asada'] });
+  await call(ctx, 'kitchen_plan_meals', { add: [{ date: 'today', recipe: 'tortas' }] });
+  const before = await call(ctx, 'kitchen_meal_plan');
+
+  const r = await call(ctx, 'kitchen_suggest_swaps', {
+    suggest: [
+      { day: 'today', meal: 'dinner', text: 'Tortas: use leftover birria instead of carne asada', deal: 'flap meat is $12.99 lb at Superior' },
+      { day: 'thursday', text: 'Chicken pozole rojo', deal: 'Superior: thighs $2.99 lb' },
+    ],
+  });
+  assert.equal(r.saved, 2);
+  assert.match(r.message, /plan itself is unchanged/);
+  const plan = await call(ctx, 'kitchen_meal_plan');
+  assert.deepEqual(plan.days, before.days, 'the plan is untouched');
+  assert.equal(plan.swaps, undefined, 'raw records stay out of the answer');
+  assert.equal(plan.swap_ideas.length, 2);
+  assert.match(plan.swap_ideas[1], /^sw_\S+ Thu 2026-12-03: Chicken pozole rojo \(Superior: thighs \$2\.99 lb\)$/);
+  assert.match(plan.note, /suggestions only/);
+
+  // A new set replaces the open ones; resolving takes one off the plan.
+  const again = await call(ctx, 'kitchen_suggest_swaps', { suggest: [{ day: 'friday', text: 'Pork carnitas', deal: 'picnic $2.99 lb' }] });
+  assert.equal(again.replaced, 2);
+  const id = again.swap_ideas[0].split(' ')[0];
+  const done = await call(ctx, 'kitchen_suggest_swaps', { resolve: [{ id, status: 'dismissed' }] });
+  assert.equal(done.resolved, 1);
+  assert.equal(done.swap_ideas, undefined);
+  await assert.rejects(call(ctx, 'kitchen_suggest_swaps', {}), /Pass suggest/);
+  await assert.rejects(call(ctx, 'kitchen_suggest_swaps', { suggest: [{ day: 'today', text: 'x', meal: 'second breakfast' }] }), /meal must be/);
 });

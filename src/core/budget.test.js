@@ -192,6 +192,7 @@ function cases(S) {
     ['kitchen_groceries', { from_plan: true }, 'from_plan'],
     ['kitchen_save_deals', { store: 'Albertsons', deals: dealLines }],
     ['kitchen_deals', {}],
+    ['kitchen_suggest_swaps', { suggest: [{ day: 'today', text: 'Chicken pozole rojo instead', deal: 'thighs $2.99 lb' }, { day: 'friday', meal: 'dinner', text: 'Pork carnitas', deal: 'picnic $2.99 lb' }] }],
     ['kitchen_requests', {}],
     // sessions
     ['sessions_record_event', { session_id: S.session.id, event: 'prompt', machine: 'laptop', cwd: S.session.cwd, prompt: 'keep going on the pathing fix' }],

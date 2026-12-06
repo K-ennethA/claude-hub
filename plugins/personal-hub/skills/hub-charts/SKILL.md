@@ -6,7 +6,7 @@ description: Charts of the user's Claude Hub data, such as calories vs goal, wei
 # Charts from the user's hub
 
 The user's data lives in their Claude Hub, reached through its tools (`fitness_*`, `media_*`,
-`food_*`; the client may show them with a connector prefix). If no hub tools are available, say
+`books_*`, `food_*`; the client may show them with a connector prefix). If no hub tools are available, say
 so in one line: they connect the hub in Claude's connector settings, using the address on their
 hub's `/setup` page.
 
@@ -35,11 +35,16 @@ hub's `/setup` page.
 |---|---|---|---|
 | Calories vs goal | `fitness_stats {since, until}` (up to 31 days; for longer, one call per month and chart the averages) | `nutrition.by_day[date][0]`; goal from `nutrition.goals.calories` | Bars per day, plus a dashed goal line |
 | Protein (or carbs, fat) | Same | `nutrition.by_day[date]` is `[calories, protein_g, carbs_g, fat_g]` | Bars plus a goal line (`protein_g` goal) |
-| Weight trend | `fitness_search {type:"weight", since, limit:100}` | `weight` per date (keep `unit`) | Line, plus a 7-day rolling average line |
+| Weight trend | `fitness_search {type:"weight", since, limit:100}`; `fitness_stats` for `weight.trend` | `weight` per date (keep `unit`) | Line, plus a 7-day rolling average line; say the trend weight, its rate a week and `eta` to target |
 | Workouts per week | `fitness_search {type:"workout", since, limit:100}`, `fitness_get_goals` | Count per ISO week (Mon start), one series per `kind` | Stacked bars, plus a `workouts_per_week` goal line |
 | Training minutes | Same | Sum `duration_min` per week | Bars |
 | Training mix | `fitness_stats {period:"month"}` | `workouts.by_kind` | Horizontal bars |
-| Watching over time | `media_stats {since}` | `watching.by_month` | Bars per month |
+| Sets per muscle group | `fitness_stats {period:"month"}` | `workouts.sets_per_week` | Horizontal bars (working sets a week) |
+| One lift over time | `fitness_stats {exercise:"bench press"}` | `exercise.rows` by `exercise.columns` (date, weight, reps, e1rm, ...) | Line of `e1rm` (estimated 1RM), heaviest weight as a second line |
+| Watching over time | `media_stats {year}` (or `{since}`) | `watching.by_month`, or `watching.hours_by_month` for hours | Bars per month |
+| Ratings given | `media_stats {year}` or `books_stats {year}` | `ratings.histogram` (count per score 0-10) | Bars per score |
+| Reading over time | `books_stats {year}` (or `{since, until}`) | `by_month[]`: `books`, `pages`, `pages_read`, `reading_days` | Bars per month (books or pages read) |
+| Book lengths, genres | `books_stats {year}` | `length.buckets`, `genres` | Horizontal bars |
 | Favourite genres | `media_stats {}` | `genres[]`: `titles` and `avg_rating` | Horizontal bars of titles, average rating in the label |
 | Eating out vs home | `food_history {since, limit:500}` | Count `entries` per week, split by `kind` (visit = out, cooked = home) | Stacked bars |
 | Top places | `food_favorites {kind:"place", limit:10}` | `rating` per place name | Horizontal bars |

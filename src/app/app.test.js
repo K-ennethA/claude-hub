@@ -396,3 +396,29 @@ test('imports: a big export goes in pieces, each inside the query budget, and th
   assert.equal(res.status, 400);
   assert.match(await res.text(), /doesn&#39;t look like|doesn't look like/);
 });
+
+test('kitchen: potential deals and swap ideas, taken or dismissed from the page', async () => {
+  const e = env();
+  const { cookie } = await signIn(e);
+  const { Store } = await import('../core/store.js');
+  const { runTool } = await import('../core/tools.js');
+  const { TOOLS } = await import('../registry.js');
+  const now = () => new Date();
+  const ctx = { store: new Store(e.DB, { device: 'claude', now }), device: 'claude', timeZone: 'America/Los_Angeles', now };
+  const call = (name, args) => runTool(TOOLS.get(name), args, ctx);
+  await call('kitchen_save_deals', { store: 'Superior', deals: ['Pork Loin Center Cut Chops | $2.99 lb', 'Beef Tripe | $1.99 lb', 'Superior Ranch Ground Beef 85% | $7.69 ea'] });
+  await call('kitchen_suggest_swaps', { suggest: [{ day: 'today', meal: 'dinner', text: 'Pork chops with rice instead', deal: 'Superior: $2.99 lb' }] });
+
+  let html = await (await get(e, '/kitchen', cookie)).text();
+  assert.match(html, /Potential deals/);
+  assert.match(html, /<b>Pork Loin Center Cut Chops<\/b>/);
+  assert.doesNotMatch(html, /<b>Beef Tripe<\/b>/, 'offal is not a meat deal');
+  assert.match(html, /Priced per item, so not compared by weight: Superior Ranch Ground Beef 85%/);
+  assert.match(html, /You could swap/);
+  assert.match(html, /Pork chops with rice instead/);
+  const id = /name="action" value="swap_resolve"><input type="hidden" name="id" value="(sw_[^"]+)"/.exec(html)[1];
+  const res = await post(e, '/kitchen', { action: 'swap_resolve', id, status: 'dismissed' }, cookie);
+  assert.equal(res.headers.get('Location'), '/kitchen#plan');
+  html = await (await get(e, '/kitchen', cookie)).text();
+  assert.doesNotMatch(html, /You could swap/);
+});

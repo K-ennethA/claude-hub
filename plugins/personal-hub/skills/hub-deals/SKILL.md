@@ -43,14 +43,23 @@ work from the deals already saved (`kitchen_deals`).
    price. Note the ad's dates if the page shows them.
 5. **Save each store:** `kitchen_save_deals` with `store`, `deals`, and `valid_from` /
    `valid_until` when known. It replaces that store's earlier deals.
-6. **Report briefly:** how many deals per store, then `kitchen_deals` for the best matches.
-   Suggest 2-3 meals from their own recipes that use the most sale items and **share
-   ingredients** (one pack of chicken thighs for two dinners), naming the store and price for
-   each. Offer to plan them (`kitchen_plan_meals`) and add them to the list.
+6. **Look at the deals on their own merit:** `kitchen_deals` lists `potential_deals`, the
+   cheapest meat and seafood per lb across stores. Meat is usually the dearest part of a meal,
+   so a cheap cut can be worth changing a meal for. Skip ones that aren't really a deal.
+   `meat_priced_each` has no weight, so it can't be compared per lb: say so instead of guessing.
+7. **Leave swap ideas, don't change the plan.** Read `kitchen_meal_plan`. Where a sale cut makes
+   a planned meal cheaper, or an open day could use a standout deal (a saved recipe or a simple
+   well-known dish), save the ideas with `kitchen_suggest_swaps`: `{ day, meal, text, deal }`,
+   e.g. `{ day: "thursday", meal: "dinner", text: "Chicken pozole rojo", deal: "Superior: thighs
+   $2.99 lb, until 12-08" }`. They show on the plan for the user to take or dismiss. Change the
+   plan itself (`kitchen_plan_meals`) only when the user asks.
+8. **Report briefly:** deals per store and the ad dates, the best meat deals, the swap ideas
+   you left, and the best matches to their own recipes, naming the store and price for each.
+   Suggest meals that **share ingredients** (one pack of chicken thighs for two dinners).
 
 ## Be careful
 
-- Matches are by words: "rice" can match "Rice Krispies". Check the item text before calling
-  something a deal for a recipe.
+- Matches are by what each item is ("beef" finds Beef Chuck Roast, not Beef Tripe), but it is
+  still word-based: check the item text before calling something a deal for a recipe.
 - Member prices often need the store's free card. Say "member price" when the ad does.
 - Don't sign in, clip coupons or add anything to a cart on the store's site.

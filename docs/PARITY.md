@@ -17,7 +17,7 @@ What we aim to match, and what we don't:
   theirs in the hub's history and undoable.
 - **Live in-workout UI** (rest timers, watch apps): not Claude's medium.
 
-Key: ✅ done · ◐ partly · ✗ missing · P3–P8 planned phase · ⓒ Claude does it · later = opt-in
+Key: ✅ done · ◐ partly · ✗ missing · P7–P8 planned phase · ⓒ Claude does it · later = opt-in
 external data · — not a goal.
 
 Two apps closed in 2026: TV Time (July) and Mealime (October, with no export). That is part of
@@ -30,11 +30,11 @@ why owning your own data matters.
 | Food diary by meal with calorie and macro targets | ✅ |
 | Charts and reports over a period | ✅ `fitness_stats`, hub-charts skill |
 | Logging streaks | ✅ |
-| Photo, voice or description logging | ⓒ Claude estimates; P3 fills from your own memory |
-| Saved and custom foods, "same as yesterday", repeat meals | P3 food memory |
-| Nutrition for common foods without a big database | P3 bundled USDA table (~400 foods) |
-| Micronutrients (sodium, sugar, saturated fat) with targets | P3 (three, from the bundled table); more later |
-| Top contributors: which foods drive calories or protein | P3 |
+| Photo, voice or description logging | ⓒ Claude estimates; ✅ filled from your own food memory |
+| Saved and custom foods, "same as yesterday", repeat meals | ✅ food memory, `fitness_log_meal` `repeat` |
+| Nutrition for common foods without a big database | ✅ bundled USDA table (~390 foods, 196 checked against FDC) |
+| Micronutrients (sodium, sugar, saturated fat) with targets | ✅ three (`fitness_stats` `micros`); more later |
+| Top contributors: which foods drive calories or protein | ✅ `fitness_stats` `top_foods` |
 | **Adaptive TDEE**: real maintenance from intake plus trend weight | ✅ `fitness_stats` `expenditure`, with confidence |
 | Weekly target suggestions for cut, bulk or maintain at a chosen rate | ✅ `weekly_rate` goal, suggested calories in stats |
 | Different targets by weekday (training and rest days) | ✅ `fitness_set_goals` `days` |
@@ -67,20 +67,20 @@ why owning your own data matters.
 | Change over a period | ✅ |
 | **Trend weight** (moving average that hides daily swings) | ✅ EMA, weekly rate |
 | Goal ETA: when you'll reach it at the current rate | ✅ |
-| Milestones along the way | P5 goals |
+| Milestones along the way | ✅ `hub_goals` |
 
 ## Books (Goodreads, StoryGraph, Literal, Fable)
 
 | Feature | Hub |
 |---|---|
-| Shelves: to read, reading, finished, did not finish | ✅ (`dropped`); P4 keeps the page reached |
+| Shelves: to read, reading, finished, did not finish | ✅ (`dropped`, keeping the page reached) |
 | Page progress | ✅, kept as a dated reading log (P7) |
-| Ratings with halves or quarters | ✅ 0–10 (P4 keeps one decimal everywhere) |
-| Filter by genre, author, rating, text | P4 |
-| Recommendations with mood, pace and length | ✅; P4 one taste profile with shows and movies; P7 StoryGraph moods and pace on books |
-| Yearly goal by books or pages, with "ahead/behind" pace | P5 |
-| Custom lists, ranked | P5 |
-| Import from Goodreads and StoryGraph (custom shelves become tags) | P4 |
+| Ratings with halves or quarters | ✅ 0–10 with one decimal |
+| Filter by genre, author, rating, text | ✅ `books_list` |
+| Recommendations with mood, pace and length | ✅ one taste profile with shows and movies; StoryGraph moods and pace on books |
+| Yearly goal by books or pages, with "ahead/behind" pace | ✅ `hub_goals` |
+| Custom lists, ranked | ✅ `hub_lists` |
+| Import from Goodreads and StoryGraph (custom shelves become tags) | ✅ `/books/import` |
 | Stats: pages per year or month, by genre, length, mood, pace; fiction vs non-fiction; ratings spread; top authors | ✅ `books_stats` |
 | Year in review | ✅ `hub_timeline {recap: "2026"}` across every area; `books_stats` (`year`) |
 | Quotes and highlights | ✅ `books_update` (`quote`), `books_list` (`quotes`) |
@@ -96,11 +96,11 @@ why owning your own data matters.
 | Diary with dates, rewatch flag, notes, tags | ✅ |
 | Show progress, next episode, watching / paused / dropped / finished | ✅ |
 | Ratings per watch and per title | ✅ |
-| Filter by genre, platform, rating | ✅ search, watchlist, recommend; P4 adds history |
+| Filter by genre, platform, rating | ✅ search, watchlist, recommend, history |
 | Recommendations with "why this" | ✅ ⓒ |
-| Read-before-you-watch, the movie of the book you loved | P4 |
-| Import from Letterboxd (diary, rewatches, tags, ratings) | P4 |
-| Custom lists, ranked | P5 |
+| Read-before-you-watch, the movie of the book you loved | ✅ adaptations linked to books |
+| Import from Letterboxd (diary, rewatches, tags, ratings) | ✅ `/media/import` |
+| Custom lists, ranked | ✅ `hub_lists` |
 | Stats: hours watched, ratings spread, by year or month, top genres, most rewatched | ✅ `media_stats` (`year`, `hours_by_month`) |
 | Year in review | ✅ `hub_timeline {recap: "2026"}` across every area; `media_stats` (`year`) |
 | Calendar of upcoming episodes, new-season alerts | later (TMDB), or ⓒ on request via web search |
@@ -115,7 +115,7 @@ why owning your own data matters.
 |---|---|
 | Been and want-to-try lists | ✅ |
 | Notes and favourite dishes, "what do I get here" | ✅ |
-| Tags and occasions | ✅ tags; P5 occasions and trips |
+| Tags and occasions | ✅ tags, occasions and trips |
 | Who you went with | ✅ P2 |
 | Personal recommendations by cuisine, price, area | ✅ |
 | Natural-language search over your own places | ✅ ⓒ |
@@ -148,11 +148,12 @@ why owning your own data matters.
 | Meal-plan calendar | ✅ |
 | Grocery list from the plan, merged, pantry staples skipped | ✅ |
 | Aisle-sorted list, shared live with the household | ✅ `/kitchen`, share links; what they changed is listed and undoable |
-| Weekly ads matched to the list and recipes | ✅ |
+| Weekly ads matched to the list and recipes | ✅ by what each item is, not any word in it |
+| Standout meat and seafood deals, swap ideas on the plan | ✅ `kitchen_deals` `potential_deals`, `kitchen_suggest_swaps` (never applied) |
 | Recipe scaling | ◐ servings stored; ⓒ scales on request; P8 scale in the plan and list |
 | **Pantry with quantities and expiry**, back on the list when out | P8 |
 | Reusable menus ("our usual week") | P8 |
-| Nutrition per serving from ingredients | P8 (P3's food table) |
+| Nutrition per serving from ingredients | P8 (the food table) |
 | Diet, allergy and dislike preferences used in plans | P8 |
 | Item prices and a grocery budget | P8 (small) |
 | Cook mode with steps and timers | ⓒ step by step in chat; a page later |
