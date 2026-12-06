@@ -210,7 +210,7 @@ test('settings: make links to anything, see what was changed through them, undo,
   let res = await handleSetup(new Request(`${ORIGIN}/setup`, { headers: { Cookie: cookie } }), e);
   assert.equal(res.headers.get('X-Frame-Options'), 'DENY');
   let html = await res.text();
-  assert.match(html, /Mom<\/b>: Comfort movies \(list\)/);
+  assert.match(html, /Mom<\/b><div class="meta">Comfort movies \(list\) · can edit/);
   assert.match(html, /Lisbon trip \(trip\)<\/option>/);
   assert.match(html, /What they changed lately \(1\)/);
   assert.ok(html.includes('Dune'));
@@ -231,4 +231,34 @@ test('settings: make links to anything, see what was changed through them, undo,
   const id = /value="share_revoke"><input type="hidden" name="id" value="([^"]+)"><button aria-label="Revoke the link for Priya"/.exec(html)[1];
   assert.equal((await setup({ action: 'share_revoke', id })).status, 303);
   assert.equal((await get(e, made)).status, 404);
+});
+
+test('an add naming something the owner has only puts it on the list or trip: its fields stay theirs', async () => {
+  const { e, owner, call, links } = await hub();
+  await call('books_add', { title: 'Dune', author: 'Frank Herbert', status: 'finished', rating: 9, recommended_by: 'Zelda' });
+  const snapshot = async () => {
+    const [secret] = await owner.store.list('food', { type: 'place', where: { name: 'Secret Spot' } });
+    const [dune] = await owner.store.list('books', { type: 'book', where: { title: 'Dune' } });
+    const [priv] = await owner.store.list('media', { type: 'title', where: { name: 'Private Movie' } });
+    const recs = owner.store.db.db.prepare("SELECT from_id, to_id FROM links WHERE rel = 'recommended_by' ORDER BY from_id").all().map((r) => ({ ...r }));
+    return { secret: { notes: secret.notes, status: secret.status }, dune: { status: dune.status, rating: dune.rating }, priv: { status: priv.status, rating: priv.rating }, recs };
+  };
+  const before = await snapshot();
+  // Through the list's edit link: an existing movie, book and restaurant go on the list, unchanged.
+  for (const [kind, name] of [['movie', 'Private Movie'], ['book', 'Dune'], ['place', 'Secret Spot']]) {
+    assert.equal((await post(e, links.list.edit, { action: 'add', name, kind })).status, 303, name);
+  }
+  // Through the trip's edit link and the watchlist's: the same.
+  assert.equal((await post(e, links.trip.edit, { action: 'add', name: 'Secret Spot', kind: 'place' })).status, 303);
+  assert.equal((await post(e, links.watchlist.edit, { action: 'add', title: 'Private Movie', kind: 'movie' })).status, 303);
+  assert.deepEqual(await snapshot(), before, 'ratings, notes, status and who recommended them are unchanged');
+  const list = await call('hub_lists', { name: 'Comfort movies' });
+  assert.ok(['Private Movie', 'Dune', 'Secret Spot'].every((n) => list.items.some((l) => l.includes(n))), 'all three are on the list');
+  // A new name is still added, recommended by the guest; a place to go goes to places.
+  assert.equal((await post(e, links.trip.edit, { action: 'add', name: 'Belem Tower', kind: 'spot' })).status, 303);
+  const [tower] = await owner.store.list('places', { type: 'place' });
+  assert.equal(tower.name, 'Belem Tower');
+  assert.equal(tower.category, 'landmark');
+  assert.ok(owner.store.db.db.prepare("SELECT 1 FROM links WHERE rel = 'recommended_by' AND from_id = ?").get(tower.id), 'recommended by Mom');
+  assert.ok(owner.store.db.db.prepare("SELECT 1 FROM links WHERE rel = 'part_of' AND from_id = ?").get(tower.id), 'on the trip');
 });

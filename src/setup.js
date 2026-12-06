@@ -120,20 +120,21 @@ function shareChoices(groups) {
 async function sharingSection(env, origin, made) {
   const ctx = await toolContext(env, 'web');
   const [{ grants, history, targets }, groups] = await Promise.all([grantsWithHistory(ctx), loadGroups(ctx.store)]);
-  const row = (g) => `<li><b>${esc(g.name)}</b>: ${esc(grantWhat(g, targets))} <span class="muted">(${esc(grantMeta(g))})</span>
-<form class="inline" method="post" action="/setup" onsubmit="return confirm('Revoke this link? It stops working right away.')"><input type="hidden" name="action" value="share_revoke"><input type="hidden" name="id" value="${esc(g.id)}"><button aria-label="Revoke the link for ${esc(g.name)}">Revoke</button></form>
-${historyHtml(history.get(`grant:${g.id}`))}</li>`;
+  const row = (g) => `<li><div class="what"><b>${esc(g.name)}</b><div class="meta">${esc(grantWhat(g, targets))} · ${esc(grantMeta(g))}</div>
+${historyHtml(history.get(`grant:${g.id}`))}</div>
+<form class="inline" method="post" action="/setup" onsubmit="return confirm('Revoke this link? It stops working right away.')"><input type="hidden" name="action" value="share_revoke"><input type="hidden" name="id" value="${esc(g.id)}"><button aria-label="Revoke the link for ${esc(g.name)}">Revoke</button></form></li>`;
   return `<h2 id="sharing">5. Share links</h2>
 <p class="muted">A private link shows one thing (the meal plan and grocery list, the watchlist, the reading list, one list or one trip) to someone without an account, and nothing else in your hub. An edit link lets them add to it; what they change is listed under the link, with Undo. Claude can make them too: "share my comfort movies list with Mom".</p>
 ${made ? `<div class="box ok"><p><b>Link for ${esc(made.grant.name)}</b>: they can ${esc(grantPowers(made.grant))}. Copy it now: it is shown only once.</p>${copyField('share-url', `${origin}/s/${made.token}`)}</div>` : ''}
-${grants.length ? `<ul>${grants.map(row).join('')}</ul>` : '<p class="muted">No share links.</p>'}
-<form method="post" action="/setup">
+${grants.length ? `<div class="box"><ul class="rows">${grants.map(row).join('')}</ul></div>` : '<p class="muted">No share links.</p>'}
+<form method="post" action="/setup" class="box">
+  <h3 style="font-size:1rem;margin:.75rem 0 .5rem">New link</h3>
   <input type="hidden" name="action" value="share_create">
   <label for="sh-what">Share</label>
   <select id="sh-what" name="what">${shareChoices(groups).map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('')}</select>
   <label for="sh-name">With</label>
   <input type="text" id="sh-name" name="name" maxlength="40" required placeholder="Mom">
-  <p><label><input type="checkbox" name="can_edit" value="1"> They can add to it</label></p>
+  <label class="check"><input type="checkbox" name="can_edit" value="1"> They can add to it</label>
   <button>Make a link</button>
 </form>`;
 }

@@ -306,6 +306,12 @@ const addTitle = defineTool({
       return prune({ action: 'created', title: view(saved), new_people: newPeople(rb), added_to: addedTo(lists) });
     }
 
+    if (ctx.grant) {
+      // Through a share link, an add only puts the owner's title on the list: its own fields stay theirs.
+      const lists = await onLists(ctx.store, [D, existing.id], args.list);
+      if (lists.link.length) await putWithPeople(ctx.store, D, [], lists);
+      return prune({ action: 'unchanged', title: view(existing), added_to: addedTo(lists) });
+    }
     const changes = fillChanges(existing, meta);
     let note;
     if (args.status && args.status !== existing.status) {

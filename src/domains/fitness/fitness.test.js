@@ -511,3 +511,14 @@ test('search: last year by default, all history when nothing matched there', asy
   assert.deepEqual([cake.total, cake.since, cake.results[0].date], [1, undefined, '2024-05-01']);
   assert.equal((await run('fitness_search', { query: 'pizza', since: '2024-01-01' }, ctx)).total, 2);
 });
+
+test('log_meal: trip puts the restaurant visit or home cook on the trip, in the same write', async () => {
+  const ctx = testContext();
+  const dinner = await run('fitness_log_meal', { meal: 'dinner', place: 'Ichiran', new_place: true, trip: 'Tokyo trip', items: [{ name: 'tonkotsu ramen', calories: 700, estimated: true }] }, ctx);
+  assert.deepEqual(dinner.added_to, ['Tokyo trip (new trip)']);
+  const onTrip = ctx.store.db.db.prepare("SELECT from_domain, from_id FROM links WHERE rel = 'part_of'").all().map((r) => ({ ...r }));
+  assert.deepEqual(onTrip, [{ from_domain: 'food', from_id: dinner.visit.id }], 'the visit is on the trip, not the meal as well');
+  const cake = await run('fitness_log_meal', { meal: 'dessert', recipe: 'Birthday cake', new_recipe: true, trip: 'Tokyo trip', items: [{ name: 'birthday cake', calories: 400, estimated: true }] }, ctx);
+  assert.deepEqual(cake.added_to, ['Tokyo trip']);
+  await assert.rejects(run('fitness_log_meal', { trip: 'Tokyo trip', items: [{ name: 'apple' }] }, ctx), /trip go with place or recipe/);
+});

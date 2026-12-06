@@ -6,8 +6,10 @@
 // link gets the natural changes for its scope, made through the same tools Claude uses:
 //   watchlist  add a title (recommended by them); mark one watched
 //   reading    add a book (recommended by them)
-//   list       add a title, book, place or recipe to it
-//   trip       suggest a place for it
+//   list       add a title, book, restaurant, place to go or recipe to it
+//   trip       suggest a restaurant or a place to go for it
+// An add that names something the owner already has only puts it on the list or trip: the add
+// tools leave an existing record's own fields alone when called through a share link (ctx.grant).
 // Each action checks that what it changes is in the scope; a list or trip comes from the grant.
 import { esc } from '../html.js';
 import { LISTS } from '../core/lists.js';
@@ -97,7 +99,11 @@ ${books.length ? `<ul class="rows">${books.map(row).join('')}</ul>${more(books.l
 // ---------------------------------------------------------------- one list
 
 const KIND_LABEL = { title: (r) => (r.kind === 'tv' ? 'Show' : 'Movie'), book: () => 'Book', place: () => 'Place', recipe: () => 'Recipe', dish: () => 'Dish' };
-const ADD_KINDS = { movie: 'Movie', tv: 'Show', book: 'Book', place: 'Place', recipe: 'Recipe' };
+const ADD_KINDS = { movie: 'Movie', tv: 'Show', book: 'Book', place: 'Restaurant', spot: 'Place to go', recipe: 'Recipe' };
+
+/** Adds a restaurant (food) or a place to go (places) to a list or trip, recommended by the guest. */
+const addPlace = (ctx, grant, kind, name, to) =>
+  call(ctx, kind === 'spot' ? 'places_add' : 'food_add_place', { name, list: to, recommended_by: grant.name });
 const kindOf = (r) => (r.type === 'title' ? (r.kind === 'tv' ? 'tv' : 'movie') : r.type);
 
 /** A list or trip record from the grant's target, or null (deleted, or not that kind). */
@@ -130,7 +136,7 @@ ${items.length ? `<ul class="rows">${items.map(row).join('')}</ul>${more(items.l
         const to = [g.id];
         if (kind === 'movie' || kind === 'tv') await call(ctx, 'media_add_title', { title: name, kind, list: to, recommended_by: grant.name });
         else if (kind === 'book') await call(ctx, 'books_add', { title: name, list: to, recommended_by: grant.name });
-        else if (kind === 'place') await call(ctx, 'food_add_place', { name, list: to, recommended_by: grant.name });
+        else if (kind === 'place' || kind === 'spot') await addPlace(ctx, grant, kind, name, to);
         else await call(ctx, 'food_save_recipe', { name, list: to });
         return 'list';
       },
@@ -159,7 +165,8 @@ const trip = {
 ${days.size ? `<ul class="rows">${[...days].map(([d, lines]) => `<li><div class="what"><b>${fmtDay(d)}</b><div>${lines.map(esc).join('<br>')}</div></div></li>`).join('')}</ul>` : '<p class="muted">Nothing logged on it yet.</p>'}</section>
 <section class="card" id="list"><div class="sec-head"><h2>For the ${esc(g.type)} <span class="count">${things.length}</span></h2></div>
 ${grant.can_edit ? `<form class="addbar" method="post" style="margin-bottom:.75rem">${hidden({ action: 'add' })}
-<input name="name" placeholder="Suggest a place to eat" maxlength="200" required aria-label="Place"><button class="primary">Suggest</button></form>` : ''}
+<input name="name" placeholder="Suggest a place" maxlength="200" required aria-label="Place">
+<select class="small" name="kind" aria-label="What it is"><option value="place">To eat</option><option value="spot">To go</option></select><button class="primary">Suggest</button></form>` : ''}
 ${things.length ? `<ul class="rows">${things.map(thing).join('')}</ul>` : emptyState('No places or plans on it yet', '')}${more(on.length)}</section>`, error, status);
   },
   actions: {
@@ -167,7 +174,7 @@ ${things.length ? `<ul class="rows">${things.map(thing).join('')}</ul>` : emptyS
       async run(form, ctx, grant, g) {
         const name = capped(form, 'name', 200);
         if (!name) throw new GuestError('Type the name of a place.');
-        await call(ctx, 'food_add_place', { name, list: [g.id], recommended_by: grant.name });
+        await addPlace(ctx, grant, form.get('kind') === 'spot' ? 'spot' : 'place', name, [g.id]);
         return 'list';
       },
     },

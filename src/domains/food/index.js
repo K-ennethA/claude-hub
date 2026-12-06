@@ -354,6 +354,12 @@ const addPlace = defineTool({
     let place;
     let created = false;
     const prev = found.rec?.status;
+    if (found.rec && ctx.grant) {
+      // Through a share link, an add only puts the owner's place on the list or trip: its own fields stay theirs.
+      const lists = await onLists(ctx.store, [DOMAIN, found.rec.id], args.list);
+      if (lists.link.length) await putWithPeople(ctx.store, DOMAIN, [], lists);
+      return clean({ place: placeView(found.rec), added_to: addedTo(lists), created: false });
+    }
     if (found.rec) {
       place = mergePlace(found.rec, input, { overwrite: true });
       if (args.status) place.status = args.status;

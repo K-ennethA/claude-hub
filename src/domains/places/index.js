@@ -352,6 +352,12 @@ const add = defineTool({
     const rating = parseRating(args.rating);
     const found = findPlace(places, args.name, { area: args.area, create: true, newPlace: args.new_place });
     const created = !found.rec;
+    if (!created && ctx.grant) {
+      // Through a share link, an add only puts the owner's place on the list or trip: its own fields stay theirs.
+      const lists = await onLists(ctx.store, [DOMAIN, found.rec.id], args.list);
+      if (lists.link.length) await putWithPeople(ctx.store, DOMAIN, [], lists);
+      return clean({ place: placeRow(found.rec), added_to: addedTo(lists) });
+    }
     let place;
     if (created) place = newPlace(args, ctx, args.status || (rating !== undefined ? 'been' : 'want_to_go'));
     else {

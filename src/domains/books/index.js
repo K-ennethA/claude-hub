@@ -224,6 +224,12 @@ const add = defineTool({
       const [saved] = await putWithPeople(ctx.store, D, [b], rb, ...links, series, ids(b.id), lists);
       return clean({ action: 'created', book: bookView(saved), new_people: newPeople(rb), added_to: addedTo(lists) });
     }
+    if (ctx.grant) {
+      // Through a share link, an add only puts the owner's book on the list: its own fields stay theirs.
+      const lists = await onLists(ctx.store, [D, existing.id], args.list);
+      if (lists.link.length) await putWithPeople(ctx.store, D, [], lists);
+      return clean({ action: 'unchanged', book: bookView(existing), added_to: addedTo(lists) });
+    }
     let b = { ...existing };
     for (const k of ['author', 'format', 'recommended_by', 'priority']) if (args[k] && !b[k]) b[k] = args[k];
     if (pages !== undefined) b.pages = pages;

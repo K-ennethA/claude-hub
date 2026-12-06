@@ -670,11 +670,12 @@ const logMeal = defineTool({
     new_recipe: { type: 'boolean', description: 'With recipe: create a new recipe even if a similar name exists' },
     rating: RATING_INPUT,
     with: withInput('they ate with (with place or recipe)'),
+    trip: { ...tripInput(), description: 'With place or recipe: the trip or occasion the meal was part of ("dinner in Tokyo", "the cake for the 60th"); the visit or cook goes on it. A new name starts one.' },
   },
   handler: async (args, ctx) => {
     if (args.place !== undefined && args.recipe !== undefined) throw new ToolError('a meal comes from a place or a recipe, not both');
-    if ((args.rating !== undefined || args.with !== undefined) && args.place === undefined && args.recipe === undefined) {
-      throw new ToolError('rating and with go with place or recipe (they are saved on the visit or cook in food)');
+    if ((args.rating !== undefined || args.with !== undefined || args.trip !== undefined) && args.place === undefined && args.recipe === undefined) {
+      throw new ToolError('rating, with and trip go with place or recipe (they are saved on the visit or cook in food): name where it came from');
     }
     const goals = await getGoals(ctx);
     let raw = args.items === undefined ? [] : normalizeItems(args.items, { allowEmpty: true });
@@ -698,11 +699,11 @@ const logMeal = defineTool({
     let recipe;
     if (args.place !== undefined) {
       const dishes = raw.map((it) => ({ name: it.name, ...(it.rating !== undefined ? { rating: it.rating } : {}) }));
-      visit = await logVisit.handler({ place: args.place, new_place: args.new_place, date: draft.date, rating: args.rating, with: args.with, dishes }, sub);
+      visit = await logVisit.handler({ place: args.place, new_place: args.new_place, date: draft.date, rating: args.rating, with: args.with, trip: args.trip, dishes }, sub);
       dishIds = visit.visit.dishes.map((d) => d.dish_id);
       link.push({ from: [D, mealId], rel: 'same_event', to: ['food', visit.visit.id] });
     } else if (args.recipe !== undefined) {
-      cooked = await logCooked.handler({ recipe: args.recipe, new_recipe: args.new_recipe, date: draft.date, rating: args.rating, with: args.with }, sub);
+      cooked = await logCooked.handler({ recipe: args.recipe, new_recipe: args.new_recipe, date: draft.date, rating: args.rating, with: args.with, trip: args.trip }, sub);
       recipe = { id: cooked.recipe.id, name: cooked.recipe.name };
       if (!raw.length) raw = [{ name: recipe.name }];
       link.push({ from: [D, mealId], rel: 'same_event', to: ['food', cooked.cooked.id] });
@@ -728,6 +729,8 @@ const logMeal = defineTool({
     if (cooked) out.cooked = { id: cooked.cooked.id, recipe_id: recipe.id };
     const people = visit?.new_people ?? cooked?.new_people;
     if (people) out.new_people = people;
+    const addedToTrip = visit?.added_to ?? cooked?.added_to;
+    if (addedToTrip) out.added_to = addedToTrip;
     return out;
   },
 });

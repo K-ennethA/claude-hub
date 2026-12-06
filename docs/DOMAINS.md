@@ -200,6 +200,9 @@ view or edit. Each scope has one page in `src/app/shared.js` or `src/app/guest.j
   scope, take a list or trip from the grant, not the form, and cap text with `capped(form, name, max)`; throw
   `GuestError` for messages the guest may see (tool errors are replaced by a fixed one, as they can name other
   records). `ctx.actor` is the guest's name, for `recommended_by` or `added_by`.
+- An add tool a guest page calls (`ctx.grant` is set) must leave a record the owner already has as it is: when the
+  name matches one, it only puts it on the list or trip (`onLists`) and returns. Its rating, notes, status and who
+  recommended it stay the owner's. `books_add`, `media_add_title`, `food_add_place` and `places_add` do this.
 - Add a case to `src/app/guest.test.js`: the page shows nothing outside its scope, and its actions refuse ids from
   outside it.
 

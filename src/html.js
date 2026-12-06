@@ -35,6 +35,15 @@ export function page(title, body) {
   .links { display: flex; flex-wrap: wrap; gap: .5rem; }
   .links a { min-height: 2.75rem; display: inline-flex; align-items: center; padding: 0 1rem; border: 1px solid var(--line); border-radius: 999px; background: var(--card); color: var(--ink); text-decoration: none; font-weight: 550; }
   .box { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: .25rem 1rem .75rem; margin: 1rem 0; }
+  .rows { list-style: none; margin: 0; padding: 0; }
+  .rows > li { display: flex; gap: .5rem .75rem; align-items: center; justify-content: space-between; flex-wrap: wrap; padding: .7rem 0; border-top: 1px solid var(--line); }
+  .rows > li:first-child { border-top: 0; }
+  .rows .rows > li { padding: .45rem 0; }
+  .what { min-width: 0; flex: 1 1 13rem; overflow-wrap: anywhere; }
+  .meta { color: var(--muted); font-size: .86rem; }
+  details.more summary { cursor: pointer; color: var(--muted); font-size: .88rem; padding: .3rem 0; min-height: 2rem; }
+  label.check { display: flex; gap: .55rem; align-items: center; font-weight: 500; margin: .25rem 0 .9rem; }
+  label.check input { width: 1.2rem; height: 1.2rem; margin: 0; }
 </style></head><body>${body}</body></html>`;
 }
 
