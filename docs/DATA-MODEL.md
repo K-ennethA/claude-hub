@@ -1,6 +1,6 @@
 # Data model plan
 
-Status: December 2026. Phase 0 is built; phase 1 is next.
+Status: December 2026. Phases 0 and 1 are built; phase 2 is next.
 
 The hub stores everything in one table, `records`. That has worked well, but the next features
 connect things across domains: a meal to the food it was, a book to its movie, a dinner to the
@@ -268,9 +268,16 @@ so it stays. A log is the opposite: its size depends on how long the owner has u
 | `latest(domain, { type, by })` | The newest record by `date` or by `created_at` | Loading 3,228 meals to find "last" |
 | `list(domain, { type, since, until, where, order, fields, limit })` | Filtered records. **`limit` defaults to 50**; a whole catalog needs `all: true` | Unbounded loads |
 | `children(domain, parent, { type, since, limit })` | Records belonging to one record: a title's watches, a place's visits and dishes, a recipe's cooks | Loading every watch or dish and filtering in code |
-| `find(domain, { type, text, fields, where, since, limit })` | Text search: SQL keeps rows containing any of the words (plurals trimmed), then code ranks at most 200 of them | `fitness_search`, `food_search`, `sessions_find` parsing everything |
-| `group(domain, { type, by, sum, count, since, until })` | Totals per day, week, month or field, computed in SQL | `fitness_stats`, `media_stats`, `sessions_projects` loading years of rows |
+| `find(domain, { type, text, fields, where, since, limit })` | Text search: SQL keeps rows containing any of the words (ignoring case and accents, plurals trimmed), then code ranks at most 200 of them | `fitness_search`, `food_search`, `sessions_find` parsing everything |
+| `group(domain, { type, by, sum, count, values, since, until })` | Totals per day, week, month or field, computed in SQL; `values` gives a field's distinct values as one array (the keys on the grocery list) | `fitness_stats`, `media_stats`, `sessions_projects` loading years of rows |
+| `runs(domain, { type, since, until, where })` | Streaks: the longest and the latest run of consecutive days with a record, found in SQL over all of history | `media_stats` loading a row per day |
 
+- **Accents.** SQLite's `lower()` only folds A-Z, and D1 has no collation for accents. So `put`
+  stores the folded form of any word that `lower()` would not match ("Phở Bò" -> "pho bo") inside
+  the record's JSON under `_f`, and `find` looks for folded query words, so "pho" finds "Phở" and
+  "phở" finds "Pho". Reads never return `_f`; records without accents don't get it. Ranking in
+  code (`search()`, the domains' name matching) uses the same `fold()`. Each domain that searches
+  has a `<domain>-search-fold` backfill for records saved before.
 - `where` filters on JSON fields in SQL: `{ status: 'wishlist' }`, `{ rating: { gte: 8 } }`,
   `{ valid_until: { gte: today } }`, `{ status: { in: ['open', 'seen'] } }`. Field names are
   checked against `[a-z_]+` and values are bound, never concatenated.
@@ -388,7 +395,7 @@ Each phase is shippable on its own and leaves every hub working.
 - Not done in phase 0, despite the first version of this plan: tools still load whole types.
   That is phase 1.
 
-**Phase 1: reads that scale, answers that fit (medium)**
+**Phase 1: reads that scale, answers that fit (medium). Done.**
 - The three-years-of-history seed and the budget test from section 3, written first so every
   change below is measured against it.
 - `Store`: `getMany`, `latest`, `children`, `find`, `group`; `where`, `order`, `fields` and a
@@ -400,6 +407,14 @@ Each phase is shippable on its own and leaves every hub working.
   fitness, food and kitchen first (the slowest), then media, books and sessions. The web pages
   use the same reads.
 - MCP results sent compact and once.
+- Search ignores accents end to end (`fold()`, folded words kept in the record, the
+  `*-search-fold` backfills), with no schema change.
+- Viewing streaks in `media_stats` cover all of history: `Store.runs` finds them in SQL
+  (gaps and islands), so deleting or re-dating a watch shows at once and no state is kept.
+- `food_recommend` reads what each mode needs: cooking skips the wishlist, and the pantry and
+  grocery list come back as two rows of ingredient keys (`group` with `values`). Its rows fell
+  from 461 to 328 (`craving`) and from 416 to 253 (`cook`); the floor is the place and recipe
+  catalogs, which it ranks with fuzzy filters and so loads whole, as catalogs may be.
 - `docs/DOMAINS.md` updated: catalog vs log, the reads, and the budgets, so new domains start
   right.
 - Migration `0004_reads.sql`.

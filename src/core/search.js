@@ -3,13 +3,28 @@
 // combined with exact filters and a date range. Good enough for personal-scale data
 // (thousands of rows); Claude does the "smart" part on top of the results.
 
-export function tokenize(s) {
+// Letters that do not decompose into a base letter plus accents.
+const FOLD_LETTERS = { ß: 'ss', æ: 'ae', œ: 'oe', ø: 'o', ł: 'l', đ: 'd', ð: 'd', þ: 'th', ı: 'i' };
+
+/**
+ * Text for matching: lowercase, without accents ("Phở" -> "pho", "Crème Brûlée" -> "creme brulee",
+ * "Smørrebrød" -> "smorrebrod"). Used on both sides of every text comparison: the store's SQL
+ * prefilter (see find() in store.js), search() below, and the domains' own matching.
+ */
+export function fold(s) {
   return String(s ?? '')
     .toLowerCase()
     .normalize('NFKD')
-    .replace(/[̀-ͯ]/g, '')
-    .split(/[^a-z0-9]+/)
-    .filter(Boolean);
+    .replace(/\p{M}/gu, '')
+    .replace(/[ßæœøłđðþı]/g, (c) => FOLD_LETTERS[c]);
+}
+
+/** Does `text` contain `part`, ignoring case and accents? */
+export const foldIncludes = (text, part) => fold(text).includes(fold(part));
+
+/** Words of a text, folded: letters and digits of any script. */
+export function tokenize(s) {
+  return fold(s).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 }
 
 function fieldText(rec, fields) {

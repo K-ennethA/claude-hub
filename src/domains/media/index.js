@@ -14,9 +14,9 @@
 // Titles are a catalog (loaded whole); watches are a log (read by date window, limit, parent, or
 // totals in SQL). A title keeps running totals of its watches, `watch_count` and `last_watched`,
 // updated in the same putMany as the watch write; the `media-title-totals` backfill rebuilds them.
-import { parentBackfill } from '../../core/backfill.js';
+import { parentBackfill, foldBackfill } from '../../core/backfill.js';
 import { defineTool, ToolError, localDate } from '../../core/tools.js';
-import { search } from '../../core/search.js';
+import { search, fold } from '../../core/search.js';
 import { newId, mergeRecord } from '../../core/store.js';
 import {
   resolveTitle, nameScore, canonGenre, toList, genreMatches, platformKey, parseDay, addDays, daysBetween,
@@ -792,8 +792,8 @@ const history = defineTool({
     let summary;
     if (args.with_whom) {
       // Free text in a field: SQL keeps watches mentioning the name, code checks the field.
-      const who = args.with_whom.toLowerCase();
-      const found = (await ctx.store.find(D, { ...q, text: args.with_whom, limit: 200 })).filter((w) => (w.with_whom || '').toLowerCase().includes(who));
+      const who = fold(args.with_whom);
+      const found = (await ctx.store.find(D, { ...q, text: args.with_whom, limit: 200 })).filter((w) => fold(w.with_whom).includes(who));
       rows = found.slice(0, limit);
       summary = {
         watches: found.length,
@@ -833,31 +833,15 @@ const history = defineTool({
 
 // ---------------------------------------------------------------- media_stats
 
-// Streaks need one row per day with a watch, so they are counted over a recent window only.
-const STREAK_DAYS = 180;
-
-function streaks(days, today) {
-  const set = new Set(days);
-  const sorted = [...set].sort();
-  let longest = 0;
-  let longestEnd;
-  let run = 0;
-  let prev;
-  for (const d of sorted) {
-    run = prev && addDays(prev, 1) === d ? run + 1 : 1;
-    if (run > longest) {
-      longest = run;
-      longestEnd = d;
-    }
-    prev = d;
-  }
-  let current = 0;
-  let d = set.has(today) ? today : addDays(today, -1);
-  while (set.has(d)) {
-    current++;
-    d = addDays(d, -1);
-  }
-  return prune({ current_days: current, longest_days: longest, longest_ended: longestEnd });
+/**
+ * Viewing streaks from store.runs(): runs of consecutive days with a watch, found in SQL over the
+ * whole period, so nothing is loaded per day and deleting or re-dating a watch is reflected at once.
+ * The current streak is the latest run if it reaches `end` (or the day before: today may not be over).
+ */
+function streaks(runs, end) {
+  if (!runs) return { current_days: 0, longest_days: 0 };
+  const current = runs.last.last >= addDays(end, -1) ? runs.last.days : 0;
+  return prune({ current_days: current, longest_days: runs.longest.days, longest_ended: runs.longest.last });
 }
 
 const stats = defineTool({
@@ -866,7 +850,7 @@ const stats = defineTool({
     'Numbers about the owner\'s viewing: titles by kind and status, average rating, top rated, genres (count and average ' +
     'rating), platforms, and for the period (default all time; since/until as YYYY-MM-DD): watches, movies, episodes, ' +
     'estimated hours (from runtime_min where known), watches per month (the last 12 months of the period), and viewing ' +
-    `streaks (consecutive days with a watch, counted over the last ${STREAK_DAYS} days of the period).`,
+    'streaks (consecutive days with a watch: the current one and the longest in the period).',
   input: {
     since: str('First day (inclusive).'),
     until: str('Last day (inclusive).'),
@@ -879,19 +863,18 @@ const stats = defineTool({
     const until = args.until ? parseDay(args.until, ctx, 'until') : undefined;
     const end = until && until < today ? until : today;
     const q = { type: 'watch', since, until, where: args.kind ? { kind: args.kind } : undefined };
-    // Months and streaks only need the end of the period.
+    // Months only need the end of the period.
     const [y, m] = end.split('-').map(Number);
     const monthStart = new Date(Date.UTC(y, m - 12, 1)).toISOString().slice(0, 10);
-    const streakStart = addDays(end, -(STREAK_DAYS - 1));
     const later = (a, b) => (a && a > b ? a : b);
-    // Totals are computed in SQL: per kind, per title (for hours), per month and per day.
-    const [all, byKind, byTitle, rewatches, months, days] = await Promise.all([
+    // Totals are computed in SQL: per kind, per title (for hours), per month, and streaks.
+    const [all, byKind, byTitle, rewatches, months, runs] = await Promise.all([
       loadTitles(ctx, ['name', 'kind', 'year', 'status', 'rating', 'genres', 'platform', 'runtime_min']),
       ctx.store.group(D, { ...q, by: 'kind', sum: ['episodes'], avg: ['episodes'] }),
       ctx.store.group(D, { ...q, by: 'title_id', sum: ['episodes'], avg: ['episodes'] }),
       ctx.store.count(D, { ...q, where: { ...q.where, rewatch: 1 } }),
       ctx.store.group(D, { ...q, since: later(since, monthStart), by: 'month' }),
-      ctx.store.group(D, { ...q, since: later(since, streakStart), by: 'day' }),
+      ctx.store.runs(D, { ...q, until: end }),
     ]);
     const titles = args.kind ? all.filter((t) => t.kind === args.kind) : all;
     const byId = new Map(all.map((t) => [t.id, t]));
@@ -924,7 +907,6 @@ const stats = defineTool({
     }
     const kindRow = (k) => byKind.find((g) => g.key === k);
     const watchCount = byKind.reduce((n, g) => n + g.count, 0);
-    const window = since && since > streakStart ? undefined : streakStart;
 
     return prune({
       period: prune({ since, until }),
@@ -946,7 +928,7 @@ const stats = defineTool({
         hours_estimate: Math.round(minutes / 6) / 10,
         watches_without_runtime: unknown,
         by_month: Object.fromEntries(months.map((g) => [g.key, g.count])),
-        streaks: prune({ ...streaks(days.map((g) => g.key), end), counted_since: window }),
+        streaks: streaks(runs, end),
       },
     });
   },
@@ -1073,7 +1055,7 @@ const recommend = defineTool({
     });
     const mood = moodGenres(args.mood);
     const moodWords = (args.mood || '').toLowerCase().split(/[^a-z]+/).filter((w) => w.length > 3);
-    const who = args.with_whom?.toLowerCase().trim();
+    const who = args.with_whom ? fold(args.with_whom).trim() : undefined;
 
     const loved = titles.filter((t) => t.rating >= 8).sort((a, b) => b.rating - a.rating);
     const lovedCreators = new Map();
@@ -1109,7 +1091,7 @@ const recommend = defineTool({
           score += 0.5;
           reasons.push(t.added_from);
         }
-        if (who && [t.added_from, t.notes, ...(t.tags || [])].some((x) => x && x.toLowerCase().includes(who))) {
+        if (who && [t.added_from, t.notes, ...(t.tags || [])].some((x) => x && fold(x).includes(who))) {
           score += 1.5;
           reasons.push(`mentions ${args.with_whom}`);
         }
@@ -1158,7 +1140,7 @@ const recommend = defineTool({
       const seen = new Set();
       withWhom = [];
       for (const w of found) {
-        if (!(w.with_whom || '').toLowerCase().includes(who) || seen.has(w.title_id)) continue;
+        if (!fold(w.with_whom).includes(who) || seen.has(w.title_id)) continue;
         seen.add(w.title_id);
         const t = byId.get(w.title_id);
         withWhom.push(prune({ name: t?.name ?? w.title_name, date: w.date, rating: t?.rating }));
@@ -1239,5 +1221,5 @@ export default {
   description:
     'TV shows and movies: watchlist, watch log with episode progress and 0-10 ratings, search, history, stats, and taste-based recommendations (media_recommend).',
   tools: [addTitle, logWatch, rate, updateTitle, remove, searchTool, watchlist, history, stats, recommend],
-  backfills: [watchParentBackfill, titleTotalsBackfill],
+  backfills: [watchParentBackfill, titleTotalsBackfill, foldBackfill('media-search-fold', D)],
 };

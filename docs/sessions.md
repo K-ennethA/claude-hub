@@ -21,7 +21,7 @@ If the hub can't be reached, events are queued in `~/.claude-hub/queue.jsonl` an
 
 | Tool | Use |
 |---|---|
-| `sessions_find` | Search by text, project, machine, date; active only. Without a query, the most recently active sessions. Default 10, with `total` when there are more; prompts are clipped to 140 characters in the list |
+| `sessions_find` | Search by text, project, machine, date (case and accents ignored); active only. Without a query, the most recently active sessions. Default 10, with `total` when there are more; prompts are clipped to 140 characters in the list |
 | `sessions_projects` | Sessions grouped by project (counted in the database), most recently active first: session count, machines, last active and the latest session. Default 10 projects, with `total` |
 | `sessions_update` | Title, tags, notes, archive (unarchiving stores `archived` as missing) |
 | `sessions_remove` | Delete from the index |

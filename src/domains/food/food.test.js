@@ -322,6 +322,15 @@ test('search: text, filler words, filters, date range', async () => {
 
   const atPlace = await call(ctx, 'food_search', { kind: 'dish', place: 'pho hoa' });
   assert.equal(atPlace.count, 2);
+
+  // Accents are ignored both ways, for log records found in SQL too (dishes, visits).
+  await call(ctx, 'food_log_visit', { place: 'Phở Hòa', date: '2026-11-29', dishes: [{ name: 'Bún Bò Huế', rating: 8 }], notes: 'crème brûlée for dessert' });
+  const bun = await call(ctx, 'food_search', { query: 'bun bo hue', kind: 'dish' });
+  assert.deepEqual(bun.results.map((r) => r.name), ['Bún Bò Huế']);
+  const accented = await call(ctx, 'food_search', { query: 'phở tái', kind: 'dish' });
+  assert.equal(accented.results[0].name, 'Pho Tai');
+  const brulee = await call(ctx, 'food_search', { query: 'creme brulee', kind: 'visit' });
+  assert.deepEqual(brulee.results.map((r) => r.date), ['2026-11-29']);
   await assert.rejects(call(ctx, 'food_search', { since: '2026-12-01', until: '2026-11-01' }), /after/);
 });
 

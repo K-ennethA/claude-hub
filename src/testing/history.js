@@ -45,7 +45,7 @@ const FOODS = {
   ],
   lunch: [
     ['turkey sandwich', '1', 450, 30, 42, 16, 4], ['chicken salad', '1 bowl', 420, 35, 15, 24, 5], ['burrito bowl', '1 bowl', 650, 38, 70, 22, 12],
-    ['pho', '1 large bowl', 550, 30, 70, 12, 3], ['leftover chili', '1.5 cups', 480, 32, 40, 18, 12], ['sushi rolls', '2 rolls', 600, 24, 90, 14, 4],
+    ['phở', '1 large bowl', 550, 30, 70, 12, 3], ['leftover chili', '1.5 cups', 480, 32, 40, 18, 12], ['sushi rolls', '2 rolls', 600, 24, 90, 14, 4],
     ['caesar salad', '1', 380, 12, 18, 28, 3], ['chicken teriyaki rice', '1 plate', 700, 40, 90, 16, 3], ['pizza', '2 slices', 560, 24, 66, 22, 4],
     ['fish tacos', '2', 480, 26, 44, 22, 5], ['ramen', '1 bowl', 650, 28, 80, 22, 4], ['apple', '1', 95, 0, 25, 0, 4], ['chips', '1 bag', 160, 2, 15, 10, 1],
   ],
@@ -319,7 +319,7 @@ function books() {
 // ======================================================================= food
 const CUISINES = {
   mexican: { names: ['Tacos El Gordo', 'Taqueria {n}', 'La {n} Cocina', 'Tacos {n}', '{n} Mariscos', 'Birrieria {n}'], dishes: ['birria tacos', 'carnitas tacos', 'al pastor tacos', 'fish tacos', 'carne asada burrito', 'chile relleno', 'quesabirria', 'elote', 'shrimp ceviche', 'chilaquiles', 'pozole', 'enchiladas verdes'] },
-  vietnamese: { names: ['Pho {n}', '{n} Banh Mi', 'Pho Hoa {n}'], dishes: ['pho tai', 'pho dac biet', 'banh mi thit', 'bun bo hue', 'spring rolls', 'broken rice', 'vermicelli bowl', 'egg rolls'] },
+  vietnamese: { names: ['Phở {n}', '{n} Bánh Mì', 'Phở Hòa {n}'], dishes: ['phở tái', 'pho dac biet', 'bánh mì thịt', 'bún bò Huế', 'spring rolls', 'broken rice', 'vermicelli bowl', 'egg rolls'] },
   thai: { names: ['{n} Thai Kitchen', 'Thai Basil {n}', 'Siam {n}'], dishes: ['pad thai', 'pad see ew', 'green curry', 'khao soi', 'drunken noodles', 'tom yum', 'mango sticky rice', 'larb'] },
   japanese: { names: ['{n} Ramen', 'Sushi {n}', '{n} Izakaya', 'Ramen {n}'], dishes: ['tonkotsu ramen', 'spicy miso ramen', 'chirashi bowl', 'salmon nigiri', 'karaage', 'gyoza', 'katsu curry', 'takoyaki', 'shoyu ramen'] },
   italian: { names: ['Trattoria {n}', '{n} Pizzeria', 'Osteria {n}'], dishes: ['margherita pizza', 'cacio e pepe', 'lasagna', 'carbonara', 'burrata', 'tiramisu', 'pepperoni pizza', 'gnocchi'] },
@@ -328,7 +328,7 @@ const CUISINES = {
   american: { names: ['{n} Burger Co', '{n} Diner', 'The {n} Tap', '{n} BBQ Pit'], dishes: ['smash burger', 'fries', 'brisket plate', 'mac and cheese', 'fried chicken sandwich', 'wings', 'milkshake', 'pulled pork sandwich'] },
   chinese: { names: ['{n} Dumpling House', 'Golden {n}', '{n} Noodle Bar'], dishes: ['xiao long bao', 'dan dan noodles', 'mapo tofu', 'kung pao chicken', 'scallion pancake', 'beef noodle soup', 'pork buns'] },
   mediterranean: { names: ['{n} Grill', 'Olive {n}', '{n} Kitchen'], dishes: ['chicken shawarma plate', 'falafel wrap', 'hummus', 'lamb gyro', 'fattoush', 'baklava'] },
-  cafe: { names: ['{n} Coffee', 'Cafe {n}', '{n} Bakery'], dishes: ['cortado', 'almond croissant', 'breakfast sandwich', 'avocado toast', 'oat latte', 'cinnamon roll'] },
+  cafe: { names: ['{n} Coffee', 'Café {n}', '{n} Bakery'], dishes: ['cortado', 'almond croissant', 'breakfast sandwich', 'avocado toast', 'oat latte', 'cinnamon roll'] },
 };
 const PN = ['Sol', 'Luna', 'Rosa', 'Kim', 'Lotus', 'Jade', 'Maple', 'Cedar', 'Pacific', 'Harbor', 'Coral', 'Saigon', 'Bangkok', 'Tokyo', 'Napoli', 'Delhi', 'Mission', 'Ocean', 'Sunset', 'Golden Gate', 'Old Town', 'Lucky', 'Happy', 'Little', 'Corner', 'Marisol', 'Paloma', 'Nonna', 'Sakura', 'Bodhi', 'Kona', 'Tia', 'Chino', 'Rojo', 'Verde', 'Azul', 'Bombay', 'Hanoi', 'Osaka', 'Seoul'];
 const AREAS = ['downtown', 'North Park', 'Hillcrest', 'Little Italy', 'Convoy', 'Barrio Logan', 'Pacific Beach', 'La Jolla', 'Kearny Mesa', 'Normal Heights', 'Ocean Beach', 'Chula Vista'];
@@ -574,6 +574,10 @@ export async function historyContext() {
   await ctx.store.putMany('food', [...fd.entities, ...fd.visits, ...fd.cooks]);
   await ctx.store.putMany('kitchen', kit);
   await ctx.store.putMany('sessions', ses);
+
+  // Before phase 1 fixes, rows had no folded words for accent-insensitive search: the fold
+  // backfills below add them, as on an existing hub.
+  ctx.store.db.db.exec("UPDATE records SET data = json_remove(data, '$._f') WHERE json_extract(data, '$._f') IS NOT NULL");
 
   // Realistic created_at/updated_at (putMany stamps everything with "now").
   const db = ctx.store.db.db;

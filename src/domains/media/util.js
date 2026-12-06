@@ -1,6 +1,7 @@
 // Helpers for the media domain: name normalization and fuzzy title resolution (voice input is
 // messy), genre/platform canonicalization, dates in the owner's time zone, and compact views.
 import { ToolError, localDate } from '../../core/tools.js';
+import { fold } from '../../core/search.js';
 
 // ---------------------------------------------------------------- names
 
@@ -17,10 +18,7 @@ const STOPWORDS = new Set(['the', 'a', 'an', 'of', 'and', 'in', 'on', 'to']);
 
 /** Lowercase, no accents/punctuation, number words as digits, leading article dropped. */
 export function normalizeName(s) {
-  const toks = String(s ?? '')
-    .toLowerCase()
-    .normalize('NFKD')
-    .replace(/[̀-ͯ]/g, '')
+  const toks = fold(s)
     .replace(/&/g, ' and ')
     .replace(/\+/g, ' plus ')
     .replace(/['’`]/g, '') // "Grey's" -> "greys"

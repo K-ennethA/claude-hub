@@ -2,7 +2,8 @@
 // (hooks/session-hook.mjs) on each machine. Lets Claude answer "what was I working on",
 // "continue the forge pathing thing" and pick the right machine + session to resume.
 import { defineTool, ToolError } from '../../core/tools.js';
-import { search } from '../../core/search.js';
+import { search, fold } from '../../core/search.js';
+import { foldBackfill } from '../../core/backfill.js';
 
 const DOMAIN = 'sessions';
 const TEXT_MAX = 400;
@@ -132,8 +133,8 @@ const find = defineTool({
       ...(a.machine ? { machine: { eqi: a.machine } } : {}),
     };
     const q = { type: 'session', since: a.since, where };
-    const project = a.project?.toLowerCase();
-    const inProject = (s) => !project || (s.project || '').toLowerCase().includes(project);
+    const project = a.project ? fold(a.project) : undefined;
+    const inProject = (s) => !project || fold(s.project).includes(project);
 
     if (!a.query && !project) {
       // The most recently active sessions, and how many there are in all.
@@ -252,5 +253,5 @@ export default {
   name: DOMAIN,
   description: 'Index of Claude Code sessions on all machines: find what was being worked on and where to resume it.',
   tools: [recordEvent, find, projects, update, remove],
-  backfills: [archivedFalseBackfill],
+  backfills: [archivedFalseBackfill, foldBackfill('sessions-search-fold', DOMAIN)],
 };

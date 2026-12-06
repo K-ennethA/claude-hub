@@ -55,7 +55,7 @@ Recommendations
 | `food_rate_dish` | Rate or re-rate one dish without logging a visit. Use place `"home"` for home food that isn't a saved recipe. |
 | `food_save_recipe` | Save or update a recipe: ingredients, steps, time, servings, tags and source URL. |
 | `food_log_cooked` | Log cooking a recipe at home, with a rating and tweaks. Creates a minimal recipe if it's new. |
-| `food_search` | Text plus filters (kind, cuisine, area, status, min_rating, would_order_again, tags, place) and a date range. |
+| `food_search` | Text plus filters (kind, cuisine, area, status, min_rating, would_order_again, tags, place) and a date range. Text ignores case and accents ("bun bo hue" finds "Bún Bò Huế", "phở" finds "Pho Tai"). |
 | `food_favorites` | Your top places, dishes and recipes, optionally by cuisine or area. With `place`, it answers "what do I usually get there?" |
 | `food_history` | Visits and home-cooked meals in a period: a summary first (counts, spend, top places and recipes), then the latest entries as short rows (`limit`, default 30, up to 500; `more` says how many were left out). Defaults to the last 30 days. |
 | `food_get` | Full details of one record: a recipe's steps and last cooks, a place's dishes (top 30, with `dish_count`) and recent visits, a dish's last 10 ratings (with `history_count`). |

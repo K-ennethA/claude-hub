@@ -9,7 +9,7 @@
 // Every step must be idempotent. Two Worker instances can run the same step at the same time,
 // and a step can be retried after a failure. Write with putMany/removeMany (one query each),
 // and keep a step to roughly 200 records.
-import { Store } from './store.js';
+import { Store, FOLD_KEY, foldedWords } from './store.js';
 
 /**
  * A backfill: { name, step(ctx, cursor) -> { cursor?, done? } }.
@@ -36,6 +36,26 @@ export function parentBackfill(name, domain, type, field) {
       const recs = await store.list(domain, { type, where: { parent: { exists: false }, [field]: { exists: true } }, limit: 200 });
       await store.putMany(domain, recs.map(({ device, created_at, updated_at, ...r }) => ({ ...r, parent: r[field] })));
       return recs.length < 200 ? { done: true } : {};
+    },
+  };
+}
+
+/**
+ * A backfill that stores the folded words for accent-insensitive search (see FOLD_KEY in
+ * store.js) on records of `domain` written before put() did, so find() matches "pho" to "Phở".
+ * Reads 200 records per step in id order, skipping those that already have them, and rewrites
+ * only the ones with such words. Safe to run twice; new writes get them from put() anyway.
+ */
+export function foldBackfill(name, domain) {
+  const PAGE = 200;
+  return {
+    name,
+    async step({ store }, cursor) {
+      const where = { [FOLD_KEY]: { exists: false }, ...(cursor ? { id: { gt: cursor } } : {}) };
+      const recs = await store.list(domain, { where, order: { by: 'id', desc: false }, limit: PAGE });
+      const stale = recs.filter(({ id, type, date, device, created_at, updated_at, ...data }) => foldedWords(JSON.stringify(data)));
+      await store.putMany(domain, stale.map(({ device, created_at, updated_at, ...r }) => r));
+      return recs.length < PAGE ? { done: true } : { cursor: recs.at(-1).id };
     },
   };
 }

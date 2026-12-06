@@ -1,6 +1,7 @@
 // Food domain helpers: input parsing, name normalization/matching, rating aggregation, views.
 // Pure functions except the `resolve*` helpers, which throw ToolError with candidates.
 import { ToolError, localDate } from '../../core/tools.js';
+import { fold } from '../../core/search.js';
 
 export const DOMAIN = 'food';
 export const STATUSES = ['visited', 'want_to_try', 'closed', 'avoid'];
@@ -102,10 +103,7 @@ function stem(t) {
 
 /** Lowercase, accent-free, punctuation-free, singularized tokens. "Phở Hòa's" -> ['pho','hoa'] */
 export function tokens(s) {
-  const raw = String(s ?? '')
-    .toLowerCase()
-    .normalize('NFKD')
-    .replace(/[̀-ͯ]/g, '')
+  const raw = fold(s)
     .replace(/['’`]/g, '')
     .split(/[^a-z0-9]+/)
     .filter(Boolean);

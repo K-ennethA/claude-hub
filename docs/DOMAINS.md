@@ -55,8 +55,9 @@ A log record that belongs to a catalog record (a watch of a title, a visit to a 
 | `await store.getMany(domain, ids, { fields })` | Records by id, in that order. One query however many. |
 | `await store.latest(domain, { type, by, ...filters })` | The newest one: by `date` (`by: 'when'`, default) or by when it was logged (`by: 'created'`). |
 | `await store.children(domain, parentId, { type, since, limit, ... })` | Records whose `parent` is that id (indexed). |
-| `await store.find(domain, { type, text, where, since, limit })` | Records containing any word of `text`, filtered in SQL, newest first, up to 200. Rank them in code with `search()`. |
-| `await store.group(domain, { type, by, sum, avg, min, max, ...filters })` | Totals in SQL. `by`: `'day'`, `'week'`, `'month'`, `'year'` or a field. Returns `[{ key, count, sum: {field}, ... }]`. |
+| `await store.find(domain, { type, text, where, since, limit })` | Records containing any word of `text` (case, accents and plurals ignored: "pho" finds "Phở"), filtered in SQL, newest first, up to 200. Rank them in code with `search()`. |
+| `await store.group(domain, { type, by, sum, avg, min, max, values, ...filters })` | Totals in SQL. `by`: `'day'`, `'week'`, `'month'`, `'year'` or a field. Returns `[{ key, count, sum: {field}, ... }]`. `values: ['key']` adds `values.key`: the field's distinct values as one array, one row instead of one per record. |
+| `await store.runs(domain, { type, since, until, where })` | Streaks: `{ longest, last }`, each `{ first, last, days }`, the longest and the most recent run of consecutive days with a matching record, found in SQL over all of history (two rows). `null` if nothing matches. |
 | `await store.count(domain, { type, ...filters })` | How many match. |
 | `await store.patch(domain, id, changes)` | Merge changes in; a field set to `null` is removed. Returns the record or `null`. |
 | `await store.remove(domain, id)` | Delete; returns `true`/`false`. |
@@ -68,6 +69,8 @@ A log record that belongs to a catalog record (a watch of a title, a visit to a 
 **Query budget.** On Cloudflare's free plan, one request can run at most 50 database queries, and a batch counts as one. `put`, `get`, `list` and `remove` are one query each; `patch` is two; `putMany` and `removeMany` are one no matter how many rows. Never call `put`, `patch` or `remove` in a loop over user data: collect the changes and write them with `putMany` and `removeMany`. Tests can check a tool's cost with `ctx.queries()` from `testContext()` (see `src/core/store.test.js`).
 
 **Filters** (`where`) run in SQL on any field: `{ status: 'wishlist' }`, `{ rating: { gte: 8 } }`, `{ status: { in: ['a', 'b'] } }`, `{ genres: { has: 'comedy' } }`, `{ name: { eqi: 'dune' } }`, `{ rating: null }` (missing), `{ parent: { exists: true } }`. `order: { by: 'rating' }` sorts by a field, newest first otherwise. Work done in SQL does not count toward the Worker's 10 ms of CPU, so filter, sort and total there; keep fuzzy matching and scoring of short lists in code. `search(records, { query, fields, filters, since, until, limit, sort })` from `src/core/search.js` ranks loaded records.
+
+**Text matching** ignores case and accents everywhere: use `fold(text)` (or `foldIncludes(text, part)`) from `src/core/search.js` when comparing text in code, never `toLowerCase()`, so code agrees with `find`. For `find` to match accented text, `put` keeps folded words inside the record (as `_f`; reads never return it). A domain that uses `find` exports `foldBackfill('<domain>-search-fold', domain)` from `src/core/backfill.js` so records saved before get them.
 
 **Data backfills.** When a change needs existing data moved or derived (setting `parent`, rebuilding totals), export it from your domain as `backfills: [...]` on the default export. Use `parentBackfill(name, domain, type, field)` from `src/core/backfill.js` for parents. Steps run in the background a few at a time, resume from a cursor, write at most about 200 records, and must be safe to run twice. The test history runs every backfill, so the budget test checks them.
 

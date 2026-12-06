@@ -13,8 +13,28 @@
 // owner has: titles, books, places, recipes) may be loaded whole with `all: true`. Log types
 // (meals, watches, visits...) grow forever, so they are read by date window, limit, parent, or
 // totals computed in SQL. Work done in SQL does not count toward the Worker's CPU limit.
+import { fold } from './search.js';
 
 const COLUMNS = new Set(['id', 'type', 'date', 'device', 'created_at', 'updated_at', 'domain']);
+
+// Accent-insensitive search. SQLite's lower() only folds A-Z, so a record whose text has words
+// that fold differently ("Phở" -> "pho") also stores those folded words in `data` under this key,
+// written by put() and never returned. find() looks for folded query words in lower(data), so
+// "pho" finds "Phở" and "phở" finds "Pho". The key has no two letters in a row, so no query word
+// can match the key itself.
+export const FOLD_KEY = '_f';
+
+/** The folded forms of words in `json` that SQLite's lower() would not match, or undefined. */
+export function foldedWords(json) {
+  if (!/[^\x00-\x7f]/.test(json)) return undefined;
+  const out = new Set();
+  for (const w of json.match(/[\p{L}\p{N}\p{M}]+/gu) || []) {
+    if (!/[^\x00-\x7f]/.test(w)) continue;
+    const f = fold(w);
+    if (f !== w.replace(/[A-Z]/g, (c) => c.toLowerCase())) out.add(f);
+  }
+  return out.size ? [...out].join(' ') : undefined;
+}
 
 // The day or time a record is about, falling back to when it was made. Indexed as an
 // expression (migration 0003), so filters and sorting must use exactly this text.
@@ -67,6 +87,7 @@ function rowToRecord(row) {
   } catch {
     /* corrupted row: keep columns only */
   }
+  delete data[FOLD_KEY];
   return {
     ...data,
     id: row.id,
@@ -138,10 +159,9 @@ function whereSql(where, out) {
   }
 }
 
-/** Words of a search text for the SQL prefilter: lowercase, plurals trimmed so "tacos" finds "taco". */
+/** Words of a search text for the SQL prefilter: folded (no case, no accents), plurals trimmed so "tacos" finds "taco". */
 export function searchWords(text) {
-  const words = String(text || '')
-    .toLowerCase()
+  const words = fold(text || '')
     .split(/[^\p{L}\p{N}]+/u)
     .filter((w) => w.length >= 2);
   return [...new Set(words.map((w) => (w.length > 3 && w.endsWith('s') && !w.endsWith('ss') ? w.slice(0, -1) : w)))];
@@ -186,8 +206,11 @@ export class Store {
     const { id = newId(), type, date, ...rest } = record;
     if (!type) throw new Error('record.type is required');
     const data = {};
-    for (const [k, v] of Object.entries(rest)) if (!COLUMNS.has(k) && v !== undefined) data[k] = v;
-    return this.db.prepare(UPSERT).bind(domain, String(id), type, date ?? null, JSON.stringify(data), this.device, ts, ts);
+    for (const [k, v] of Object.entries(rest)) if (!COLUMNS.has(k) && k !== FOLD_KEY && v !== undefined) data[k] = v;
+    let json = JSON.stringify(data);
+    const folded = foldedWords(json);
+    if (folded) json = JSON.stringify({ ...data, [FOLD_KEY]: folded });
+    return this.db.prepare(UPSERT).bind(domain, String(id), type, date ?? null, json, this.device, ts, ts);
   }
 
   /** Insert or replace an entity. Returns the stored record. One query. */
@@ -282,8 +305,8 @@ export class Store {
   }
 
   /**
-   * Text search, first pass: records containing any word of `text` (case-insensitive, plurals
-   * trimmed), newest first, up to `limit` (default 200). Rank them in code with search().
+   * Text search, first pass: records containing any word of `text` (ignoring case and accents,
+   * plurals trimmed), newest first, up to `limit` (default 200). Rank them in code with search().
    */
   async find(domain, { text, limit = 200, ...q } = {}) {
     const words = searchWords(text);
@@ -301,19 +324,21 @@ export class Store {
   /**
    * Totals computed in SQL. `by`: 'day' | 'week' (starting Monday) | 'month' | 'year' | a field,
    * or omitted for one row over everything. `count` is always included; `sum`, `avg`, `min`,
-   * `max` take arrays of fields. Returns [{ key, count, sum: {f}, avg: {f}, min: {f}, max: {f} }],
-   * oldest key first.
+   * `max` take arrays of fields; `values` too, for each field's distinct values as an array (one
+   * row instead of one per record: the keys on a grocery list). Returns
+   * [{ key, count, sum: {f}, avg: {f}, min: {f}, max: {f}, values: {f: [..]} }], oldest key first.
    */
-  async group(domain, { by, sum = [], avg = [], min = [], max = [], ...q } = {}) {
+  async group(domain, { by, sum = [], avg = [], min = [], max = [], values = [], ...q } = {}) {
     const base = this.#query(domain, q);
     const day = `substr(${WHEN}, 1, 10)`;
     const keys = { day, week: `date(${day}, '-6 days', 'weekday 1')`, month: `substr(${WHEN}, 1, 7)`, year: `substr(${WHEN}, 1, 4)` };
     const key = by === undefined ? "''" : keys[by] ?? fieldSql(by);
     const cols = ['COUNT(*) AS n'];
     const aggs = [];
-    for (const [fn, list] of Object.entries({ sum, avg, min, max })) {
+    for (const [fn, list] of Object.entries({ sum, avg, min, max, values })) {
       for (const field of list) {
-        cols.push(`${fn.toUpperCase()}(${fieldSql(field)}) AS a${aggs.length}`);
+        const sql = fn === 'values' ? `json_group_array(DISTINCT ${fieldSql(field)})` : `${fn.toUpperCase()}(${fieldSql(field)})`;
+        cols.push(`${sql} AS a${aggs.length}`);
         aggs.push([fn, field]);
       }
     }
@@ -324,10 +349,37 @@ export class Store {
     return results.map((row) => {
       const out = { key: row.k, count: row.n };
       aggs.forEach(([fn, field], i) => {
-        (out[fn] ||= {})[field] = row[`a${i}`];
+        const v = row[`a${i}`];
+        (out[fn] ||= {})[field] = fn === 'values' ? JSON.parse(v).filter((x) => x !== null) : v;
       });
       return out;
     });
+  }
+
+  /**
+   * Runs of consecutive days with at least one matching record (streaks), found in SQL over all
+   * of history: two rows come back however long it is. Takes the filters of list().
+   * Returns { longest, last } (each { first, last, days }), or null when nothing matches:
+   * `longest` is the longest run (the most recent of equal ones), `last` the most recent run.
+   */
+  async runs(domain, q = {}) {
+    const base = this.#query(domain, q);
+    const { results } = await this.db
+      .prepare(
+        `WITH d AS (SELECT DISTINCT substr(${WHEN}, 1, 10) AS day FROM records WHERE ${base.where.join(' AND ')}),
+        r AS (SELECT MIN(day) AS first_day, MAX(day) AS last_day, COUNT(*) AS days
+          FROM (SELECT day, julianday(day) - ROW_NUMBER() OVER (ORDER BY day) AS island FROM d) GROUP BY island)
+        SELECT 'longest' AS k, * FROM (SELECT * FROM r ORDER BY days DESC, last_day DESC LIMIT 1)
+        UNION ALL SELECT 'last' AS k, * FROM (SELECT * FROM r ORDER BY last_day DESC LIMIT 1)`
+      )
+      .bind(...base.args)
+      .all();
+    if (!results.length) return null;
+    const run = (k) => {
+      const row = results.find((x) => x.k === k);
+      return { first: row.first_day, last: row.last_day, days: row.days };
+    };
+    return { longest: run('longest'), last: run('last') };
   }
 
   /** How many records match. One query. */

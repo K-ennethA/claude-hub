@@ -62,6 +62,12 @@ test('find and projects across machines', async () => {
   assert.deepEqual(p.projects.map((g) => g.project), ['dungeon-diver', 'forge']);
   assert.deepEqual(p.projects[1].machines.sort(), ['leia', 'macbook']);
 
+  // Accents are ignored in the query and the project filter.
+  await ev(ctx, { session_id: 'sess-cafe01', event: 'prompt', machine: 'leia', cwd: '/Users/k/café-menu', prompt: 'résumé parser', at: '2026-11-29T10:00:00Z' });
+  assert.deepEqual((await runTool(tool('sessions_find'), { query: 'resume parser' }, ctx)).sessions.map((s) => s.id), ['sess-cafe01']);
+  assert.deepEqual((await runTool(tool('sessions_find'), { project: 'cafe' }, ctx)).sessions.map((s) => s.id), ['sess-cafe01']);
+  await runTool(tool('sessions_remove'), { id: 'sess-cafe01' }, ctx);
+
   await runTool(tool('sessions_update'), { id: 'sess-forge2', archived: true }, ctx);
   assert.equal((await runTool(tool('sessions_find'), {}, ctx)).count, 2);
   assert.equal((await runTool(tool('sessions_remove'), { id: 'sess-forge2' }, ctx)).removed, true);

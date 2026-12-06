@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { testContext } from '../../testing/sqlite-d1.js';
 import { runTool, ToolError } from '../../core/tools.js';
 import domain from './index.js';
-import { normalizeName, nameScore, resolveTitle, parseDay } from './util.js';
+import { normalizeName, nameScore, resolveTitle, parseDay, addDays } from './util.js';
 
 const tool = (n) => {
   const t = domain.tools.find((x) => x.name === n);
@@ -365,6 +365,12 @@ test('history: default last 30 days, title filter (all time), with_whom', async 
 
   const withAlex = await run('media_history', { with_whom: 'alex', since: '2026-01-01' }, ctx);
   assert.deepEqual(withAlex.watches.map((w) => w.title), ['The Bear']);
+  // Names and titles match without their accents, and with accents they don't have.
+  await run('media_log_watch', { title: 'Amélie', kind: 'movie', date: '2026-11-20', with_whom: 'José' }, ctx);
+  const withJose = await run('media_history', { with_whom: 'jose' }, ctx);
+  assert.deepEqual(withJose.watches.map((w) => w.title), ['Amélie']);
+  assert.deepEqual((await run('media_history', { with_whom: 'ALÉX', since: '2026-01-01' }, ctx)).watches.map((w) => w.title), ['The Bear']);
+  assert.equal((await run('media_search', { query: 'amelie' }, ctx)).results[0].name, 'Amélie');
   await rejects(run('media_history', { since: '2026-12-10', until: '2026-12-01' }, ctx), /after/);
 });
 
@@ -385,7 +391,7 @@ test('stats: counts, ratings, genres, hours, streaks', async () => {
   // hours: Severance 10x50 + Arrival 116 + Bear 30 + 30 + Paddington 103 + Saw 118 = 897 min; Emily has no runtime
   assert.equal(s.watching.hours_estimate, 15);
   assert.equal(s.watching.watches_without_runtime, 1);
-  assert.deepEqual(s.watching.streaks, { current_days: 3, longest_days: 3, longest_ended: '2026-12-01', counted_since: '2026-06-05' });
+  assert.deepEqual(s.watching.streaks, { current_days: 3, longest_days: 3, longest_ended: '2026-12-01' });
   assert.deepEqual(s.watching.by_month, { '2026-06': 1, '2026-09': 1, '2026-10': 1, '2026-11': 3, '2026-12': 1 });
   assert.equal(s.watching.episodes, 13);
   assert.equal(s.watching.titles, 6);
@@ -393,6 +399,35 @@ test('stats: counts, ratings, genres, hours, streaks', async () => {
   const nov = await run('media_stats', { since: '2026-11-01', until: '2026-11-30', kind: 'movie' }, ctx);
   assert.equal(nov.watching.watches, 1);
   assert.deepEqual(nov.watching.by_month, { '2026-11': 1 });
+});
+
+test('stats: streaks cover all of history, in a bounded number of rows, and follow deletes', async () => {
+  const ctx = testContext();
+  // A 400-day streak two years ago, a 3-day one ending yesterday (2026-11-30), 2 watches a day at times.
+  const days = (from, n) => Array.from({ length: n }, (_, i) => addDays(from, i));
+  const recs = [{ id: 't1', type: 'title', name: 'Long Show', kind: 'tv', status: 'watching', genres: [] }];
+  for (const d of [...days('2023-06-01', 400), ...days('2026-11-28', 3), '2024-01-01', '2026-11-29']) {
+    recs.push({ type: 'watch', date: d, parent: 't1', title_id: 't1', title_name: 'Long Show', kind: 'tv' });
+  }
+  await ctx.store.putMany('media', recs);
+  const r0 = ctx.rows();
+  const s = await run('media_stats', {}, ctx);
+  assert.deepEqual(s.watching.streaks, { current_days: 3, longest_days: 400, longest_ended: '2024-07-04' });
+  assert.ok(ctx.rows() - r0 < 30, `stats read ${ctx.rows() - r0} rows`);
+
+  // A period: only its days count, and a streak ending before the period's last day is not current.
+  const p = await run('media_stats', { since: '2024-01-01', until: '2024-12-31' }, ctx);
+  assert.deepEqual(p.watching.streaks, { current_days: 0, longest_days: 186, longest_ended: '2024-07-04' });
+
+  // Deleting a watch in the middle splits the streak; the only watch of a day is gone.
+  const [mid] = await ctx.store.list('media', { type: 'watch', where: { date: '2024-01-02' }, limit: 1 });
+  await run('media_remove', { watch_id: mid.id }, ctx);
+  const after = await run('media_stats', {}, ctx);
+  assert.deepEqual(after.watching.streaks, { current_days: 3, longest_days: 215, longest_ended: '2024-01-01' });
+  // Deleting one of two watches on a day keeps it.
+  const [dup] = await ctx.store.list('media', { type: 'watch', where: { date: '2026-11-29' }, limit: 1 });
+  await run('media_remove', { watch_id: dup.id }, ctx);
+  assert.equal((await run('media_stats', {}, ctx)).watching.streaks.current_days, 3);
 });
 
 // ---------------------------------------------------------------- recommend

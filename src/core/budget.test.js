@@ -78,6 +78,8 @@ function cases(S) {
     ['food_save_recipe', { name: 'Sheet Pan Gnocchi', cuisine: 'italian', ingredients: ['1 lb gnocchi', '1 pint cherry tomatoes', '1 red onion', '2 tbsp olive oil', '4 oz mozzarella'], steps: ['Heat oven to 425F', 'Toss everything on a sheet pan', 'Roast 25 minutes'], time_min: 35, servings: 4 }],
     ['food_log_cooked', { recipe: S.recipe.name, rating: 8 }],
     ['food_search', { query: 'tacos' }],
+    ['food_search', { query: 'phở' }, 'accented query'],
+    ['food_search', { query: 'banh mi', kind: 'dish' }, 'accent-free query'],
     ['food_search', { status: 'want_to_try', area: 'downtown' }, 'wishlist downtown'],
     ['food_favorites', { place: S.place.name }],
     ['food_favorites', {}, 'overall'],

@@ -16,6 +16,7 @@
 // the backfills at the bottom of this file.
 import { defineTool, ToolError, localDate } from '../../core/tools.js';
 import { search } from '../../core/search.js';
+import { foldBackfill } from '../../core/backfill.js';
 import { newId } from '../../core/store.js';
 import {
   round, num, bool, str, weightUnit, distanceUnit, weightQty, distanceQty, toKg, toKm, convertWeight, convertDistance,
@@ -1180,5 +1181,5 @@ export default {
   description:
     'Calorie/macro tracking (log meals with estimated nutrition), workouts with personal records, body weight, goals, daily summaries, trends, history search and workout suggestions.',
   tools: [logMeal, logWorkout, logWeight, setGoals, getGoalsTool, daySummary, stats, searchTool, suggestWorkout, updateEntry, deleteEntry],
-  backfills: [workoutFieldsBackfill, prBackfill],
+  backfills: [workoutFieldsBackfill, prBackfill, foldBackfill('fitness-search-fold', D)],
 };

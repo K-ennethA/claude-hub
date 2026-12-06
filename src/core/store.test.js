@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { SqliteD1, testContext, FREE_QUERY_LIMIT } from '../testing/sqlite-d1.js';
-import { Store, after } from './store.js';
-import { runBackfills, parentBackfill } from './backfill.js';
+import { Store, after, FOLD_KEY } from './store.js';
+import { runBackfills, parentBackfill, foldBackfill } from './backfill.js';
 import { runTool } from './tools.js';
 import { TOOLS } from '../registry.js';
 
@@ -230,6 +230,72 @@ test('find(): words prefiltered in SQL, plurals trimmed', async () => {
   assert.deepEqual((await store.find('food', { type: 'place', text: 'tacos' })).map((r) => r.id), ['p1']);
   assert.deepEqual((await store.find('food', { type: 'place', text: 'PHO or tacos' })).map((r) => r.id).sort(), ['p1', 'p2']);
   assert.equal((await store.find('food', { type: 'place', text: '' })).length, 2);
+});
+
+test('find(): accents and case are ignored both ways, in SQL and nowhere visible', async () => {
+  const { d1, store } = await library();
+  await store.putMany('food', [
+    { id: 'd1', type: 'dish', name: 'Phở Bò Tái', notes: 'CRÈME BRÛLÉE after' },
+    { id: 'd2', type: 'dish', name: 'Pho Ga' },
+    { id: 'd3', type: 'dish', name: 'Pokémon bowl', tags: ['Smørrebrød', 'Straße'] },
+    { id: 'd4', type: 'dish', name: 'Борщ' },
+  ]);
+  const ids = async (text) => (await store.find('food', { type: 'dish', text })).map((r) => r.id).sort();
+  assert.deepEqual(await ids('pho'), ['d1', 'd2']);
+  assert.deepEqual(await ids('PHỞ'), ['d1', 'd2']);
+  assert.deepEqual(await ids('creme brulee'), ['d1']);
+  assert.deepEqual(await ids('pokemon'), ['d3']);
+  assert.deepEqual(await ids('smorrebrod'), ['d3']);
+  assert.deepEqual(await ids('strasse'), ['d3']);
+  assert.deepEqual(await ids('борщ'), ['d4']);
+  // The folded words live in the row, but no read returns them, and a rewrite keeps them right.
+  assert.match((await d1.prepare("SELECT data FROM records WHERE id = 'd1'").first()).data, /"_f":"pho bo tai creme brulee"/);
+  assert.equal((await d1.prepare("SELECT data FROM records WHERE id = 'd2'").first()).data.includes(FOLD_KEY), false, 'plain ASCII needs none');
+  const d1rec = await store.get('food', 'd1');
+  assert.equal(d1rec[FOLD_KEY], undefined);
+  assert.equal((await store.list('food', { type: 'dish' })).some((r) => FOLD_KEY in r), false);
+  await store.patch('food', 'd1', { name: 'Bún Chả', notes: null });
+  assert.deepEqual(await ids('pho'), ['d2']);
+  assert.deepEqual(await ids('bun cha'), ['d1']);
+});
+
+test('foldBackfill adds folded words to records saved before, in steps, and is safe to rerun', async () => {
+  const d1 = new SqliteD1();
+  const store = new Store(d1);
+  // Rows as an older version wrote them: no folded words.
+  const insert = d1.db.prepare("INSERT INTO records (domain, id, type, date, data, device, created_at, updated_at) VALUES ('food', ?, 'dish', NULL, ?, 'x', 't', 't')");
+  for (let i = 0; i < 450; i++) insert.run(`d${String(i).padStart(3, '0')}`, JSON.stringify({ name: i % 50 ? `Dish ${i}` : `Phở ${i}` }));
+  assert.equal((await store.find('food', { text: 'pho' })).length, 0);
+  const backfills = [foldBackfill('food-search-fold', 'food')];
+  let runs = 0;
+  let r;
+  do {
+    r = await runBackfills(d1, { backfills, maxSteps: 1 });
+    runs++;
+  } while (r.pending);
+  assert.equal(runs, 3);
+  assert.equal((await store.find('food', { text: 'pho' })).length, 9);
+  const q0 = d1.queries;
+  const step = await backfills[0].step({ store }, undefined);
+  assert.equal(d1.queries - q0, 1, 'a second run only reads');
+  assert.equal(step.cursor, 'd204', 'and skips rows that have their folded words');
+});
+
+test('runs(): streaks of consecutive days in SQL; values: distinct values in one row', async () => {
+  const d1 = new SqliteD1();
+  const store = new Store(d1);
+  const days = ['2025-12-30', '2025-12-31', '2026-01-01', '2026-01-01', '2026-01-03', '2026-02-01', '2026-02-02', '2026-02-03'];
+  await store.putMany('media', days.map((date, i) => ({ type: 'watch', date, kind: i === 4 ? 'movie' : 'tv' })));
+  assert.deepEqual(await store.runs('media', { type: 'watch' }), {
+    longest: { first: '2026-02-01', last: '2026-02-03', days: 3 },
+    last: { first: '2026-02-01', last: '2026-02-03', days: 3 },
+  });
+  const r = await store.runs('media', { type: 'watch', until: '2026-01-31', where: { kind: 'tv' } });
+  assert.deepEqual(r, { longest: { first: '2025-12-30', last: '2026-01-01', days: 3 }, last: { first: '2025-12-30', last: '2026-01-01', days: 3 } });
+  assert.equal(await store.runs('media', { type: 'nothing' }), null);
+
+  const [g] = await store.group('media', { type: 'watch', values: ['kind', 'missing'] });
+  assert.deepEqual([g.count, g.values.kind.sort(), g.values.missing], [8, ['movie', 'tv'], []]);
 });
 
 test('parentBackfill sets parent from an existing field, in steps', async () => {

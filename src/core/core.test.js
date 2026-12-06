@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { testContext } from '../testing/sqlite-d1.js';
-import { search } from './search.js';
+import { search, fold, tokenize } from './search.js';
 import { defineTool, runTool, localDate } from './tools.js';
 import { handleMessage } from '../mcp.js';
 
@@ -40,6 +40,21 @@ test('search: text, filters, dates', () => {
   assert.deepEqual(search(recs, { filters: { genres: 'Drama' } }).map((r) => r.id), ['1']);
   assert.deepEqual(search(recs, { since: '2026-02-01' }).map((r) => r.id), ['3', '2']);
   assert.deepEqual(search(recs, { query: 'zzz' }), []);
+});
+
+test('search: accents and case are ignored on both sides', () => {
+  assert.equal(fold('Phở Bò Tái'), 'pho bo tai');
+  assert.equal(fold('Crème Brûlée'), 'creme brulee');
+  assert.equal(fold('Smørrebrød Straße Æble İstanbul'), 'smorrebrod strasse aeble istanbul');
+  assert.deepEqual(tokenize('Борщ & 東京ラーメン'), ['борщ', '東京ラーメン'], 'words of any script are kept');
+  const recs = [
+    { id: '1', name: 'Phở Hòa', date: '2026-01-01' },
+    { id: '2', name: 'Pho 79', date: '2026-02-01' },
+    { id: '3', name: 'Pokémon Café', date: '2026-03-01' },
+  ];
+  assert.deepEqual(search(recs, { query: 'pho' }).map((r) => r.id), ['2', '1']);
+  assert.deepEqual(search(recs, { query: 'PHỞ HOA' }).map((r) => r.id), ['1', '2']);
+  assert.deepEqual(search(recs, { query: 'pokemon cafe' }).map((r) => r.id), ['3']);
 });
 
 test('tools: validation and local date', async () => {

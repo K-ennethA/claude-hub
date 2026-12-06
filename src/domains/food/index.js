@@ -19,7 +19,7 @@
 // in SQL, always with a limit. A recipe's ingredient `keys` (for deal matching) are written with
 // it. place_name / recipe_name on children are a snapshot from when they were logged: views look
 // up the live name, so renaming a place writes one record.
-import { parentBackfill } from '../../core/backfill.js';
+import { parentBackfill, foldBackfill } from '../../core/backfill.js';
 import { defineTool, ToolError, localDate } from '../../core/tools.js';
 import { search } from '../../core/search.js';
 import { newId } from '../../core/store.js';
@@ -29,7 +29,7 @@ import {
   summarize, correctLatest, placeView, dishView, recipeView, visitView, cookView, viewOf, clean,
 } from './lib.js';
 import { currentDeals, recipeOnSale, sharedIngredients, recipeKeys } from '../kitchen/deals.js';
-import { ingredientKey, ingredientKeys } from '../kitchen/lib.js';
+import { ingredientKeys } from '../kitchen/lib.js';
 
 // ---------- reads ----------
 
@@ -1187,6 +1187,8 @@ function tasteProfile({ places, recipes, loved, bad, placeById }) {
 }
 
 const DISH_BRIEF = ['name', 'place_id', 'place_name', 'source', 'rating', 'times_had', 'would_order_again'];
+// Cooking only needs places for the taste profile (cuisines, avoid list, names), not the wishlist.
+const PLACE_TASTE = ['name', 'status', 'cuisine', 'rating', 'visit_count', 'last_visited'];
 
 const recommend = defineTool({
   name: 'food_recommend',
@@ -1221,8 +1223,10 @@ const recommend = defineTool({
     const craving = args.craving ? cleanQuery(args.craving) : '';
     const findText = (type, text, fields) => (text ? ctx.store.find(DOMAIN, { type, text, fields, limit: 100 }) : []);
 
+    // Reads are bounded by what each part of the answer needs (docs/DATA-MODEL.md, section 3): the
+    // place and recipe catalogs, the newest or best few log rows, and text prefilters in SQL.
     const [places, recipes, recentVisits, recentCooks, loved, low, skipped, cravingDishes, cuisineDishes, withVisits, occasionVisits] = await Promise.all([
-      placeCatalog(ctx, PLACE_VIEW),
+      wantPlaces ? placeCatalog(ctx, PLACE_VIEW) : placeCatalog(ctx, PLACE_TASTE, { status: { ne: 'want_to_try' } }),
       recipeCatalog(ctx, RECIPE_VIEW),
       ctx.store.list(DOMAIN, { type: 'visit', since: recentSince, until: today, fields: ['place_id', 'place_name', 'dishes'], limit: 15 }),
       ctx.store.list(DOMAIN, { type: 'cook', since: recentSince, until: today, fields: ['recipe_id', 'recipe_name'], limit: 15 }),
@@ -1296,19 +1300,17 @@ const recommend = defineTool({
     }
 
     if (wantRecipes) {
-      // What is on sale, and what the week already needs, so suggestions can share a shop.
-      const [deals, pantry, plans, groceries] = await Promise.all([
+      // What is on sale, and what the week already needs, so suggestions can share a shop. Only the
+      // ingredient keys of the pantry and the grocery list are needed: one row each, from SQL.
+      const [deals, keyRows, plans] = await Promise.all([
         currentDeals(ctx, today),
-        ctx.store.list('kitchen', { type: 'pantry', fields: ['key'], all: true }),
+        ctx.store.group('kitchen', { type: ['pantry', 'grocery'], where: { checked: { exists: false } }, by: 'type', values: ['key'] }),
         ctx.store.list('kitchen', { type: 'plan', since: today, until: addDays(today, 6), fields: ['recipe_id'], limit: 100 }),
-        ctx.store.list('kitchen', { type: 'grocery', where: { checked: { exists: false } }, fields: ['name', 'key'], all: true }),
       ]);
-      const staples = pantry.map((p) => p.key);
+      const keysOf = (type) => keyRows.find((g) => g.key === type)?.values.key ?? [];
+      const staples = keysOf('pantry');
       const plannedIds = new Set(plans.map((p) => p.recipe_id).filter(Boolean));
-      const weekKeys = [
-        ...recipes.filter((r) => plannedIds.has(r.id)).flatMap((r) => recipeKeys(r, staples)),
-        ...groceries.map((g) => g.key || ingredientKey(g.name)),
-      ];
+      const weekKeys = [...recipes.filter((r) => plannedIds.has(r.id)).flatMap((r) => recipeKeys(r, staples)), ...keysOf('grocery')];
       const cands = [];
       for (const r of recipes) {
         if (r.would_make_again === false || r.rating <= 4) continue;
@@ -1391,5 +1393,6 @@ export default {
     parentBackfill('food-dish-parent', DOMAIN, 'dish', 'place_id'),
     parentBackfill('food-cook-parent', DOMAIN, 'cook', 'recipe_id'),
     recipeKeysBackfill,
+    foldBackfill('food-search-fold', DOMAIN),
   ],
 };
