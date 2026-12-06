@@ -10,6 +10,8 @@
 //            watch_count?, last_watched?   (running totals, see below)
 //   watch  { date, parent (= title_id), title_id, title_name, kind, season?, episode?, episodes?,
 //            finished_season?, finished?, rating?, rewatch?, with_whom?, notes? }
+// People (src/core/people.js): a watch is linked `with` who watched it (with_whom keeps their names
+// too), and a title `recommended_by` who suggested it (added_from says "recommended by Sam").
 //
 // Titles are a catalog (loaded whole); watches are a log (read by date window, limit, parent, or
 // totals in SQL). A title keeps running totals of its watches, `watch_count` and `last_watched`,
@@ -18,6 +20,7 @@ import { parentBackfill, foldBackfill } from '../../core/backfill.js';
 import { defineTool, ToolError, localDate } from '../../core/tools.js';
 import { search, fold } from '../../core/search.js';
 import { newId, mergeRecord } from '../../core/store.js';
+import { withInput, withPeople, recommendedBy, putWithPeople, newPeople, recordsWith, peopleBackfill, splitNames } from '../../core/people.js';
 import {
   resolveTitle, nameScore, canonGenre, toList, genreMatches, platformKey, parseDay, addDays, daysBetween,
   checkRating, checkYear, prune, progressKey, progressLabel, nextUp, normalizeName, AUTO_MATCH,
@@ -138,7 +141,8 @@ const META_INPUT = {
   platform: str('Where they watch it, e.g. "Netflix", "Apple TV+", "theater".'),
   runtime_min: { type: 'integer', description: 'Movie runtime, or typical episode length for tv, in minutes (from your knowledge). Used for "short" filters and hours stats.' },
   seasons: { type: 'integer', description: 'tv: number of seasons released so far, if known.' },
-  added_from: str('Where the idea came from, e.g. "recommended by Sam", "trailer".'),
+  added_from: str('Where the idea came from, e.g. "trailer", "Reddit thread".'),
+  recommended_by: str('Who suggested it, e.g. "Sam": linked to that person (added_from becomes "recommended by Sam" when empty).'),
   priority: { type: 'string', enum: PRIORITIES, description: 'Watchlist priority ("really want to see it" -> high).' },
   notes: str('Free notes.'),
 };
@@ -155,6 +159,7 @@ function metaChanges(args) {
   if (args.runtime_min !== undefined) c.runtime_min = args.runtime_min;
   if (args.seasons !== undefined) c.seasons = args.seasons;
   if (args.added_from !== undefined) c.added_from = args.added_from;
+  else if (args.recommended_by) c.added_from = `recommended by ${String(args.recommended_by).trim()}`;
   if (args.priority !== undefined) c.priority = args.priority;
   if (args.notes !== undefined) c.notes = args.notes;
   return c;
@@ -233,8 +238,9 @@ const addTitle = defineTool({
         added_date: today,
         started_date: status === 'watching' ? today : undefined,
       }));
-      const saved = await ctx.store.put(D, rec);
-      return { action: 'created', title: view(saved) };
+      const rb = await recommendedBy(ctx.store, [D, rec.id], args.recommended_by);
+      const [saved] = await putWithPeople(ctx.store, D, [rec], rb);
+      return prune({ action: 'created', title: view(saved), new_people: newPeople(rb) });
     }
 
     const changes = fillChanges(existing, meta);
@@ -251,9 +257,10 @@ const addTitle = defineTool({
       note = existing.status === 'watchlist' ? 'Already on the watchlist.' : `Already in the library as ${existing.status}.`;
     }
     if (rating !== undefined && rating !== existing.rating) changes.rating = rating;
-    if (!Object.keys(changes).length) return prune({ action: 'unchanged', title: view(existing), note });
-    const saved = await saveTitle(ctx, existing, changes);
-    return prune({ action: 'updated', title: view(saved), changed: Object.keys(changes), note });
+    const rb = await recommendedBy(ctx.store, [D, existing.id], args.recommended_by);
+    if (!Object.keys(changes).length && !rb.link.length) return prune({ action: 'unchanged', title: view(existing), note });
+    const [saved] = await putWithPeople(ctx.store, D, [mergeRecord(existing, changes)], rb);
+    return prune({ action: 'updated', title: view(saved), changed: Object.keys(changes), recommended_by: rb.names[0], new_people: newPeople(rb), note });
   },
 });
 
@@ -374,7 +381,8 @@ const logWatch = defineTool({
     rating: { type: 'number', description: '0-10 (convert "4 stars" to 8). Sets the title rating too.' },
     date: str('YYYY-MM-DD, "today", "yesterday". Default today (owner time zone).'),
     rewatch: { type: 'boolean', description: 'Override automatic rewatch detection.' },
-    with_whom: str('Who they watched with, e.g. "Alex".'),
+    with: withInput('they watched with'),
+    with_whom: str('Older name for with.'),
     notes: str('Thoughts on this viewing.'),
     platform: META_INPUT.platform,
     genres: META_INPUT.genres,
@@ -403,6 +411,7 @@ const logWatch = defineTool({
     const prevStatus = created ? undefined : title.status;
     const changes = created ? {} : fillChanges(title, meta);
     const watch = { id: newId('w_'), type: 'watch', date, parent: title.id, title_id: title.id, title_name: title.name, kind: title.kind };
+    const people = await withPeople(ctx.store, [D, watch.id], [...splitNames(args.with), ...splitNames(args.with_whom)]);
     let hint;
 
     if (title.kind === 'movie') {
@@ -441,13 +450,13 @@ const logWatch = defineTool({
       watch.rating = rating;
       changes.rating = rating;
     }
-    Object.assign(watch, prune({ with_whom: args.with_whom, notes: args.notes }));
+    Object.assign(watch, prune({ with_whom: people.names.join(', ') || args.with_whom, notes: args.notes }));
     if (changes.status === prevStatus) delete changes.status;
     // Running totals, written in the same batch as the watch.
     changes.watch_count = (title.watch_count || 0) + 1;
     if (!title.last_watched || date > title.last_watched) changes.last_watched = date;
 
-    const [updated, saved] = await ctx.store.putMany(D, [mergeRecord(title, changes), watch]);
+    const [updated, saved] = await putWithPeople(ctx.store, D, [mergeRecord(title, changes), watch], people);
     const newStatus = updated.status;
     return prune({
       logged: watchView(saved),
@@ -455,6 +464,7 @@ const logWatch = defineTool({
       created_title: created || undefined,
       status_change: prevStatus !== newStatus ? `${prevStatus ?? 'new'} -> ${newStatus}` : undefined,
       previous_rating: rating !== undefined && title.rating !== undefined && title.rating !== rating ? title.rating : undefined,
+      new_people: newPeople(people),
       hint,
     });
   },
@@ -525,9 +535,11 @@ const updateTitle = defineTool({
       if (!args.status && title.status === 'watchlist') changes.status = 'watching';
       if (!title.started_date) changes.started_date = today;
     }
+    if (args.recommended_by !== undefined && args.added_from === undefined) changes.added_from = args.recommended_by ? `recommended by ${args.recommended_by.trim()}` : null;
     if (!Object.keys(changes).length) throw new ToolError('Nothing to update: pass at least one field to change (status, rating, platform, genres, notes, season/episode...).');
-    const saved = await saveTitle(ctx, title, changes);
-    return { title: view(saved), changed: Object.keys(changes).filter((k) => !k.endsWith('_date')) };
+    const rb = await recommendedBy(ctx.store, [D, title.id], args.recommended_by);
+    const [saved] = await putWithPeople(ctx.store, D, [mergeRecord(title, changes)], rb);
+    return prune({ title: view(saved), changed: Object.keys(changes).filter((k) => !k.endsWith('_date')), new_people: newPeople(rb) });
   },
 });
 
@@ -791,9 +803,11 @@ const history = defineTool({
     let rows;
     let summary;
     if (args.with_whom) {
-      // Free text in a field: SQL keeps watches mentioning the name, code checks the field.
+      // Watches linked to that person; for a name that is no person, watches mentioning it.
       const who = fold(args.with_whom);
-      const found = (await ctx.store.find(D, { ...q, text: args.with_whom, limit: 200 })).filter((w) => fold(w.with_whom).includes(who));
+      const linked = await recordsWith(ctx.store, args.with_whom, { domain: D, type: 'watch', since, until, limit: 200 });
+      const found = (linked ?? (await ctx.store.find(D, { ...q, text: args.with_whom, limit: 200 })).filter((w) => fold(w.with_whom).includes(who)))
+        .filter((w) => (!title || w.title_id === title.id) && (!args.kind || w.kind === args.kind));
       rows = found.slice(0, limit);
       summary = {
         watches: found.length,
@@ -1134,13 +1148,15 @@ const recommend = defineTool({
 
     let withWhom;
     if (who) {
-      // Watches mentioning the person: SQL keeps rows containing the name, code checks the field.
-      const found = await ctx.store.find(D, { type: 'watch', text: args.with_whom, limit: 50, fields: ['title_id', 'title_name', 'with_whom'] });
+      // Watches with that person (linked), or mentioning the name when it is no person.
+      const fields = ['title_id', 'title_name', 'with_whom'];
+      const linked = await recordsWith(ctx.store, args.with_whom, { domain: D, type: 'watch', fields, limit: 50 });
+      const found = linked ?? (await ctx.store.find(D, { type: 'watch', text: args.with_whom, limit: 50, fields })).filter((w) => fold(w.with_whom).includes(who));
       const byId = new Map(titles.map((t) => [t.id, t]));
       const seen = new Set();
       withWhom = [];
       for (const w of found) {
-        if (!fold(w.with_whom).includes(who) || seen.has(w.title_id)) continue;
+        if (seen.has(w.title_id)) continue;
         seen.add(w.title_id);
         const t = byId.get(w.title_id);
         withWhom.push(prune({ name: t?.name ?? w.title_name, date: w.date, rating: t?.rating }));
@@ -1216,10 +1232,44 @@ export const titleTotalsBackfill = {
   },
 };
 
+/** People from the old fields: who watched with the owner, and who recommended a title. */
+export const watchPeopleBackfill = peopleBackfill('media-watch-people', D, 'watch', [{ field: 'with_whom', rel: 'with' }]);
+export const titlePeopleBackfill = peopleBackfill('media-title-people', D, 'title', [
+  { field: 'added_from', rel: 'recommended_by', names: (v) => (/^\s*recommended by\s+/i.test(v || '') ? v : []) },
+]);
+
+/** How watches appear on the hub timeline (src/domains/hub). */
+const timelineEntries = [
+  {
+    type: 'watch',
+    label: 'watches',
+    fields: ['title_id', 'title_name', 'kind', 'season', 'episode', 'episodes', 'finished_season', 'finished', 'rating', 'rewatch'],
+    names: 'title_id',
+    line: (w, nameOf) => {
+      const ep = epLabel(w);
+      const done = w.finished && w.kind === 'tv' ? ', finished the show' : '';
+      return `${w.rewatch ? 'Rewatched' : 'Watched'} ${nameOf(w.title_id) ?? w.title_name}${ep ? ` ${ep}` : ''}${done}${w.rating !== undefined ? `, rated ${w.rating}` : ''}`;
+    },
+    // A day's episodes of one show: one line.
+    group: 'title_id',
+    lines: (watches, nameOf) => {
+      const ws = [...watches].sort((a, b) => (a.season ?? 0) - (b.season ?? 0) || (a.episode ?? 0) - (b.episode ?? 0));
+      const name = nameOf(ws[0].title_id) ?? ws[0].title_name;
+      const rated = ws.filter((w) => w.rating !== undefined).at(-1);
+      const tail = `${ws.some((w) => w.finished && w.kind === 'tv') ? ', finished the show' : ''}${rated ? `, rated ${rated.rating}` : ''}`;
+      if (ws.some((w) => !w.season || !w.episode)) return `Watched ${name} ${ws.length} times${tail}`;
+      const first = ws[0];
+      const eps = ws.reduce((n, w) => n + (w.episodes || 1), 0);
+      return `Watched ${name} S${first.season}E${first.episode - (first.episodes || 1) + 1} to S${ws.at(-1).season}E${ws.at(-1).episode} (${eps} episodes)${tail}`;
+    },
+  },
+];
+
 export default {
   name: 'media',
   description:
     'TV shows and movies: watchlist, watch log with episode progress and 0-10 ratings, search, history, stats, and taste-based recommendations (media_recommend).',
   tools: [addTitle, logWatch, rate, updateTitle, remove, searchTool, watchlist, history, stats, recommend],
-  backfills: [watchParentBackfill, titleTotalsBackfill, foldBackfill('media-search-fold', D)],
+  backfills: [watchParentBackfill, titleTotalsBackfill, foldBackfill('media-search-fold', D), watchPeopleBackfill, titlePeopleBackfill],
+  timeline: timelineEntries,
 };

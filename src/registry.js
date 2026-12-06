@@ -6,8 +6,9 @@ import food from './domains/food/index.js';
 import sessions from './domains/sessions/index.js';
 import kitchen from './domains/kitchen/index.js';
 import books from './domains/books/index.js';
+import hub from './domains/hub/index.js';
 
-export const DOMAINS = [fitness, media, books, food, kitchen, sessions];
+export const DOMAINS = [fitness, media, books, food, kitchen, sessions, hub];
 
 export function buildRegistry(domains = DOMAINS) {
   const tools = new Map();
@@ -27,7 +28,7 @@ export const TOOLS = buildRegistry();
 // the detail (chart recipes and template); keep this short, because it is sent on every connect.
 export const HOW_TO = [
   'How to help:',
-  '- Logging: one sentence from the owner, one tool call. Log first, then confirm in one or two lines using the tool\'s message; mention PRs or goals reached. Estimate missing nutrition and mark it estimated. Ask at most one question, only when a guess could be badly wrong. Fix mistakes with id "last".',
+  '- Logging: one sentence from the owner, one tool call. Log first, then confirm in one or two lines using the tool\'s message; mention PRs or goals reached. Estimate missing nutrition and mark it estimated. Ask at most one question, only when a guess could be badly wrong. Fix mistakes with id "last". Who they were with goes in with.',
   '- Never log things the owner did not say they did, and search first if something may already be logged.',
   '- Charts ("show", "chart", "graph" my data): fetch with *_search, *_stats or *_history, then make one chart (an HTML artifact where available): bars for amounts per day or week, a line for weight, dashed line for the goal. Days with nothing logged are gaps (null), never 0. Under 3 points: give the numbers instead. Explain it in 2-3 sentences with real numbers.',
   '- Weekly review ("how was my week"): fitness_stats, media_history and food_history for the period (last 7 days unless they say otherwise). Write under ~200 words: a one-line headline with a number; food and training vs goals; what they watched; where they ate; one chart of calories per day vs goal; 2-3 optional ideas for next week from their watchlist, wishlist or fitness_suggest_workout. Skip empty areas silently; no moralising.',

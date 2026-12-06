@@ -6,8 +6,10 @@
 // add grocery items). Revoking deletes it.
 //
 // Records (domain 'shares'): link { name, hash, can_edit, scope: 'kitchen', last_used? }
+// A link named for a person ("Mom") is linked `shared_with` that person (src/core/people.js).
 import { newId } from '../core/store.js';
 import { ToolError } from '../core/tools.js';
+import { resolvePeople, linksTo, PEOPLE } from '../core/people.js';
 
 const D = 'shares';
 const enc = new TextEncoder();
@@ -31,8 +33,10 @@ export async function createShare(ctx, { name, canEdit }) {
   const existing = await listShares(ctx);
   if (existing.length >= 20) throw new ToolError('At most 20 share links. Revoke one you no longer use.');
   const token = b64url(crypto.getRandomValues(new Uint8Array(24)));
-  const link = await ctx.store.put(D, { id: newId('sh_'), type: 'link', name: clean, hash: await hashToken(token), can_edit: Boolean(canEdit), scope: 'kitchen' });
-  return { link, token };
+  const rec = { id: newId('sh_'), type: 'link', name: clean, hash: await hashToken(token), can_edit: Boolean(canEdit), scope: 'kitchen' };
+  const who = await resolvePeople(ctx.store, [clean], { strict: false });
+  const out = await ctx.store.commit({ put: { [PEOPLE]: who.put, [D]: [rec] }, link: linksTo([D, rec.id], 'shared_with', who.people) });
+  return { link: out.put[D][0], token };
 }
 
 export function listShares(ctx) {

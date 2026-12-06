@@ -13,7 +13,12 @@
 // owner has: titles, books, places, recipes) may be loaded whole with `all: true`. Log types
 // (meals, watches, visits...) grow forever, so they are read by date window, limit, parent, or
 // totals computed in SQL. Work done in SQL does not count toward the Worker's CPU limit.
+//
+// Links (the `links` table, section 2 of the plan) connect two records across domains: a visit
+// `with` a person, a planned meal `of` a recipe. They are written with `commit` in the same batch
+// as the records they connect, and read with `related`, `relatedMany` and `linkCounts`.
 import { fold } from './search.js';
+import { checkRel } from './links.js';
 
 const COLUMNS = new Set(['id', 'type', 'date', 'device', 'created_at', 'updated_at', 'domain']);
 
@@ -54,14 +59,16 @@ export function newId(prefix = '') {
 
 const SELECT_COLUMNS = 'id, type, date, device, created_at, updated_at';
 
-/** Columns plus all of `data`, or only the named JSON fields. */
-function selectSql(fields) {
-  if (!fields) return `${SELECT_COLUMNS}, data`;
+/** Columns plus all of `data`, or only the named JSON fields. `t`: the records table's alias in a join. */
+function selectSql(fields, t = '') {
+  const p = t ? `${t}.` : '';
+  const columns = t ? SELECT_COLUMNS.split(', ').map((c) => `${p}${c} AS ${c}`).join(', ') : SELECT_COLUMNS;
+  if (!fields) return `${columns}, ${p}data AS data`;
   const pairs = fields.filter((f) => !COLUMN_FIELDS.has(f)).map((f) => {
     if (!/^[a-z_][a-z0-9_]*$/.test(f)) throw new Error(`bad field name: ${f}`);
-    return `'${f}', data -> '$.${f}'`;
+    return `'${f}', ${p}data -> '$.${f}'`;
   });
-  return `${SELECT_COLUMNS}, ${pairs.length ? `json_object(${pairs.join(', ')})` : "'{}'"} AS data`;
+  return `${columns}, ${pairs.length ? `json_object(${pairs.join(', ')})` : "'{}'"} AS data`;
 }
 
 function orderSql(order) {
@@ -429,4 +436,310 @@ export class Store {
     const out = await this.db.batch(ids.map((id) => this.db.prepare(del).bind(domain, String(id))));
     return out.reduce((n, res) => n + (res?.meta?.changes ?? 0), 0);
   }
+
+  // ---------- links and writes across domains ----------
+  // A link is { from: [domain, id], rel, to: [domain, id], position?, data? }; `rel` is one of
+  // RELS (src/core/links.js). Both ends must exist when it is written (foreign keys), so write
+  // new records and their links together with commit(), which puts records first.
+
+  #linkStmt(l, ts) {
+    const [fd, fi] = linkEnd(l.from, 'from');
+    const [td, ti] = linkEnd(l.to, 'to');
+    return this.db.prepare(LINK_UPSERT).bind(fd, fi, checkRel(l.rel), td, ti, l.position ?? null, JSON.stringify(l.data ?? {}), ts);
+  }
+
+  /** { from?, to?, rel? }: the links of one record (either end), optionally of one relation. */
+  #unlinkStmt(u) {
+    const where = [];
+    const args = [];
+    for (const end of ['from', 'to']) {
+      if (!u[end]) continue;
+      const [d, id] = linkEnd(u[end], end);
+      where.push(`${end}_domain = ? AND ${end}_id = ?`);
+      args.push(d, id);
+    }
+    if (!where.length) throw new Error('unlink needs from or to');
+    if (u.rel !== undefined) {
+      where.push('rel = ?');
+      args.push(checkRel(u.rel));
+    }
+    return this.db.prepare(`DELETE FROM links WHERE ${where.join(' AND ')}`).bind(...args);
+  }
+
+  /** { from, to }: copies every link of record `from` onto record `to` (merging two people). */
+  #moveStmts(m) {
+    const [fd, fi] = linkEnd(m.from, 'from');
+    const [td, ti] = linkEnd(m.to, 'to');
+    const cols = 'from_domain, from_id, rel, to_domain, to_id, position, data, created_at';
+    return [
+      this.db.prepare(`INSERT INTO links (${cols}) SELECT ?, ?, rel, to_domain, to_id, position, data, created_at FROM links
+        WHERE from_domain = ? AND from_id = ? AND NOT (to_domain = ? AND to_id = ?) ON CONFLICT DO NOTHING`).bind(td, ti, fd, fi, td, ti),
+      this.db.prepare(`INSERT INTO links (${cols}) SELECT from_domain, from_id, rel, ?, ?, position, data, created_at FROM links
+        WHERE to_domain = ? AND to_id = ? AND NOT (from_domain = ? AND from_id = ?) ON CONFLICT DO NOTHING`).bind(td, ti, fd, fi, td, ti),
+    ];
+  }
+
+  /**
+   * Records of several domains and their links, in one transaction. One query.
+   *   move    [{ from, to }]          copy all links of one record onto another (runs first)
+   *   remove  { domain: [ids] }       delete records (their links go with them)
+   *   put     { domain: [records] }   insert or replace records
+   *   unlink  [{ from?, to?, rel? }]  delete links
+   *   link    [link]                  insert or update links (runs last, so new records exist)
+   * Returns { put: { domain: stored records }, removed, unlinked, linked }.
+   */
+  async commit({ move = [], remove = {}, put = {}, unlink = [], link = [] } = {}) {
+    const ts = this.now().toISOString();
+    const parts = [];
+    for (const m of move) for (const s of this.#moveStmts(m)) parts.push(['move', null, s]);
+    for (const [domain, ids] of Object.entries(remove)) {
+      checkDomain(domain);
+      for (const id of ids) parts.push(['remove', domain, this.db.prepare('DELETE FROM records WHERE domain = ? AND id = ?').bind(domain, String(id))]);
+    }
+    for (const [domain, recs] of Object.entries(put)) for (const r of recs) parts.push(['put', domain, this.#upsert(domain, r, ts)]);
+    for (const u of unlink) parts.push(['unlink', null, this.#unlinkStmt(u)]);
+    for (const l of link) parts.push(['link', null, this.#linkStmt(l, ts)]);
+    const out = { put: Object.fromEntries(Object.keys(put).map((d) => [d, []])), removed: 0, unlinked: 0, linked: 0 };
+    if (!parts.length) return out;
+    const res = await this.db.batch(parts.map((p) => p[2]));
+    parts.forEach(([kind, domain], i) => {
+      if (kind === 'put') out.put[domain].push(rowToRecord(res[i].results?.[0]));
+      else if (kind === 'remove') out.removed += res[i]?.meta?.changes ?? 0;
+      else if (kind === 'unlink') out.unlinked += res[i]?.meta?.changes ?? 0;
+      else if (kind === 'link') out.linked++;
+    });
+    return out;
+  }
+
+  /** Insert or update links. One query. Returns how many were written. */
+  async link(links) {
+    if (!links.length) return 0;
+    return (await this.commit({ link: links })).linked;
+  }
+
+  /** Delete links: each spec is { from?, to?, rel? }. One query. Returns how many were deleted. */
+  async unlink(...specs) {
+    if (!specs.length) return 0;
+    return (await this.commit({ unlink: specs })).unlinked;
+  }
+
+  /** SQL for the records linked to some records of one domain (see related()). */
+  #relatedSql(domain, ids, { rel, dir = 'both', domains, type, since, until, fields }) {
+    checkDomain(domain);
+    const list = (v) => (v === undefined ? [] : [].concat(v));
+    const rels = list(rel).map(checkRel);
+    const others = list(domains);
+    others.forEach(checkDomain);
+    const types = list(type);
+    const marks = (xs) => xs.map(() => '?').join(', ');
+    if (!['out', 'in', 'both'].includes(dir)) throw new Error(`bad dir: ${dir}`);
+    const parts = [];
+    const args = [];
+    for (const d of dir === 'both' ? ['out', 'in'] : [dir]) {
+      const [self, other] = d === 'out' ? ['from', 'to'] : ['to', 'from'];
+      const where = [`l.${self}_domain = ?`, `l.${self}_id IN (${marks(ids)})`];
+      args.push(domain, ...ids);
+      if (rels.length) {
+        where.push(`l.rel IN (${marks(rels)})`);
+        args.push(...rels);
+      }
+      if (others.length) {
+        where.push(`l.${other}_domain IN (${marks(others)})`);
+        args.push(...others);
+      }
+      if (types.length) {
+        where.push(`r.type IN (${marks(types)})`);
+        args.push(...types);
+      }
+      if (since) {
+        where.push(`${R_WHEN} >= ?`);
+        args.push(since);
+      }
+      if (until) {
+        where.push(`${R_WHEN} < ?`);
+        args.push(after(until));
+      }
+      parts.push(
+        `SELECT '${d}' AS dir, l.${self}_domain AS of_domain, l.${self}_id AS of_id, l.rel AS rel, l.position AS position, l.data AS link_data, ` +
+          `r.domain AS domain, ${R_WHEN} AS sort_when, ${selectSql(fields, 'r')} ` +
+          `FROM links l JOIN records r ON r.domain = l.${other}_domain AND r.id = l.${other}_id WHERE ${where.join(' AND ')}`
+      );
+    }
+    return { sql: parts.join(' UNION ALL '), args };
+  }
+
+  /**
+   * Records linked to one record, newest first (by `date`, else created_at). One query.
+   * Each comes back as the other record plus `domain`, `rel`, `dir` ('out': this record points at
+   * it; 'in': it points at this one) and `position` / `link` (the link's data) when set.
+   *   rel      a relation or array of them      dir     'out' | 'in' | 'both' (default)
+   *   domains  the other record's domain(s)     type    its type(s)
+   *   since, until, fields, limit (default 50)  as in list()
+   */
+  async related(domain, id, { limit = 50, ...q } = {}) {
+    const { sql, args } = this.#relatedSql(domain, [String(id)], q);
+    const { results } = await this.db.prepare(`${sql} ORDER BY sort_when DESC, created_at DESC LIMIT ?`).bind(...args, limit).all();
+    return results.map((row) => relatedRecord(row, q.fields));
+  }
+
+  /**
+   * related() for many records at once, e.g. the people of a page of history rows. One query.
+   * `refs` are [domain, id] pairs (any domains). Returns a Map from "domain:id" to its related
+   * records. Meant for links each record has a few of (rel 'with', dir 'out'); at most 500 rows
+   * per 40 records.
+   */
+  async relatedMany(refs, q = {}) {
+    const byDomain = new Map();
+    for (const r of refs) {
+      const [d, id] = linkEnd(r, 'ref');
+      byDomain.set(d, [...new Set([...(byDomain.get(d) || []), id])]);
+    }
+    const size = q.dir === 'both' || q.dir === undefined ? 20 : 40; // bound parameters per statement stay under D1's 100
+    const stmts = [];
+    for (const [d, ids] of byDomain) {
+      for (let i = 0; i < ids.length; i += size) {
+        const { sql, args } = this.#relatedSql(d, ids.slice(i, i + size), q);
+        stmts.push(this.db.prepare(`${sql} ORDER BY sort_when DESC LIMIT 500`).bind(...args));
+      }
+    }
+    const out = new Map();
+    if (!stmts.length) return out;
+    const results = stmts.length === 1 ? [(await stmts[0].all()).results] : (await this.db.batch(stmts)).map((r) => r.results);
+    for (const row of results.flat()) {
+      const key = `${row.of_domain}:${row.of_id}`;
+      out.set(key, [...(out.get(key) || []), relatedRecord(row, q.fields)]);
+    }
+    return out;
+  }
+
+  /**
+   * How many links each record of `domain` has, computed in SQL: e.g. how often each person
+   * was linked to, and when last. One query (a few for over 80 ids).
+   *   ids      only these records (default: all of the domain that have links)
+   *   dir      'in' (default: links pointing at them) or 'out'
+   *   rel, since, until (the other record's date)
+   *   by       any of 'id', 'rel', 'domain', 'type' (of the other record); default ['id']
+   * Returns [{ id?, rel?, domain?, type?, count, last }], `last` being the newest date.
+   */
+  async linkCounts(domain, { ids, dir = 'in', rel, since, until, by = ['id'] } = {}) {
+    checkDomain(domain);
+    if (!['out', 'in'].includes(dir)) throw new Error(`bad dir: ${dir}`);
+    const [self, other] = dir === 'out' ? ['from', 'to'] : ['to', 'from'];
+    const cols = { id: `l.${self}_id`, rel: 'l.rel', domain: 'r.domain', type: 'r.type' };
+    for (const b of by) if (!cols[b]) throw new Error(`bad linkCounts by: ${b}`);
+    const keys = by.map((b) => `${cols[b]} AS ${b}`);
+    const rels = rel === undefined ? [] : [].concat(rel).map(checkRel);
+    const chunks = ids === undefined ? [null] : [];
+    const unique = ids === undefined ? [] : [...new Set(ids.map(String))];
+    for (let i = 0; i < unique.length; i += 80) chunks.push(unique.slice(i, i + 80));
+    if (!chunks.length) return [];
+    const stmts = chunks.map((chunk) => {
+      const where = [`l.${self}_domain = ?`];
+      const args = [domain];
+      if (chunk) {
+        where.push(`l.${self}_id IN (${chunk.map(() => '?').join(', ')})`);
+        args.push(...chunk);
+      }
+      if (rels.length) {
+        where.push(`l.rel IN (${rels.map(() => '?').join(', ')})`);
+        args.push(...rels);
+      }
+      if (since) {
+        where.push(`${R_WHEN} >= ?`);
+        args.push(since);
+      }
+      if (until) {
+        where.push(`${R_WHEN} < ?`);
+        args.push(after(until));
+      }
+      return this.db
+        .prepare(
+          `SELECT ${[...keys, 'COUNT(*) AS n', `MAX(${R_WHEN}) AS last`].join(', ')} FROM links l ` +
+            `JOIN records r ON r.domain = l.${other}_domain AND r.id = l.${other}_id WHERE ${where.join(' AND ')}` +
+            (by.length ? ` GROUP BY ${by.map((b) => cols[b]).join(', ')}` : '')
+        )
+        .bind(...args);
+    });
+    const results = stmts.length === 1 ? [(await stmts[0].all()).results] : (await this.db.batch(stmts)).map((r) => r.results);
+    return results.flat().filter((row) => row.n > 0).map(({ n, last, ...k }) => ({ ...k, count: n, last }));
+  }
+
+  /** WHERE for timeline(): a date range over chosen [domain, type] pairs of every domain. */
+  #timelineWhere(kinds, since, until) {
+    if (!kinds?.length) throw new Error('timeline needs kinds: [[domain, type], ...]');
+    const where = [`(domain, type) IN (VALUES ${kinds.map(() => '(?, ?)').join(', ')})`];
+    const args = [];
+    for (const [d, t] of kinds) {
+      checkDomain(d);
+      args.push(d, t);
+    }
+    if (since) {
+      where.unshift(`${WHEN} >= ?`);
+      args.unshift(since);
+    }
+    if (until) {
+      where.splice(since ? 1 : 0, 0, `${WHEN} < ?`);
+      args.splice(since ? 1 : 0, 0, after(until));
+    }
+    return { where, args };
+  }
+
+  /**
+   * Records of several domains in a date range, newest first: the timeline. One query, on the
+   * idx_records_timeline index. `kinds` is a list of [domain, type]; each record also gets
+   * `domain`. fields and limit (default 50) as in list().
+   */
+  async timeline({ kinds, since, until, fields, limit = 50 } = {}) {
+    const q = this.#timelineWhere(kinds, since, until);
+    const { results } = await this.db
+      .prepare(`SELECT domain, ${selectSql(fields)} FROM records WHERE ${q.where.join(' AND ')} ORDER BY ${orderSql()} LIMIT ?`)
+      .bind(...q.args, limit)
+      .all();
+    return results.map((row) => ({ ...toRecord(row, fields), domain: row.domain }));
+  }
+
+  /** How many records of each [domain, type] fall in a date range. One query. Returns [{ domain, type, count }]. */
+  async timelineTotals({ kinds, since, until } = {}) {
+    const q = this.#timelineWhere(kinds, since, until);
+    const { results } = await this.db
+      .prepare(`SELECT domain, type, COUNT(*) AS n FROM records WHERE ${q.where.join(' AND ')} GROUP BY domain, type`)
+      .bind(...q.args)
+      .all();
+    return results.map((r) => ({ domain: r.domain, type: r.type, count: r.n }));
+  }
+}
+
+// ---------- links: helpers ----------
+
+const LINK_UPSERT = `INSERT INTO links (from_domain, from_id, rel, to_domain, to_id, position, data, created_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  ON CONFLICT (from_domain, from_id, rel, to_domain, to_id) DO UPDATE SET position = excluded.position, data = excluded.data`;
+
+// WHEN for the records table joined as `r`.
+const R_WHEN = 'COALESCE(r.date, r.created_at)';
+
+/** A link end or record reference: [domain, id], checked. */
+function linkEnd(end, what) {
+  if (!Array.isArray(end) || end.length !== 2 || end[1] === undefined || end[1] === null || end[1] === '') {
+    throw new Error(`${what} must be [domain, id]`);
+  }
+  checkDomain(end[0]);
+  return [end[0], String(end[1])];
+}
+
+/** A row of related(): the other record, with which link led to it. */
+function relatedRecord(row, fields) {
+  const rec = toRecord(row, fields);
+  rec.domain = row.domain;
+  rec.rel = row.rel;
+  rec.dir = row.dir;
+  if (row.position !== null && row.position !== undefined) rec.position = row.position;
+  if (row.link_data && row.link_data !== '{}') {
+    try {
+      rec.link = JSON.parse(row.link_data);
+    } catch {
+      /* ignore a corrupted link */
+    }
+  }
+  return rec;
 }

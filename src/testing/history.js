@@ -557,6 +557,30 @@ function sessions() {
   return out;
 }
 
+// ======================================================================= people
+// Names as people really type them, so the people backfills have to match them: the same
+// person in another case or without an accent, several names in one with_whom, and "my mom".
+// Edits records made above in place, without drawing random numbers (the rest stays as it was).
+// Returns the share links (named for who they are for), as the kitchen's requests expect.
+function people(med, fd) {
+  med.watches.forEach((w, i) => {
+    if (!w.with_whom) return;
+    if (i % 9 === 0) w.with_whom = 'Alex and Sam';
+    else if (i % 13 === 0) w.with_whom = w.with_whom.toLowerCase();
+  });
+  fd.visits.forEach((v, i) => {
+    if (i % 10 === 0) v.companions = [...v.companions, i % 20 === 0 ? 'Zoë' : 'zoe'];
+    if (i % 17 === 0) v.companions = v.companions.map((c) => (c === 'Mom' ? 'my mom' : c));
+  });
+  fd.cooks.forEach((c, i) => {
+    if (i % 12 === 0) c.companions = [...(c.companions || []), 'ZOE'];
+  });
+  return [
+    { id: 'sh_a', type: 'link', name: 'Alex', hash: 'seed-hash-a', can_edit: true, scope: 'kitchen' },
+    { id: 'sh_b', type: 'link', name: 'Sam', hash: 'seed-hash-b', can_edit: false, scope: 'kitchen' },
+  ];
+}
+
 // ======================================================================= main
 export async function historyContext() {
   seedState = 1234567; // same data on every call
@@ -568,6 +592,8 @@ export async function historyContext() {
   const fd = food();
   const kit = kitchen(fd.recipes);
   const ses = sessions();
+  const shares = people(med, fd);
+  await ctx.store.putMany('shares', shares);
   await ctx.store.putMany('fitness', fit);
   await ctx.store.putMany('media', [...med.titles, ...med.watches]);
   await ctx.store.putMany('books', bks);
@@ -604,7 +630,8 @@ export async function historyContext() {
 
   const count = (dom) => Object.fromEntries(db.prepare('SELECT type, COUNT(*) n FROM records WHERE domain = ? GROUP BY type').all(dom).map((r) => [r.type, r.n]));
   const volumes = {};
-  for (const dom of ['fitness', 'media', 'books', 'food', 'kitchen', 'sessions']) volumes[dom] = count(dom);
+  for (const dom of ['fitness', 'media', 'books', 'food', 'kitchen', 'sessions', 'people', 'shares']) volumes[dom] = count(dom);
+  volumes.links = Object.fromEntries(db.prepare('SELECT rel, COUNT(*) n FROM links GROUP BY rel').all().map((r) => [r.rel, r.n]));
   volumes.food_dish_ratings = fd.counts.dish_ratings;
   volumes.media_episodes = med.watches.filter((w) => w.kind === 'tv').reduce((n, w) => n + (w.episodes || 1), 0);
   volumes.total_rows = db.prepare('SELECT COUNT(*) n FROM records').get().n;

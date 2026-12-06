@@ -44,6 +44,7 @@ Recommendations
   - If a name is ambiguous, or only a near-miss typo matches ("Sushi Ray" vs "Sushi Ran"), the tool returns an error listing the candidates with their ids. Claude asks you, then retries with the id (or `new_place: true`). Nothing is written when this happens.
 - **Wishlist.** `food_add_place` without a rating adds a place as `want_to_try`. Your first logged visit flips it to `visited`.
 - **How records link.** A visit and a restaurant dish point to their place (`parent`), a cook log to its recipe, so a place's or recipe's page reads only its own records. Home dishes have no place. Recipes keep their ingredient `keys` for matching deals. Hubs made before these fields fill them in by themselves after an update (backfills).
+- **People.** `with` on `food_log_visit`, `food_log_cooked` and `food_update` (an edit replaces who was there), and `recommended_by` on `food_add_place`, take names. Each is matched to a person in the hub, ignoring case and accents ("zoe" = "Zoë", "my mom" = "Mom"), or added as a new one, and linked to the visit, cook or place; the answer lists `new_people`. Visits and cooks still store the names in `companions` (the older argument name still works). `food_recommend` with `with_whom` reads these links. Recommenders that are not people ("TikTok", "Eater list") are kept as text only. Older records are linked by the `food-visit-people`, `food-cook-people` and `food-place-people` backfills.
 - **Dates** default to today in your time zone (`TIMEZONE`). "today" and "yesterday" are accepted.
 
 ## Tools

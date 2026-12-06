@@ -254,4 +254,6 @@ export default {
   description: 'Index of Claude Code sessions on all machines: find what was being worked on and where to resume it.',
   tools: [recordEvent, find, projects, update, remove],
   backfills: [archivedFalseBackfill, foldBackfill('sessions-search-fold', DOMAIN)],
+  // On the hub timeline (src/domains/hub): one line a day.
+  timeline: [{ type: 'session', label: 'Claude Code sessions', daily: {}, line: (g) => `Claude Code: ${g.count} session${g.count === 1 ? '' : 's'}` }],
 };

@@ -10,6 +10,8 @@ export default {
   name: 'media',                       // also the storage domain key
   description: 'TV and movie tracker…', // one line, shown to Claude at connect time
   tools: [ /* defineTool(...) */ ],
+  backfills: [ /* optional, see "Data backfills" */ ],
+  timeline: [ /* optional, see "The timeline" */ ],
 };
 ```
 
@@ -64,6 +66,7 @@ A log record that belongs to a catalog record (a watch of a title, a visit to a 
 | `await store.putMany(domain, records)` | Insert or replace many in one transaction. Returns the stored records. |
 | `await store.removeMany(domain, ids)` | Delete many in one transaction. Returns how many were removed. |
 | `await store.write(domain, { put, remove })` | Puts and deletes together in one transaction (one query). Returns `{ put, removed }`. |
+| `await store.commit({ move, remove, put, unlink, link })` | Writes across domains and links in one transaction (one query), in an order the foreign keys accept. `put`/`remove` are `{ domain: [...] }`. Returns `{ put: { domain: records }, removed, unlinked, linked }`. |
 | `mergeRecord(record, changes)` | What `patch` would store, without touching the database. Use it to change records you already loaded, then `putMany` them. |
 
 **Query budget.** On Cloudflare's free plan, one request can run at most 50 database queries, and a batch counts as one. `put`, `get`, `list` and `remove` are one query each; `patch` is two; `putMany` and `removeMany` are one no matter how many rows. Never call `put`, `patch` or `remove` in a loop over user data: collect the changes and write them with `putMany` and `removeMany`. Tests can check a tool's cost with `ctx.queries()` from `testContext()` (see `src/core/store.test.js`).
@@ -73,6 +76,63 @@ A log record that belongs to a catalog record (a watch of a title, a visit to a 
 **Text matching** ignores case and accents everywhere: use `fold(text)` (or `foldIncludes(text, part)`) from `src/core/search.js` when comparing text in code, never `toLowerCase()`, so code agrees with `find`. For `find` to match accented text, `put` keeps folded words inside the record (as `_f`; reads never return it). A domain that uses `find` exports `foldBackfill('<domain>-search-fold', domain)` from `src/core/backfill.js` so records saved before get them.
 
 **Data backfills.** When a change needs existing data moved or derived (setting `parent`, rebuilding totals), export it from your domain as `backfills: [...]` on the default export. Use `parentBackfill(name, domain, type, field)` from `src/core/backfill.js` for parents. Steps run in the background a few at a time, resume from a cursor, write at most about 200 records, and must be safe to run twice. The test history runs every backfill, so the budget test checks them.
+
+## Links and people
+
+Connections that cross domains or point at a person are rows of the `links` table, not ids or
+names inside JSON (docs/DATA-MODEL.md, section 2). A link is `{ from: [domain, id], rel, to:
+[domain, id], position?, data? }`; `rel` must be in the vocabulary in `src/core/links.js` (add
+a word there, with a comment, before using it). Both ends must exist, and deleting either one
+deletes the link.
+
+| Call | Does |
+|---|---|
+| `await store.link(links)` / `store.unlink({ from?, to?, rel? }, ...)` | Add (or update) links / remove matching links. One query. |
+| `await store.related(domain, id, { rel, dir, domains, type, since, until, fields, limit })` | The records linked to one record, newest first, each with `domain`, `rel`, `dir` ('out' or 'in'), `position` and the link's `data`. Limit 50 by default. |
+| `await store.relatedMany([[domain, id], ...], { rel, dir, fields })` | The same for a page of records, in one query: a `Map` keyed `"domain:id"`. Use it to name the people of a list. |
+| `await store.linkCounts(domain, { ids, dir, rel, since, until, by })` | How many links each record has and the latest date, in SQL. `by`: any of `id`, `rel`, `domain`, `type`. |
+| `await store.timeline({ kinds: [[domain, type]], since, until, fields, limit })` / `timelineTotals(...)` | Records of chosen types of every domain in a date range, newest first / counted. |
+
+**People** are `person` records in the `people` domain: `{ name, aliases, relation?, notes? }`.
+Use `src/core/people.js`, never your own matching:
+- A logging tool that knows who was there takes `with` (`withInput('they ate with')` for the
+  schema): a list of names or a string like "Sam and Alex". In the handler,
+  `const w = await withPeople(ctx.store, [domain, rec.id], args.with)` (pass `{ replace: true }`
+  in an edit), then `putWithPeople(ctx.store, domain, records, w)` writes the records, any new
+  people and the links in one query. Answer with `new_people: newPeople(w)` so Claude can say who
+  was added.
+- `recommended_by` works the same with `recommendedBy(ctx.store, [domain, id], args.recommended_by)`;
+  sources that are not people ("TikTok", "an Eater list") are kept as text and not linked.
+- To filter by a person, `recordsWith(ctx.store, name, { domain, type, since, limit })` reads the
+  linked records, or returns `null` for a name no person has (fall back to a text search then).
+- Names match ignoring case, accents and punctuation ("zoe" is "Zoë"), by alias, or by a unique
+  first name. An ambiguous first name is a `ToolError` asking for the full name; an unknown name
+  becomes a new person.
+- To turn an old names field into links, add `peopleBackfill(name, domain, type, [{ field, rel }])`
+  to your `backfills`.
+
+## The timeline
+
+`hub_timeline` shows every domain by day. A domain takes part by declaring, on its default export,
+how its records read as one line (`src/domains/hub/index.js` has the details):
+
+```js
+timeline: [
+  // One line per record. `names` looks up that id's live name; return [text, detail] to put
+  // "with Sam" between them ("Ate at X with Sam: tacos").
+  { type: 'visit', label: 'meals out', fields: ['place_id', 'dishes'], names: 'place_id',
+    line: (v, nameOf) => [`Ate at ${nameOf(v.place_id)}`, v.dishes.join(', ')] },
+  // One line per day, totals in SQL.
+  { type: 'meal', label: 'meals logged', daily: { sum: ['totals.calories'] }, line: (g) => `Food: ${g.count} meals` },
+  // A catalog record dated by one of its fields.
+  { type: 'book', label: 'books finished', when: 'finished_date', fields: ['title'], line: (b) => `Finished ${b.title}` },
+],
+```
+
+Add `group: 'title_id'` and `lines(records, nameOf)` to collapse a day's records with the same
+value into one line (a show's episodes). `label` is the plural used in totals. People named with
+`with` are added to each line by the hub.
+
 
 ## Budgets
 

@@ -7,11 +7,13 @@
 //          added_date, started_date?, finished_date?, date_estimated?, times_read? }
 // date_estimated: true when finished_date is a guess (the intake page's "read it recently").
 // A book read before the owner used the hub has no finished_date and the tag READ_BEFORE_HUB.
+// recommended_by is also a link to that person when it names one (src/core/people.js).
 // Books are a catalog, so tools load them whole. Answers stay small however big it gets: lists
 // are capped per section with counts, and books_recommend checks ideas (`check`) instead of
 // sending the library.
 import { defineTool, ToolError, localDate } from '../../core/tools.js';
 import { newId } from '../../core/store.js';
+import { recommendedBy, putWithPeople, newPeople, peopleBackfill } from '../../core/people.js';
 
 const D = 'books';
 const STATUSES = ['to_read', 'reading', 'finished', 'dropped'];
@@ -109,7 +111,7 @@ const BOOK_INPUT = {
   genres: { type: ['array', 'string'], items: { type: 'string' }, description: 'Genres, lowercase, e.g. ["literary fiction","sci-fi"]. Fill in from your own knowledge.' },
   tags: { type: ['array', 'string'], items: { type: 'string' }, description: 'e.g. "book club", "cozy", "re-read"' },
   notes: { type: 'string' },
-  recommended_by: { type: 'string' },
+  recommended_by: { type: 'string', description: 'Who suggested it, e.g. "Sam" (linked to that person) or "book club".' },
   priority: { type: 'string', enum: PRIORITIES },
 };
 
@@ -139,9 +141,13 @@ const add = defineTool({
         priority: args.priority, added_date: today,
       });
       if (args.status && args.status !== 'to_read') b = withStatus(b, args.status, today);
-      return { action: 'created', book: bookView(await ctx.store.put(D, clean(b))) };
+      const rb = await recommendedBy(ctx.store, [D, b.id], args.recommended_by);
+      const [saved] = await putWithPeople(ctx.store, D, [clean(b)], rb);
+      return clean({ action: 'created', book: bookView(saved), new_people: newPeople(rb) });
     }
     let b = { ...existing };
+    // A recommender is only filled in when the book has none, like the other details.
+    const rb = await recommendedBy(ctx.store, [D, b.id], b.recommended_by ? undefined : args.recommended_by || undefined);
     for (const k of ['author', 'format', 'recommended_by', 'priority']) if (args[k] && !b[k]) b[k] = args[k];
     if (pages !== undefined) b.pages = pages;
     if (args.genres !== undefined) b.genres = union(b.genres, toList(args.genres));
@@ -154,7 +160,8 @@ const add = defineTool({
     }
     if (rating !== undefined) b.rating = rating;
     const { created_at, updated_at, device, ...rest } = b;
-    return clean({ action: 'updated', book: bookView(await ctx.store.put(D, clean(rest))), note });
+    const [saved] = await putWithPeople(ctx.store, D, [clean(rest)], rb);
+    return clean({ action: 'updated', book: bookView(saved), new_people: newPeople(rb), note });
   },
 });
 
@@ -283,8 +290,9 @@ const update = defineTool({
     if (args.rating !== undefined) b.rating = args.rating === null ? null : checkRating(args.rating);
     const { created_at, updated_at, device, ...rest } = b;
     for (const k of Object.keys(rest)) if (rest[k] === null) delete rest[k];
-    const saved = await ctx.store.put(D, clean(rest));
-    return clean({ book: bookView(saved), note: args.percent !== undefined && !found.pages && !args.pages ? 'No page count is known, so the percentage could not be saved as a page. Pass pages too.' : undefined });
+    const rb = await recommendedBy(ctx.store, [D, found.id], args.recommended_by);
+    const [saved] = await putWithPeople(ctx.store, D, [clean(rest)], rb);
+    return clean({ book: bookView(saved), new_people: newPeople(rb), note: args.percent !== undefined && !found.pages && !args.pages ? 'No page count is known, so the percentage could not be saved as a page. Pass pages too.' : undefined });
   },
 });
 
@@ -465,9 +473,22 @@ const recommend = defineTool({
   },
 });
 
+/** How finished books appear on the hub timeline (src/domains/hub): dated by finished_date. */
+const timelineEntries = [
+  {
+    type: 'book',
+    label: 'books finished',
+    when: 'finished_date',
+    fields: ['title', 'author', 'rating'],
+    line: (b) => `Finished reading ${b.title}${b.author ? ` by ${b.author}` : ''}${b.rating !== undefined ? `, rated ${b.rating}` : ''}`,
+  },
+];
+
 export default {
   name: 'books',
   description:
     'Books: reading list (to read), books in progress with page progress, finished books with 0-10 ratings, yearly counts, and "what should I read next" recommendations from the owner\'s taste (books_recommend).',
   tools: [add, update, list, remove, recommend],
+  backfills: [peopleBackfill('books-people', D, 'book', [{ field: 'recommended_by', rel: 'recommended_by' }])],
+  timeline: timelineEntries,
 };

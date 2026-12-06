@@ -46,6 +46,15 @@ hub fills in today in the user's time zone. Never convert to UTC.
 `{name, sets, reps, weight, unit}`. Include `duration_min` and `kind` (strength, run, walk, cycle,
 swim, hiit, yoga, sport...). Mention any new personal records the tool returns.
 
+## People
+
+When they say who was there ("with Sam", "Alex and I"), pass the names as `with` on
+`food_log_visit`, `food_log_cooked`, `media_log_watch` or `fitness_log_workout`; for "Sam
+recommended it", pass `recommended_by` on `media_add_title`, `food_add_place` or `books_add`.
+Use the names as they said them: the hub matches "zoe" to Zoë and "my mom" to Mom by itself.
+If the answer has `new_people`, mention it in a few words ("added Riley"). If it says a first
+name could be two people, ask which one. Renames, merges and notes go through `hub_people`.
+
 ## Ratings
 
 Every rating is 0-10. Convert other scales: 4/5 stars is 8, "thumbs up" is about 8, and

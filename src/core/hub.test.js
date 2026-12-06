@@ -13,7 +13,7 @@ test('schema.js matches the migration files', () => {
 
 test('ensureSchema builds an empty database and is safe to repeat', async () => {
   const db = new SqliteD1({ migrate: false });
-  assert.deepEqual(await ensureSchema(db), ['0001_records.sql', '0002_hub.sql', '0003_foundation.sql', '0004_reads.sql']);
+  assert.deepEqual(await ensureSchema(db), ['0001_records.sql', '0002_hub.sql', '0003_foundation.sql', '0004_reads.sql', '0005_links.sql']);
   assert.deepEqual(await ensureSchema(db), []);
   await db.prepare("INSERT INTO hub_settings (key, value) VALUES ('a', 'b')").run();
   assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM records').first()).n, 0);
@@ -24,7 +24,7 @@ test('ensureSchema only adds what wrangler has not applied', async () => {
   const db = new SqliteD1({ migrate: false });
   db.db.exec(readMigration('0001_records.sql'));
   db.db.exec("CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, applied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP); INSERT INTO d1_migrations (name) VALUES ('0001_records.sql');");
-  assert.deepEqual(await ensureSchema(db), ['0002_hub.sql', '0003_foundation.sql', '0004_reads.sql']);
+  assert.deepEqual(await ensureSchema(db), ['0002_hub.sql', '0003_foundation.sql', '0004_reads.sql', '0005_links.sql']);
 });
 
 test('keys: created once, checked by hash, revocable', async () => {
