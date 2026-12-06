@@ -204,7 +204,7 @@ export function localTime(at, timeZone = 'UTC') {
 const moreOf = (r) => {
   const [op, what] = String(r.kind ?? '').split(':');
   if (!what) return 'like it';
-  return op === 'link' ? `${what} links` : /(s|sh|ch|x)$/.test(what) ? `${what}es` : /[^aeiou]y$/.test(what) ? `${what.slice(0, -1)}ies` : `${what}s`;
+  return op === 'link' ? `${what} links` : /(ss|sh|ch|x)$/.test(what) ? `${what}es` : /s$/.test(what) ? what : /[^aeiou]y$/.test(what) ? `${what.slice(0, -1)}ies` : `${what}s`;
 };
 
 /**

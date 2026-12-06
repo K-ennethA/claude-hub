@@ -4,7 +4,7 @@ import { testContext } from '../../testing/sqlite-d1.js';
 import { runTool } from '../../core/tools.js';
 import { serverInstructions, TOOLS } from '../../registry.js';
 import hub from '../hub/index.js';
-import domain, { categoryOf, countryOf, addPlaces, BEEN_BEFORE_HUB } from './index.js';
+import domain, { categoryOf, categoryFromName, countryOf, addPlaces, BEEN_BEFORE_HUB } from './index.js';
 
 const call = (ctx, n, args) => runTool(TOOLS.get(n), args, ctx);
 const rows = (ctx, type) => ctx.store.list('places', { type, all: true });
@@ -220,4 +220,15 @@ test('addPlaces (intake): one load and one write; recent is an estimate, a while
   // Saving the same again changes nothing.
   const again = await addPlaces(ctx, [{ name: 'Paris', category: 'city', country: 'France', status: 'want_to_go' }, { name: 'Zion National Park', status: 'been', when: 'earlier' }]);
   assert.deepEqual([again.been, again.want_to_go, again.rated, again.saved.length], [0, 0, 0, 0]);
+});
+
+test('a new place with no category takes one from the end of its name, never food', async () => {
+  for (const [name, cat] of [['Griffith Observatory', 'museum'], ['Huntington Beach', 'beach'], ['Zion National Park', 'national_park'], ['Tower Records', 'other'], ["Joe's Diner", 'other'], ['Monterey Bay Aquarium', 'zoo']]) {
+    assert.equal(categoryFromName(name).category, cat, name);
+  }
+  const ctx = testContext();
+  const r = await runTool(TOOLS.get('places_log_visit'), { place: 'Griffith Observatory' }, ctx);
+  assert.equal(r.place.category, 'museum');
+  const kept = await runTool(TOOLS.get('places_add'), { name: 'Venice Beach Boardwalk', category: 'landmark' }, ctx);
+  assert.equal(kept.place.category, 'landmark', 'a category given wins');
 });

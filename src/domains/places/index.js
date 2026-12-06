@@ -78,6 +78,18 @@ export function categoryOf(raw) {
   return { category: 'other', tag: s };
 }
 
+/**
+ * The category a name's last words say, when none was given ("Griffith Observatory" is a museum,
+ * "Huntington Beach" a beach); 'other' when they say nothing. Only the end of the name counts, so
+ * "Tower Records" is not a landmark, and a name never sends a place to food.
+ */
+export function categoryFromName(name) {
+  const words = fold(name).replace(/[^\p{L}\p{N} ]+/gu, ' ').replace(/\s+/g, ' ').trim().split(' ');
+  const n = words.length;
+  for (const k of [n > 1 ? `${words[n - 2]} ${words[n - 1]}` : '', words[n - 1]]) if (k && PHRASE.has(k)) return { category: PHRASE.get(k) };
+  return { category: 'other' };
+}
+
 const US = new Set(['us', 'usa', 'u s', 'u s a', 'united states', 'united states of america', 'america', 'the us', 'the usa']);
 /** Countries written one way, so "places in the US" finds them all. */
 export function countryOf(raw) {
@@ -133,9 +145,10 @@ export function matchPlace(places, name, where = {}) {
 // ---------------------------------------------------------------- writing
 
 function newPlace(args, ctx, status) {
-  const cat = categoryOf(args.category);
+  const name = String(args.name ?? args.place).trim();
+  const cat = args.category !== undefined && args.category !== null && args.category !== '' ? categoryOf(args.category) : categoryFromName(name);
   return clean({
-    id: newId('pc_'), type: 'place', name: String(args.name ?? args.place).trim(), category: cat.category,
+    id: newId('pc_'), type: 'place', name, category: cat.category,
     area: args.area, city: args.city, region: args.region, country: countryOf(args.country), status,
     tags: union(toList(args.tags), cat.tag ? [cat.tag] : []), notes: args.notes, url: args.url,
     recommended_by: args.recommended_by, added_date: localDate(ctx),
