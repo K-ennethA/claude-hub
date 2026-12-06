@@ -401,6 +401,38 @@ test('stats: counts, ratings, genres, hours, streaks', async () => {
   assert.deepEqual(nov.watching.by_month, { '2026-11': 1 });
 });
 
+test('stats: hours by month, ratings spread, genres watched and rewatches for a year or period', async () => {
+  const { watchingSummary } = await import('./index.js');
+  const ctx = testContext();
+  await seed(ctx);
+  await run('media_log_watch', { title: 'The Bear', season: 1, episode: 6, date: '2026-12-01' }, ctx);
+
+  const q0 = ctx.queries();
+  const sum = await watchingSummary(ctx, { since: '2026-11-01', until: '2026-11-30' });
+  assert.equal(ctx.queries() - q0, 2);
+  assert.deepEqual(sum, { watches: 3, movies: 1, episodes: 11, titles: 3, hours_estimate: 10.6, best: ['Severance (2022): 9', 'Paddington 2 (2017): 8'], most_watched: 'Severance (2022): 10 episodes' });
+
+  await run('media_log_watch', { title: 'Arrival', date: '2026-11-15' }, ctx); // a rewatch
+  const s = await run('media_stats', { year: 2026 }, ctx);
+  assert.deepEqual(s.period, { since: '2026-01-01', until: '2026-12-31' });
+  const w = s.watching;
+  // Severance 10 x 50 + The Bear 30 + Paddington 103 + Arrival again 116 in November; Emily has no runtime.
+  assert.deepEqual(w.hours_by_month, { '2026-06': 1.9, '2026-10': 2, '2026-11': 12.5, '2026-12': 0.5 });
+  assert.deepEqual(w.by_month, { '2026-06': 1, '2026-09': 1, '2026-10': 1, '2026-11': 4, '2026-12': 1 });
+  assert.equal(w.rewatches, 1);
+  assert.deepEqual(w.most_rewatched, [{ title: 'Arrival (2016)', rewatches: 1 }]);
+  assert.deepEqual(w.ratings, { rated: 4, average: 7.3, spread: 2.5, histogram: [0, 0, 0, 1, 0, 0, 0, 0, 1, 2, 0] }, 'ratings given on watches in the period');
+  assert.deepEqual(w.genres.slice(0, 2), [{ genre: 'sci-fi', titles: 2, watched: 12, avg_rating: 9 }, { genre: 'thriller', titles: 1, watched: 10, avg_rating: 9 }]);
+  assert.deepEqual(s.ratings.histogram, [0, 0, 0, 1, 0, 0, 0, 0, 1, 2, 0], 'the library\'s ratings');
+  assert.equal(s.genres_by_rating, undefined, 'no genre has 3 rated titles yet');
+
+  // A short period reads month by title only, and gets the same hours.
+  const nov = await run('media_stats', { since: '2026-11-01', until: '2026-11-30' }, ctx);
+  assert.equal(nov.watching.hours_estimate, 12.5);
+  assert.equal(nov.watching.titles, 4);
+  await rejects(run('media_stats', { year: 2026, since: '2026-01-01' }, ctx), /not both/);
+});
+
 test('stats: streaks cover all of history, in a bounded number of rows, and follow deletes', async () => {
   const ctx = testContext();
   // A 400-day streak two years ago, a 3-day one ending yesterday (2026-11-30), 2 watches a day at times.

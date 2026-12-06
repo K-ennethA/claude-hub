@@ -219,6 +219,12 @@ test('getMany, latest, children, count and group', async () => {
   assert.deepEqual(months.map((g) => [g.key, g.count]), [['2026-10', 1], ['2026-11', 30]]);
   const weeks = await store.group('media', { type: 'watch', by: 'week', since: '2026-11-23', until: '2026-11-30' });
   assert.deepEqual(weeks.map((g) => [g.key, g.count]), [['2026-11-23', 7], ['2026-11-30', 1]], 'weeks start on Monday');
+  // Several keys: one row per combination, the key an array; days: distinct days per group.
+  const pairs = await store.group('media', { type: 'watch', by: ['month', 'parent'], sum: ['minutes'], days: true });
+  assert.deepEqual(pairs.map((g) => [g.key, g.count, g.days]), [[['2026-10', 't1'], 1, 1], [['2026-11', 't1'], 10, 10], [['2026-11', 't2'], 20, 20]]);
+  assert.deepEqual((await store.group('media', { type: 'watch', by: ['parent', 'month'], top: 1 })).map((g) => g.key), [['t2', '2026-11']]);
+  const [all] = await store.group('media', { type: 'watch', days: true });
+  assert.deepEqual([all.count, all.days], [31, 31]);
 });
 
 test('find(): words prefiltered in SQL, plurals trimmed', async () => {

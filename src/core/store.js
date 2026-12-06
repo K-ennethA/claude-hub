@@ -464,8 +464,10 @@ export class Store {
    *          The other filters still apply to the records.
    *   top    only the N biggest groups, by the sum of `rank` (one of the `sum` fields) or else by
    *          count, biggest first: a bounded answer however many groups there are.
+   *   by: [a, b]  several keys (e.g. ['month', 'title_id']): one row per combination, `key` an array.
+   *   days   true: also `days`, how many distinct days (of the record's date) each group has.
    */
-  async group(domain, { by, sum = [], avg = [], min = [], max = [], values = [], each, top, rank, ...q } = {}) {
+  async group(domain, { by, sum = [], avg = [], min = [], max = [], values = [], days = false, each, top, rank, ...q } = {}) {
     const base = this.#query(domain, q);
     const day = `substr(${WHEN}, 1, 10)`;
     const keys = { day, week: `date(${day}, '-6 days', 'weekday 1')`, month: `substr(${WHEN}, 1, 7)`, year: `substr(${WHEN}, 1, 4)` };
@@ -480,8 +482,11 @@ export class Store {
         return `json_extract(e.value, '$.${f}')`;
       };
     }
-    const key = by === undefined ? "''" : keys[by] ?? field(by);
+    const bys = Array.isArray(by) ? by : [by];
+    const key = bys.map((b, i) => `${b === undefined ? "''" : keys[b] ?? field(b)} AS k${i || ''}`).join(', ');
+    const groupBy = bys.map((_, i) => `k${i || ''}`).join(', ');
     const cols = ['COUNT(*) AS n'];
+    if (days) cols.push(`COUNT(DISTINCT ${day}) AS d`);
     const aggs = [];
     for (const [fn, list] of Object.entries({ sum, avg, min, max, values })) {
       for (const f of list) {
@@ -490,19 +495,20 @@ export class Store {
         aggs.push([fn, f]);
       }
     }
-    let order = 'ORDER BY k';
+    let order = `ORDER BY ${groupBy}`;
     const args = [...base.args];
     if (top !== undefined) {
       if (rank !== undefined && !sum.includes(rank)) throw new Error('rank must be one of the sum fields');
-      order = `ORDER BY ${rank === undefined ? 'n' : `a${aggs.findIndex(([fn, f]) => fn === 'sum' && f === rank)}`} DESC, k LIMIT ?`;
+      order = `ORDER BY ${rank === undefined ? 'n' : `a${aggs.findIndex(([fn, f]) => fn === 'sum' && f === rank)}`} DESC, ${groupBy} LIMIT ?`;
       args.push(top);
     }
     const { results } = await this.db
-      .prepare(`SELECT ${key} AS k, ${cols.join(', ')} FROM ${from} GROUP BY k ${order}`)
+      .prepare(`SELECT ${key}, ${cols.join(', ')} FROM ${from} GROUP BY ${groupBy} ${order}`)
       .bind(...args)
       .all();
     return results.map((row) => {
-      const out = { key: row.k, count: row.n };
+      const out = { key: Array.isArray(by) ? bys.map((_, i) => row[`k${i || ''}`]) : row.k, count: row.n };
+      if (days) out.days = row.d;
       aggs.forEach(([fn, field], i) => {
         const v = row[`a${i}`];
         (out[fn] ||= {})[field] = fn === 'values' ? JSON.parse(v).filter((x) => x !== null) : v;

@@ -91,6 +91,8 @@ function cases(S) {
     ['media_history', { min_rating: 8, since: '2023-12-01' }, 'min_rating, all'],
     ['media_history', { with_whom: 'Sam', genre: 'drama', since: '2023-12-01' }, 'with Sam, genre, all'],
     ['media_stats', {}],
+    ['media_stats', { year: 2026 }, 'this year'],
+    ['media_stats', { since: '2026-11-01', until: '2026-11-30', kind: 'tv' }, 'a month of tv'],
     ['media_recommend', { mood: 'something funny' }],
     ['media_recommend', { with_whom: 'Alex' }, 'with Alex'],
     // books
@@ -101,6 +103,9 @@ function cases(S) {
     ['books_update', { book: S.bookReading.title, page: (S.bookReading.page || 50) + 20 }],
     ['books_update', { book: S.bookReading.title, status: 'dropped', page: 99 }, 'dropped at a page'],
     ['books_update', { book: S.bookReading.title, author: 'Ann Example', series: 'Starlight Saga', series_position: 4 }, 'author and series'],
+    ['books_update', { book: S.bookReading.title, status: 'finished', rating: 9, moods: ['dark', 'tense', 'cozy'], pace: 'fast' }, 'finish, moods, pace'],
+    ['books_update', { book: S.bookReading.title, page: (S.bookReading.page || 50) + 30, date: 'yesterday' }, 'page yesterday'],
+    ['books_update', { book: S.bookReading.title, quote: { text: 'The house is valuable because it is the house; it needs nothing else to be valuable.', page: 61, note: 'the opening' } }, 'save a quote'],
     ['books_list', {}],
     ['books_list', { genre: 'fantasy' }, 'genre'],
     ['books_list', { author: 'Le Guin', status: 'all' }, 'author'],
@@ -109,8 +114,17 @@ function cases(S) {
     ['books_list', { status: 'finished', since: '2026-01-01', sort: 'pages' }, 'this year by pages'],
     ['books_list', { status: 'to_read', sort: 'title' }, 'to read by title'],
     ['books_remove', { book: S.bookToRead.title }],
+    ['books_remove', { book: S.bookQuoted.title }, 'with its reading log and quotes'],
+    ['books_remove', { quote_id: S.quote.id }, 'one quote'],
+    ['books_list', { quotes: true }, 'quotes'],
+    ['books_list', { quotes: true, query: 'lighthouses' }, 'quotes, search'],
+    ['books_list', { book: S.bookQuoted.title, limit: 50 }, "one book's quotes"],
+    ['books_stats', {}],
+    ['books_stats', { year: 2025 }, 'a past year'],
+    ['books_stats', { since: '2023-12-01' }, 'all time'],
     ['books_recommend', {}],
     ['books_recommend', { mood: 'something cozy', genre: 'fantasy', max_pages: 400 }, 'mood, genre, short'],
+    ['books_recommend', { mood: 'dark and gripping', pace: 'fast' }, 'moods, pace'],
     // food
     ['food_log_visit', { place: S.place.name, dishes: [{ name: S.placeDish.name, rating: 9, would_order_again: true }], rating: 8 }],
     ['food_log_visit', { place: S.place.name, with: ['Sam', 'zoe', 'my mom'], rating: 7 }, 'with people'],
@@ -293,5 +307,31 @@ test('one piece of an import stays inside the budgets, half of it already in the
       assert.ok(rows <= MAX_ROWS, `${what} ${pass}: ${rows} rows`);
       if (pass === 'again') assert.equal(counts.added + counts.updated, 0, `${what}: importing again changes nothing`);
     }
+  }
+});
+
+// The reading and watching numbers books_stats and media_stats are built from, exported for a
+// month or year recap: each stays a small part of one request's budget.
+test('reading and watching stats for a recap stay small', { timeout: 60_000 }, async () => {
+  const { readingStats, readingSummary } = await import('../domains/books/index.js');
+  const { watchingStats, watchingSummary } = await import('../domains/media/index.js');
+  const { ctx } = await historyContext();
+  const year = { since: '2026-01-01', until: '2026-12-31' };
+  const month = { since: '2026-11-01', until: '2026-11-30' };
+  for (const [what, run, maxQ] of [
+    ['readingStats, a year', () => readingStats(ctx, year), 4],
+    ['readingSummary, a month', () => readingSummary(ctx, month), 2],
+    ['watchingStats, a year', () => watchingStats(ctx, year), 7],
+    ['watchingSummary, a month', () => watchingSummary(ctx, month), 2],
+    ['watchingSummary, a year', () => watchingSummary(ctx, year), 2],
+  ]) {
+    const q0 = ctx.queries();
+    const r0 = ctx.rows();
+    const out = await run();
+    const row = { queries: ctx.queries() - q0, rows: ctx.rows() - r0, tokens: tokens(out) };
+    if (process.env.BUDGET_REPORT) console.log(what, JSON.stringify(row));
+    assert.ok(row.queries <= maxQ, `${what}: ${row.queries} queries`);
+    assert.ok(row.rows <= 300, `${what}: ${row.rows} rows`);
+    assert.ok(row.tokens <= TOKENS.big, `${what}: ${row.tokens} tokens`);
   }
 });

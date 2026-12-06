@@ -8,8 +8,8 @@ const tools = new Map(books.tools.map((t) => [t.name, t]));
 const call = (ctx, n, args = {}) => runTool(tools.get(n), args, ctx);
 
 test('module shape', () => {
-  assert.deepEqual(books.tools.map((t) => t.name), ['books_add', 'books_update', 'books_list', 'books_remove', 'books_recommend']);
-  assert.deepEqual(books.tools.filter((t) => t.annotations.readOnlyHint).map((t) => t.name), ['books_list', 'books_recommend']);
+  assert.deepEqual(books.tools.map((t) => t.name), ['books_add', 'books_update', 'books_list', 'books_remove', 'books_recommend', 'books_stats']);
+  assert.deepEqual(books.tools.filter((t) => t.annotations.readOnlyHint).map((t) => t.name), ['books_list', 'books_recommend', 'books_stats']);
   assert.equal(titleKey('The Left Hand of Darkness!'), 'left hand of darkness');
 });
 
@@ -174,4 +174,157 @@ test('books_list filters and sorts in SQL: genre, author, min_rating, text, sort
   assert.deepEqual(q.to_read.map((b) => b.title), ['Quiet Harbor']);
   const none = await call(ctx, 'books_list', { genre: 'poetry' });
   assert.ok(Object.values(none.counts).every((n) => n === 0));
+});
+
+// ---------------------------------------------------------------- phase 7: reading log, stats, quotes, moods
+
+test('the reading log: each page update, start and finish is a dated record; stats count reading days, pages read and streaks', async () => {
+  const ctx = testContext(); // 2026-12-01
+  const added = await call(ctx, 'books_add', { title: 'Dune', author: 'Frank Herbert', pages: 600, genres: ['sci-fi'], moods: ['adventurous', 'Dark', 'cozy'], pace: 'medium' });
+  assert.deepEqual(added.book.moods, ['adventurous', 'dark']);
+  assert.deepEqual(added.book.tags, ['cozy'], 'a word that is not a mood is kept as a tag');
+  const id = added.book.id;
+  const first = await call(ctx, 'books_update', { book: 'Dune', page: 50, date: '2026-11-28' });
+  assert.equal(first.pages_read, 50);
+  assert.equal(first.book.started_date, '2026-11-28', 'the day given, not today');
+  assert.equal((await call(ctx, 'books_update', { book: 'Dune', page: 120, date: '2026-11-29' })).pages_read, 70);
+  assert.equal((await call(ctx, 'books_update', { book: 'Dune', page: 200, date: 'yesterday' })).pages_read, 80);
+  const same = await call(ctx, 'books_update', { book: 'Dune', page: 200, date: 'yesterday' });
+  assert.equal(same.pages_read, undefined, 'the same page again is not reading');
+  const done = await call(ctx, 'books_update', { book: 'Dune', status: 'finished', rating: 9 });
+  assert.equal(done.pages_read, 400, 'a finish counts the pages left');
+  await assert.rejects(call(ctx, 'books_update', { book: 'Dune', page: 3, date: '2026-12-05' }), /future/);
+
+  const log = await ctx.store.children('books', id, { type: 'progress', order: { by: 'when', desc: false }, limit: 10 });
+  assert.deepEqual(log.map((p) => [p.date, p.page, p.read, p.status]), [
+    ['2026-11-28', 50, 50, 'reading'],
+    ['2026-11-29', 120, 70, undefined],
+    ['2026-11-30', 200, 80, undefined],
+    ['2026-12-01', 600, 400, 'finished'],
+  ]);
+
+  const q0 = ctx.queries();
+  const s = await call(ctx, 'books_stats');
+  assert.equal(ctx.queries() - q0, 4);
+  assert.equal(s.finished, 1);
+  assert.equal(s.pages, 600);
+  assert.deepEqual(s.by_month, [
+    { month: '2026-11', books: 0, pages: 0, pages_read: 200, reading_days: 3 },
+    { month: '2026-12', books: 1, pages: 600, pages_read: 400, reading_days: 1 },
+  ]);
+  assert.deepEqual(s.reading, { days: 4, pages_read: 600, updates: 4, current_streak: 4, longest_streak: 4, longest_streak_ended: '2026-12-01' });
+  assert.equal(s.days_per_book, 4);
+  assert.deepEqual(s.moods, [{ mood: 'adventurous', books: 1 }, { mood: 'dark', books: 1 }]);
+  assert.deepEqual(s.pace, { medium: 1 });
+
+  // A book finished with no page updates adds no pages to any day; a finished book read again starts over.
+  await call(ctx, 'books_add', { title: 'Piranesi', pages: 272, status: 'finished' });
+  const again = await call(ctx, 'books_update', { book: 'Dune', status: 'reading', page: 30 });
+  assert.equal(again.pages_read, 30);
+  assert.equal((await call(ctx, 'books_stats')).reading.pages_read, 630);
+});
+
+test('books_stats: a year of finished books by month, ratings spread, lengths, genres, fiction, authors and highlights', async () => {
+  const ctx = testContext();
+  const put = (title, author, finished_date, extra) => ({ id: `bk_${title.replace(/\W/g, '')}`, type: 'book', title, author, status: 'finished', started_date: finished_date.slice(0, 8) + '01', finished_date, ...extra });
+  await ctx.store.putMany('books', [
+    put('Alpha', 'Ann', '2025-01-10', { pages: 150, rating: 9, genres: ['sci-fi'], moods: ['tense'], pace: 'fast' }),
+    put('Beta', 'Ann', '2025-01-20', { pages: 320, rating: 7.5, genres: ['memoir'], moods: ['reflective', 'tense'] }),
+    put('Gamma', 'Ann', '2025-03-05', { pages: 510, rating: 4, genres: ['fantasy'] }),
+    put('Delta', 'Bo', '2025-03-30', { rating: 10, genres: ['non-fiction', 'history'] }),
+    put('Epsilon', 'Bo', '2025-07-01', { pages: 250 }),
+    put('Other year', 'Ann', '2024-12-31', { pages: 999, rating: 1 }),
+    { id: 'bk_dnf', type: 'book', title: 'Gave Up', status: 'dropped', dropped_date: '2025-05-05' },
+  ]);
+  const s = await call(ctx, 'books_stats', { year: 2025 });
+  assert.deepEqual(s.period, { since: '2025-01-01', until: '2025-12-31' });
+  assert.equal(s.finished, 5);
+  assert.equal(s.pages, 1230);
+  assert.equal(s.dropped, 1);
+  assert.deepEqual(s.by_month.map((m) => [m.month, m.books, m.pages]), [['2025-01', 2, 470], ['2025-03', 2, 510], ['2025-07', 1, 250]]);
+  assert.equal(s.ratings.rated, 4);
+  assert.equal(s.ratings.average, 7.6);
+  assert.equal(s.ratings.spread, 2.3);
+  assert.deepEqual(s.ratings.histogram, [0, 0, 0, 0, 1, 0, 0, 1, 0, 1, 1], '7.5 counts as 7');
+  assert.deepEqual(s.length, { average: 308, buckets: { 'under 200': 1, '200-299': 1, '300-399': 1, '400-499': 0, '500+': 1 }, unknown: 1 });
+  assert.deepEqual(s.fiction, { fiction: 2, non_fiction: 2 }, 'memoir and history are non-fiction; a book with no genres is neither');
+  assert.equal(s.genres.length, 5);
+  assert.deepEqual(s.top_authors, [{ author: 'Ann', books: 3, avg_rating: 6.8 }, { author: 'Bo', books: 2, avg_rating: 10 }]);
+  assert.deepEqual(s.moods, [{ mood: 'tense', books: 2 }, { mood: 'reflective', books: 1 }]);
+  assert.deepEqual(s.pace, { fast: 1 });
+  assert.deepEqual(s.highest_rated.map((b) => b.title), ['Delta', 'Alpha', 'Beta']);
+  assert.equal(s.longest.title, 'Gamma');
+  assert.equal(s.shortest.title, 'Alpha');
+  assert.equal(s.reading, undefined, 'no reading log in that year');
+
+  await assert.rejects(call(ctx, 'books_stats', { year: 2025, since: '2025-01-01' }), /not both/);
+  const empty = await call(ctx, 'books_stats', { since: '2026-01-01' });
+  assert.equal(empty.finished, 0);
+  assert.match(empty.note, /Nothing finished/);
+});
+
+test('quotes: saved with books_update, listed newest first, searched, per book, removed, and deleted with the book', async () => {
+  const ctx = testContext();
+  await call(ctx, 'books_add', { title: 'Piranesi', author: 'Susanna Clarke', pages: 272, status: 'reading' });
+  await call(ctx, 'books_add', { title: 'Gilead', author: 'Marilynne Robinson' });
+  const q0 = ctx.queries();
+  const a = await call(ctx, 'books_update', { book: 'piranesi', quote: 'The Beauty of the House is immeasurable; its Kindness infinite.' });
+  assert.equal(ctx.queries() - q0, 2, 'only a quote: the book is not rewritten');
+  assert.equal(a.quote.book, 'Piranesi');
+  assert.equal(a.book.title, 'Piranesi');
+  ctx.setNow('2026-12-02T18:00:00Z');
+  const b = await call(ctx, 'books_update', { book: 'Piranesi', page: 120, quote: { text: 'I am the Beloved Child of the House.', page: 118, note: 'chapter two' } });
+  assert.equal(b.book.page, 120, 'the quote\'s page is not progress');
+  assert.equal(b.quote.page, 118);
+  await call(ctx, 'books_update', { book: 'Gilead', quote: { text: 'There are a thousand thousand reasons to live this life.' } });
+  await assert.rejects(call(ctx, 'books_update', { book: 'Gilead', quote: { page: 3 } }), /text/);
+
+  const all = await call(ctx, 'books_list', { quotes: true });
+  assert.equal(all.total, 3);
+  assert.deepEqual(all.quotes.map((q) => q.book), ['Gilead', 'Piranesi', 'Piranesi']);
+  const one = await call(ctx, 'books_list', { book: 'Piranesi' });
+  assert.equal(one.book.title, 'Piranesi');
+  assert.deepEqual(one.quotes.map((q) => q.page), [118, undefined]);
+  assert.equal(one.quotes[0].book, undefined, 'one book: its title is said once');
+  const found = await call(ctx, 'books_list', { quotes: true, query: 'house kindness' });
+  assert.equal(found.quotes[0].text, 'The Beauty of the House is immeasurable; its Kindness infinite.');
+  assert.equal(found.total, 2);
+  assert.match((await call(ctx, 'books_list', { quotes: true, query: 'lighthouse' })).note, /No saved quote/);
+
+  const r = await call(ctx, 'books_remove', { quote_id: a.quote.id });
+  assert.equal(r.removed, 'quote');
+  await assert.rejects(call(ctx, 'books_remove', { quote_id: a.quote.id }), /No saved quote/);
+  await assert.rejects(call(ctx, 'books_remove', {}), /exactly one/);
+  const gone = await call(ctx, 'books_remove', { book: 'Piranesi' });
+  assert.equal(gone.log_and_quotes_removed, 3, 'its quote, its start and its page update');
+  assert.equal((await call(ctx, 'books_list', { quotes: true })).total, 1);
+  assert.equal(await ctx.store.count('books', { type: 'progress' }), 0);
+});
+
+test('recommend: moods and pace of to-read books fit the request', async () => {
+  const ctx = testContext();
+  await call(ctx, 'books_add', { title: 'Cozy One', genres: ['fantasy'], moods: ['lighthearted', 'relaxing'], pace: 'slow' });
+  await call(ctx, 'books_add', { title: 'Dark One', genres: ['fantasy'], moods: ['dark', 'tense'], pace: 'fast' });
+  await call(ctx, 'books_add', { title: 'Plain One', genres: ['fantasy'] });
+  const dark = await call(ctx, 'books_recommend', { mood: 'something dark and gripping', pace: 'fast' });
+  assert.equal(dark.candidates[0].title, 'Dark One');
+  assert.match(dark.candidates[0].why, /mood: dark, tense/);
+  assert.match(dark.candidates[0].why, /fast pace/);
+  assert.deepEqual(dark.candidates[0].moods, ['dark', 'tense']);
+  assert.equal(dark.candidates.at(-1).title, 'Cozy One', 'a different pace sorts last');
+  assert.equal((await call(ctx, 'books_recommend', { mood: 'light' })).candidates[0].title, 'Cozy One');
+});
+
+test('readingSummary: a recap of a period in two queries', async () => {
+  const { readingSummary } = await import('./index.js');
+  const ctx = testContext();
+  await call(ctx, 'books_add', { title: 'Alpha', pages: 300, status: 'reading' });
+  await call(ctx, 'books_update', { book: 'Alpha', page: 100 });
+  await call(ctx, 'books_update', { book: 'Alpha', status: 'finished', rating: 8 });
+  await call(ctx, 'books_add', { title: 'Beta', author: 'Bo', pages: 200, status: 'finished', rating: 9.5 });
+  const q0 = ctx.queries();
+  const r = await readingSummary(ctx, { since: '2026-12-01', until: '2026-12-31' });
+  assert.equal(ctx.queries() - q0, 2);
+  assert.deepEqual(r, { finished: 2, pages: 500, average_rating: 8.8, best: ['Beta by Bo (9.5)', 'Alpha (8)'], reading_days: 1, pages_read: 300 });
+  assert.deepEqual(await readingSummary(ctx, { since: '2025-01-01', until: '2025-12-31' }), { finished: 0 });
 });

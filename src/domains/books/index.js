@@ -4,8 +4,13 @@
 // Records (domain 'books'):
 //   book { title, key, author?, status: to_read|reading|finished|dropped, rating?, pages?, page?, format? print|ebook|audio,
 //          genres[], tags[], notes?, recommended_by?, priority? high|normal|low, year?, imported_from?,
-//          added_date, started_date?, finished_date?, dropped_date?, date_estimated?, times_read? }
+//          added_date, started_date?, finished_date?, dropped_date?, date_estimated?, times_read?,
+//          moods[]? (StoryGraph's vocabulary, ./reading.js), pace? slow|medium|fast }
 //   series { name, key }   a book series (src/core/works.js); books are linked to it `in_series`
+//   progress { date, parent, title, page?, read?, status? }   the reading log: one per update (./reading.js)
+//   quote { date, parent, text, page?, note? }   a quote or highlight saved from the book
+// progress and quote records are children of their book (`parent`): read by children with a
+// limit, or grouped in SQL, never loaded whole; deleted with the book.
 // key: titleKey(title), kept on every save so imports and adaptations match books in SQL.
 // date_estimated: true when finished_date is a guess (the intake page's "read it recently").
 // A book read before the owner used the hub has no finished_date and the tag READ_BEFORE_HUB.
@@ -19,15 +24,17 @@
 // the library.
 import { defineTool, ToolError, localDate } from '../../core/tools.js';
 import { newId } from '../../core/store.js';
-import { fold } from '../../core/search.js';
+import { fold, search } from '../../core/search.js';
 import { recommendedBy, putWithPeople, newPeople, peopleBackfill } from '../../core/people.js';
 import { listInput, onLists, addedTo } from '../../core/lists.js';
 import { goalsFor } from '../../core/goals.js';
 import { canonGenre, genreList, genreMatches, genreBackfill } from '../../core/genres.js';
 import { titleKey, splitBookRef, creatorChanges, seriesChanges, seriesOf, seriesPosition, nextInSeries, creatorsBackfill } from '../../core/works.js';
 import { loadShelves, tasteProfile, lovedCreatorOf, bookLabel, titleLabel } from '../../core/taste.js';
+import { MOODS, PACES, moodList, moodsIn, dayOf, progressRecord, statsTool } from './reading.js';
 
 export { titleKey };
+export { readingStats, readingSummary } from './reading.js';
 
 const D = 'books';
 const STATUSES = ['to_read', 'reading', 'finished', 'dropped'];
@@ -111,12 +118,29 @@ export function bookView(b) {
   return clean({
     id: b.id, title: b.title, author: b.author, status: b.status, rating: b.rating, pages: b.pages, page: hasPage(b) ? b.page : undefined,
     progress: progressOf(b), percent: percentOf(b),
-    format: b.format, genres: b.genres, tags: b.tags, priority: b.priority && b.priority !== 'normal' ? b.priority : undefined,
+    format: b.format, genres: b.genres, tags: b.tags, moods: b.moods, pace: b.pace, priority: b.priority && b.priority !== 'normal' ? b.priority : undefined,
     recommended_by: b.recommended_by, notes: b.notes, added_date: b.added_date, started_date: b.started_date, finished_date: b.finished_date,
     dropped_date: b.status === 'dropped' ? b.dropped_date : undefined,
     date_estimated: b.date_estimated || undefined, times_read: b.times_read > 1 ? b.times_read : undefined,
   });
 }
+
+// ---------------------------------------------------------------- quotes
+
+const QUOTE_MAX = 2000;
+const cut = (s, n) => (s && s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
+
+/** A quote record from books_update's `quote` (text, or { text, page, note }), or undefined. */
+function quoteRecord(book, arg, day) {
+  if (arg === undefined || arg === null || arg === '') return undefined;
+  const q = typeof arg === 'string' ? { text: arg } : arg;
+  const text = String(q.text ?? q.quote ?? '').trim();
+  if (!text) throw new ToolError('quote needs its text: a string, or { text, page, note }.');
+  if (text.length > QUOTE_MAX) throw new ToolError(`That quote is ${text.length} characters; save at most ${QUOTE_MAX}.`);
+  return clean({ id: newId('q_'), type: 'quote', date: day, parent: book.id, text, page: checkPositive(q.page, 'quote page'), note: q.note ? String(q.note).trim() : undefined });
+}
+
+const quoteView = (q, title, max = 500) => clean({ id: q.id, book: title, page: q.page, text: cut(q.text, max), note: q.note, date: q.date });
 
 /** Apply a status change with the dates that go with it. A dropped book keeps its page (where they stopped). */
 export function withStatus(book, status, today) {
@@ -174,6 +198,8 @@ const BOOK_INPUT = {
   format: { type: 'string', enum: FORMATS },
   genres: { type: ['array', 'string'], items: { type: 'string' }, description: 'Genres, lowercase, e.g. ["literary fiction","sci-fi"]. Fill in from your own knowledge.' },
   tags: { type: ['array', 'string'], items: { type: 'string' }, description: 'e.g. "book club", "cozy", "re-read"' },
+  moods: { type: ['array', 'string'], items: { type: 'string' }, description: `Its moods, from your knowledge: ${MOODS.join(', ')}. Other words become tags.` },
+  pace: { type: 'string', enum: PACES, description: 'How fast it reads (from your knowledge).' },
   notes: { type: 'string' },
   recommended_by: { type: 'string', description: 'Who suggested it, e.g. "Sam" (linked to that person) or "book club".' },
   priority: { type: 'string', enum: PRIORITIES },
@@ -188,7 +214,7 @@ const add = defineTool({
   name: 'books_add',
   description:
     'Add a book to the owner\'s library: their to-read list ("add Project Hail Mary to my reading list", "Sam recommended Piranesi"), or one they are reading or finished (pass status; with a rating for finished). ' +
-    'If the book is already there (same ISBN, or same title and author) it is updated instead (genres/tags merged). Always pass author, pages and genres from your own knowledge, and series/series_position for a book in a series. Returns { action: created|updated, book }.',
+    'If the book is already there (same ISBN, or same title and author) it is updated instead (genres/tags/moods merged). Always pass author, pages, genres, moods and pace from your own knowledge, and series/series_position for a book in a series. Returns { action: created|updated, book }.',
   input: {
     title: { type: 'string', description: 'Book title (or an existing book id)' },
     status: { type: 'string', enum: STATUSES, description: 'Default to_read for a new book.' },
@@ -207,11 +233,12 @@ const add = defineTool({
     const isbnRef = byIsbn?.get(`isbn:${isbn}`);
     const existing = (isbnRef && books.find((b) => b.id === isbnRef[1])) || findBook(books, args.title, { author: args.author });
     const ids = (id) => ({ ids: isbn ? [{ source: 'isbn', ext_id: isbn, to: [D, id] }] : [] });
+    const mood = moodList(args.moods);
     if (!existing) {
       let b = clean({
         id: newId('bk_'), type: 'book', title: args.title.trim(), author: args.author?.trim(), status: 'to_read', rating, pages,
-        format: args.format, genres: genreList(args.genres), tags: toList(args.tags), notes: args.notes, recommended_by: args.recommended_by,
-        priority: args.priority, added_date: today,
+        format: args.format, genres: genreList(args.genres), tags: union(toList(args.tags), mood.other), moods: mood.moods, pace: args.pace,
+        notes: args.notes, recommended_by: args.recommended_by, priority: args.priority, added_date: today,
       });
       if (args.status && args.status !== 'to_read') b = withStatus(b, args.status, today);
       b = normalized(b);
@@ -221,7 +248,8 @@ const add = defineTool({
         seriesArgs(ctx.store, b.id, args),
         onLists(ctx.store, [D, b.id], args.list),
       ]);
-      const [saved] = await putWithPeople(ctx.store, D, [b], rb, ...links, series, ids(b.id), lists);
+      const logged = progressRecord(undefined, b, today);
+      const [saved] = await putWithPeople(ctx.store, D, logged ? [b, logged] : [b], rb, ...links, series, ids(b.id), lists);
       return clean({ action: 'created', book: bookView(saved), new_people: newPeople(rb), added_to: addedTo(lists) });
     }
     if (ctx.grant) {
@@ -234,7 +262,9 @@ const add = defineTool({
     for (const k of ['author', 'format', 'recommended_by', 'priority']) if (args[k] && !b[k]) b[k] = args[k];
     if (pages !== undefined) b.pages = pages;
     if (args.genres !== undefined) b.genres = union(b.genres, genreList(args.genres));
-    if (args.tags !== undefined) b.tags = union(b.tags, toList(args.tags));
+    if (args.tags !== undefined || mood.other.length) b.tags = union(b.tags, [...toList(args.tags), ...mood.other]);
+    if (mood.moods.length) b.moods = union(b.moods, mood.moods);
+    if (args.pace) b.pace = args.pace;
     if (args.notes && !(b.notes || '').includes(args.notes)) b.notes = b.notes ? `${b.notes}\n${args.notes}` : args.notes;
     let note;
     if (args.status && args.status !== b.status) {
@@ -244,6 +274,7 @@ const add = defineTool({
     if (rating !== undefined) b.rating = rating;
     const { created_at, updated_at, device, ...rest } = b;
     const rec = normalized(clean(rest));
+    const logged = progressRecord(existing, rec, today);
     // A recommender is only filled in when the book has none, like the other details.
     const [rb, links, series, lists] = await Promise.all([
       recommendedBy(ctx.store, [D, b.id], existing.recommended_by ? undefined : args.recommended_by || undefined),
@@ -251,7 +282,7 @@ const add = defineTool({
       seriesArgs(ctx.store, b.id, args),
       onLists(ctx.store, [D, b.id], args.list),
     ]);
-    const [saved] = await putWithPeople(ctx.store, D, [rec], rb, ...links, series, ids(b.id), lists);
+    const [saved] = await putWithPeople(ctx.store, D, logged ? [rec, logged] : [rec], rb, ...links, series, ids(b.id), lists);
     return clean({ action: 'updated', book: bookView(saved), new_people: newPeople(rb), added_to: addedTo(lists), note });
   },
 });
@@ -346,29 +377,41 @@ const update = defineTool({
   name: 'books_update',
   description:
     'Update a book: reading progress ("I\'m on page 120 of Dune", "halfway through"), start or finish it ("finished Piranesi, a 9"), drop it (did not finish: the page they stopped at is kept), rate it, or fix details. ' +
-    'Setting page or percent marks it as reading, unless status says otherwise (status dropped with page = stopped there); reaching the last page does not finish it unless status is finished. Name can be partial or an id. Returns the book.',
+    'Setting page or percent marks it as reading, unless status says otherwise (status dropped with page = stopped there); reaching the last page does not finish it unless status is finished. ' +
+    'Each page update or start/finish is kept in a dated reading log (reading days, pages per month and streaks in books_stats); date says when it happened if not today. ' +
+    'quote saves a quote or highlight from the book ("save this line from page 52 of Piranesi"); books_list {quotes} finds them. Name can be partial or an id. Returns the book (or the quote saved).',
   input: {
     book: { type: 'string', description: 'Title (partial ok) or id' },
     status: { type: 'string', enum: STATUSES },
     page: { type: 'integer', description: 'Current page (or where they stopped, with status dropped)' },
     percent: { type: 'number', description: 'Progress 0-100, when they give a percentage (needs pages to turn into a page)' },
     rating: { type: ['number', 'null'], description: '0-10 (one decimal ok), or null to clear' },
+    date: { type: 'string', description: 'When they read, started, finished or dropped it: YYYY-MM-DD or "yesterday". Default today.' },
+    quote: { type: ['string', 'object'], description: 'A quote or highlight to save: the text, or { text, page, note }. The quote\'s page is not their reading progress.' },
     title: { type: 'string', description: 'Rename to this' },
     ...BOOK_INPUT,
   },
   required: ['book'],
   handler: async (args, ctx) => {
-    const today = localDate(ctx);
+    const today = dayOf(args.date, ctx);
     const found = findBook(await loadBooks(ctx), args.book);
     if (!found) throw new ToolError(`No book called "${args.book}" in the library. Add it with books_add.`);
+    const quote = quoteRecord(found, args.quote, today);
+    if (quote && Object.keys(args).every((k) => ['book', 'quote', 'date'].includes(k) || args[k] === undefined)) {
+      // Only a quote: the book itself is not rewritten.
+      const saved = await ctx.store.put(D, quote);
+      return { quote: quoteView(saved, found.title, 160), book: clean({ id: found.id, title: found.title, author: found.author }) };
+    }
     const isbn = args.isbn ? normIsbn(args.isbn) : undefined;
     if (args.isbn && !isbn) throw new ToolError(`"${args.isbn}" is not an ISBN (10 or 13 digits).`);
     let b = { ...found };
     if (args.title) b.title = args.title.trim();
-    for (const k of ['author', 'format', 'recommended_by', 'priority', 'notes']) if (args[k] !== undefined) b[k] = args[k];
+    for (const k of ['author', 'format', 'recommended_by', 'priority', 'notes', 'pace']) if (args[k] !== undefined) b[k] = args[k];
     if (args.pages !== undefined) b.pages = checkPositive(args.pages, 'pages');
     if (args.genres !== undefined) b.genres = genreList(args.genres);
-    if (args.tags !== undefined) b.tags = toList(args.tags);
+    const mood = moodList(args.moods);
+    if (args.moods !== undefined) b.moods = mood.moods;
+    if (args.tags !== undefined || mood.other.length) b.tags = union(args.tags !== undefined ? toList(args.tags) : b.tags, mood.other);
     let page = checkPositive(args.page, 'page');
     if (page === undefined && args.percent !== undefined) {
       const p = Number(args.percent);
@@ -392,8 +435,15 @@ const update = defineTool({
       seriesArgs(ctx.store, found.id, args),
     ]);
     const ids = isbn ? { ids: [{ source: 'isbn', ext_id: isbn, to: [D, found.id] }] } : undefined;
-    const [saved] = await putWithPeople(ctx.store, D, [rec], rb, ...links, series, ids);
-    return clean({ book: bookView(saved), new_people: newPeople(rb), note: args.percent !== undefined && !found.pages && !args.pages ? 'No page count is known, so the percentage could not be saved as a page. Pass pages too.' : undefined });
+    const logged = progressRecord(found, rec, today);
+    const [saved] = await putWithPeople(ctx.store, D, [rec, logged, quote].filter(Boolean), rb, ...links, series, ids);
+    return clean({
+      book: bookView(saved),
+      pages_read: logged?.read,
+      quote: quote ? quoteView(quote, rec.title, 160) : undefined,
+      new_people: newPeople(rb),
+      note: args.percent !== undefined && !found.pages && !args.pages ? 'No page count is known, so the percentage could not be saved as a page. Pass pages too.' : undefined,
+    });
   },
 });
 
@@ -442,8 +492,11 @@ const list = defineTool({
     'Filters (all optional, combined): query (title, author, genre, tag), author, genre ("fantasy" also matches "urban fantasy"), min_rating, since (finished on or after). ' +
     'sort: rating, title, added, pages (shortest first) or finished, instead of each section\'s own order. ' +
     'Returns { counts, this_year: { finished, pages }, goals? (reading goals and their pace), reading, to_read, finished, dropped?, more? }: counts are full section sizes for the filters, each section ' +
-    'shows up to `limit` books (default 10; "more" says which sections were cut). For one section, pass status; dropped (did not finish) only when asked.',
+    'shows up to `limit` books (default 10; "more" says which sections were cut). For one section, pass status; dropped (did not finish) only when asked. ' +
+    'quotes: true lists saved quotes instead (newest first; with query, those containing the words; with book, one book\'s): { quotes [{ id, book, page, text, note, date }], total }.',
   input: {
+    quotes: { type: 'boolean', description: 'List saved quotes and highlights instead of books.' },
+    book: { type: 'string', description: 'With quotes: only this book\'s (title or id).' },
     status: { type: 'string', enum: ['all', ...STATUSES], description: 'Default all (dropped only when asked).' },
     query: { type: 'string', description: 'Words in the title, author, genres or tags' },
     author: { type: 'string', description: 'Author, or part of the name ("Le Guin")' },
@@ -455,6 +508,7 @@ const list = defineTool({
   },
   readOnly: true,
   handler: async (args, ctx) => {
+    if (args.quotes || args.book) return listQuotes(args, ctx);
     const limit = Math.min(100, Math.max(1, args.limit ?? 10));
     const year = localDate(ctx).slice(0, 4);
     const want = args.status && args.status !== 'all' ? [args.status] : ['reading', 'to_read', 'finished'];
@@ -508,18 +562,70 @@ const list = defineTool({
   },
 });
 
+/**
+ * Saved quotes, newest first: of one book (`book`), containing words (`query`: found in SQL,
+ * ranked here), or all. A page of `limit` (default 10) and the total. Two or three queries.
+ */
+async function listQuotes(args, ctx) {
+  const limit = Math.min(50, Math.max(1, args.limit ?? 10));
+  let book;
+  if (args.book) {
+    book = findBook(await loadLibrary(ctx, ['title', 'author']), args.book);
+    if (!book) throw new ToolError(`No book called "${args.book}" in the library.`);
+  }
+  const q = { type: 'quote', parent: book?.id };
+  let rows;
+  let total;
+  if (args.query) {
+    const found = await ctx.store.find(D, { ...q, text: args.query, limit: 200 });
+    const ranked = search(found, { query: args.query, fields: ['text', 'note'], limit: 200 });
+    total = ranked.length;
+    rows = ranked.slice(0, limit);
+  } else {
+    [rows, total] = await Promise.all([ctx.store.list(D, { ...q, limit }), ctx.store.count(D, q)]);
+  }
+  const titles = book ? new Map([[book.id, book.title]]) : new Map((await ctx.store.getMany(D, rows.map((r) => r.parent), { fields: ['title'] })).map((b) => [b.id, b.title]));
+  return clean({
+    quotes: rows.map((r) => quoteView(r, book ? undefined : titles.get(r.parent))),
+    book: book ? clean({ id: book.id, title: book.title, author: book.author }) : undefined,
+    total,
+    more: total > rows.length ? `showing ${rows.length} of ${total}; pass limit (up to 50) or a query for more` : undefined,
+    note: !total ? (args.query ? `No saved quote has "${args.query}".` : 'No quotes saved yet: books_update with quote saves one.') : undefined,
+  });
+}
+
 // ---------------------------------------------------------------- books_remove
 
 const remove = defineTool({
   name: 'books_remove',
-  description: 'Delete a book from the library (mistakes, duplicates, "take X off my list"). If they gave up on it, prefer books_update with status dropped, so their taste history keeps it.',
-  input: { book: { type: 'string', description: 'Title or id' } },
-  required: ['book'],
+  description:
+    'Delete a book from the library (mistakes, duplicates, "take X off my list"), with its reading log and quotes; or one saved quote by quote_id. ' +
+    'If they gave up on a book, prefer books_update with status dropped, so their taste history keeps it.',
+  input: {
+    book: { type: 'string', description: 'Title or id' },
+    quote_id: { type: 'string', description: 'Id of one saved quote (from books_list quotes) to delete instead.' },
+  },
   handler: async (args, ctx) => {
+    if (!!args.book === !!args.quote_id) throw new ToolError('Pass exactly one of book or quote_id.');
+    if (args.quote_id) {
+      const q = await ctx.store.get(D, args.quote_id);
+      if (!q || q.type !== 'quote') throw new ToolError(`No saved quote with id ${args.quote_id}. books_list {quotes: true} lists them.`);
+      await ctx.store.remove(D, q.id);
+      return { removed: 'quote', quote: quoteView(q, undefined, 160) };
+    }
     const b = findBook(await loadBooks(ctx), args.book);
     if (!b) throw new ToolError(`No book called "${args.book}" in the library.`);
-    await ctx.store.remove(D, b.id);
-    return { removed: bookView(b) };
+    // Its reading log and quotes a page at a time (a long read can have hundreds), then the book.
+    const PAGE = 400;
+    let removed = 0;
+    for (;;) {
+      const ids = (await ctx.store.children(D, b.id, { type: ['progress', 'quote'], fields: [], limit: PAGE })).map((r) => r.id);
+      const last = ids.length < PAGE;
+      await ctx.store.removeMany(D, last ? [...ids, b.id] : ids);
+      removed += ids.length;
+      if (last) break;
+    }
+    return clean({ removed: bookView(b), log_and_quotes_removed: removed || undefined });
   },
 });
 
@@ -557,7 +663,8 @@ const recommend = defineTool({
     'from_screen (the books behind shows/movies they loved), what they are reading now, and guidance. It does not list the whole library: to suggest something new, pass the books ' +
     'you are considering as `check` and the hub says which they already have, read, rated or dropped (`check` alone returns only that answer). You make the picks.',
   input: {
-    mood: { type: 'string', description: 'e.g. "light", "gripping", "something to think about" (matched to their tags and genres)' },
+    mood: { type: 'string', description: 'e.g. "light", "dark and gripping", "something to think about" (matched to the books\' moods, tags and genres)' },
+    pace: { type: 'string', enum: PACES, description: '"a page-turner" is fast' },
     genre: { type: 'string' },
     max_pages: { type: 'integer', description: '"something short" is about 300' },
     check: { type: ['array', 'string'], items: { type: 'string' }, description: 'Books you are considering suggesting, e.g. ["Piranesi by Susanna Clarke"]. The answer says for each whether they already have it, its status and rating.' },
@@ -588,6 +695,7 @@ const recommend = defineTool({
 
     const g = args.genre && canonGenre(args.genre);
     const moodWords = fold(args.mood || '').split(/[^a-z]+/).filter((w) => w.length > 3);
+    const moods = moodsIn(args.mood);
     const fitting = books
       .filter((b) => b.status === 'to_read')
       .filter((b) => !args.max_pages || !b.pages || b.pages <= args.max_pages)
@@ -607,9 +715,17 @@ const recommend = defineTool({
           score += 1;
           why.push(`by ${creator.name} (${creator.of}, rated ${creator.rating})`);
         }
-        if (moodWords.length && [...(b.tags || []), ...gs].some((t) => moodWords.some((w) => fold(t).includes(w)))) {
+        const moodsHit = moods.filter((m) => b.moods?.includes(m));
+        if (moodsHit.length) {
+          score += 1.5;
+          why.push(`mood: ${moodsHit.join(', ')}`);
+        } else if (moodWords.length && [...(b.tags || []), ...gs].some((t) => moodWords.some((w) => fold(t).includes(w)))) {
           score += 1;
           why.push(`fits the mood (${args.mood})`);
+        }
+        if (args.pace && b.pace) {
+          score += b.pace === args.pace ? 1 : -1;
+          if (b.pace === args.pace) why.push(`${b.pace} pace`);
         }
         const next = nextIds.get(b.id);
         if (next) {
@@ -630,7 +746,7 @@ const recommend = defineTool({
       .sort((a, b) => b.score - a.score);
     const candidates = fitting
       .slice(0, args.limit ?? 8)
-      .map(({ b, why }) => clean({ id: b.id, title: b.title, author: b.author, pages: b.pages, genres: b.genres, priority: b.priority && b.priority !== 'normal' ? b.priority : undefined, why, pages_unknown: args.max_pages && !b.pages ? true : undefined }));
+      .map(({ b, why }) => clean({ id: b.id, title: b.title, author: b.author, pages: b.pages, genres: b.genres, moods: b.moods?.slice(0, 3), pace: b.pace, priority: b.priority && b.priority !== 'normal' ? b.priority : undefined, why, pages_unknown: args.max_pages && !b.pages ? true : undefined }));
     const short = (b) => clean({ title: b.title, author: b.author, rating: b.rating, genres: b.genres });
     const rated = books.filter((b) => b.rating !== undefined);
     const bookOf = (p) => (p.book ? bookLabel(p.book, false) : p.based_on);
@@ -714,7 +830,7 @@ export default {
   name: 'books',
   description:
     'Books: reading list (to read), books in progress with page progress, finished books with ratings, yearly counts, and "what should I read next" recommendations (books_recommend).',
-  tools: [add, update, list, remove, recommend],
+  tools: [add, update, list, remove, recommend, statsTool],
   backfills: [
     peopleBackfill('books-people', D, 'book', [{ field: 'recommended_by', rel: 'recommended_by' }]),
     bookKeysBackfill,

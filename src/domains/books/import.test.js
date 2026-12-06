@@ -93,7 +93,7 @@ test('Goodreads: shelves, DNF, series, ISBNs, ratings, and books already in the 
   assert.equal((await ctx.store.list('books', { type: 'book', all: true })).length, 4);
 });
 
-test('StoryGraph: quarter stars, did-not-finish, paused, moods and tags; matches a Goodreads import by ISBN', async () => {
+test('StoryGraph: quarter stars, did-not-finish, paused, moods, pace and tags; matches a Goodreads import by ISBN', async () => {
   const ctx = testContext();
   await importBooks(ctx, rowsOf(GOODREADS).rows, 'goodreads');
   const counts = await importBooks(ctx, rowsOf(STORYGRAPH).rows, 'storygraph');
@@ -104,26 +104,32 @@ test('StoryGraph: quarter stars, did-not-finish, paused, moods and tags; matches
   const glass = byTitle('The Glass Orchard');
   assert.equal(all.filter((b) => b.key === 'glass orchard').length, 1, 'same ISBN, same book');
   assert.equal(glass.rating, 10, 'a rating is only filled in when missing');
-  assert.deepEqual(glass.tags, ['favourites', 'adventurous', 'hopeful']);
+  assert.deepEqual(glass.tags, ['favourites']);
+  assert.deepEqual(glass.moods, ['adventurous', 'hopeful'], 'StoryGraph moods are moods');
+  assert.equal(glass.pace, 'medium');
 
   const star = byTitle('Star Ledger');
   assert.equal(star.status, 'dropped');
   assert.equal(star.dropped_date, '2024-04-20');
   assert.equal(star.rating, 2.5);
   assert.deepEqual(star.genres, ['sci-fi']);
-  assert.deepEqual(star.tags, ['dark']);
+  assert.equal(star.tags, undefined);
+  assert.deepEqual(star.moods, ['dark']);
   assert.deepEqual((await ctx.store.findExternal([['storygraph', 'sg-uid-778']])).get('storygraph:sg-uid-778'), ['books', star.id]);
 
   const lanterns = byTitle('Paper Lanterns');
   assert.equal(lanterns.status, 'reading');
   assert.equal(lanterns.format, 'audio');
-  assert.deepEqual(lanterns.tags, ['paused', 'reflective', 'cozy']);
+  assert.deepEqual(lanterns.tags, ['paused', 'cozy'], 'a mood StoryGraph does not have stays a tag');
+  assert.deepEqual(lanterns.moods, ['reflective']);
 
   const tide = byTitle('Tide Tables');
   assert.equal(tide.rating, 8.5, '4.25 stars keeps its quarter');
   assert.equal(tide.finished_date, '2024-06-30');
   assert.deepEqual(tide.genres, ['romantic comedy']);
-  assert.deepEqual(tide.tags, ['book club', 'funny']);
+  assert.deepEqual(tide.tags, ['book club']);
+  assert.deepEqual(tide.moods, ['funny']);
+  assert.equal(tide.pace, 'fast');
 
   // Fractional ratings show as they are.
   const list = await call(ctx, 'books_list', { status: 'finished', sort: 'rating' });

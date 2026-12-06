@@ -24,7 +24,8 @@ knowledge when you don't say them.
 | "What did I watch last week?" / "When did I last watch Paddington 2?" | `media_history` |
 | "What comedies did I watch this year?" / "...that I rated 8 or more?" | `media_history` (`genre: "comedy"`, `min_rating: 8`) |
 | "Add the Dune movie, it's based on the book" | `media_add_title` (`based_on: "Dune by Frank Herbert"`, `tmdb_id`, `series` when Claude knows them) |
-| "How much TV did I watch this year?" | `media_stats` |
+| "How much TV did I watch this year?" / "My year in watching" | `media_stats` (`year`) |
+| "Chart my hours watched per month" / "How do I rate things lately?" | `media_stats` (`hours_by_month`, `watching.ratings`) |
 | "What should I watch tonight? Something light, under 2 hours" | `media_recommend`, then Claude picks 3-5 and says why |
 | "Share my watchlist with Sam, she can add to it" | `hub_lists` (`name: "watchlist"`, `share: {with: "Sam", edit: true}`): a private link; Sam's page shows only the watchlist, where she can add titles (recommended by her) and mark them watched |
 | "What did Sam add?" / "Undo that" | `hub_changes` (`by: "Sam"`) / (`undo: "last"` or a change id) |
@@ -46,7 +47,7 @@ movies called "Dune"), the tool returns both with ids and Claude asks you which 
 | `media_search` | Text search (fuzzy on names, plus genres, tags, people and notes) with filters for kind, status, genre, platform, tag, `min_rating` and a watched date range. Each result has `last_watched` and `watch_count`. Default 25 results, with `total`. |
 | `media_watchlist` | Sections for `watching` (progress, next episode, days since you last watched), `paused` and `watchlist` (sorted by priority, date added, name, year or runtime). `counts` has every section's size; each section lists up to `limit` titles (default 10) and `more` says when one is cut. |
 | `media_history` | Watches in a date range (or with someone: `with_whom`, accents ignored), newest first (default: the last 30 days), up to `limit` rows (default 25), with a summary of the whole period. `genre` ("comedy" also matches "dark comedy") and `min_rating` filter by the watched title, in SQL. Rows are short: `ep` is an episode label such as `S2E5`, `S2E3-5` or `S2 done`. |
-| `media_stats` | Counts by kind/status, average rating, top rated, genres, platforms, watches/episodes/hours in a period, watches per month (the last 12 months of the period), and viewing streaks (`current_days`, `longest_days`, `longest_ended`: consecutive days with a watch, over the whole period, all of history by default). |
+| `media_stats` | The library: counts by kind/status, ratings (average, spread, `histogram` of counts for 0..10), top and lowest rated, genres (count and average rating), `genres_by_rating` (genres with 3+ rated titles, best first), platforms. And `watching` for the period (`year`, or `since`/`until`; all of history by default): watches, movies, episodes, rewatches, `hours_estimate`, `by_month` and `hours_by_month` (the last 12 months of the period), `ratings` given on watches in the period (average, spread, histogram), `genres` watched most (titles, episodes or movies watched, average rating), `most_rewatched`, and viewing streaks (`current_days`, `longest_days`, `longest_ended`: consecutive days with a watch). |
 | `media_recommend` | Taste profile (genre affinity from your ratings of shows, movies and books, top creators, loved ≥8, loved books, disliked ≤4, dropped, library size), the best-fitting watchlist candidates with reasons (default 8; `read_first` when the book it adapts is unread), `from_books` (the movie or show of a book you loved), `next_in_series` (franchises), shows to continue, optional rewatches, recently watched, and `guidance` for Claude. It doesn't list your whole library: Claude passes the new titles it is considering as `check`, and the hub says which you already have, how you rated them or that you dropped them. `check` on its own returns only that. Read-only. |
 
 Statuses: `watchlist`, `watching`, `finished`, `dropped`, `paused`. Ratings are 0-10 with one decimal, so 4 out of 5 stars is stored as 8 and 4.5 stars as 9.
@@ -71,7 +72,15 @@ to my comfort movies"); new names start new ones, and the answer says what it wa
 "two movies a week" is `hub_goals` with metric `watches` and kind `movie`.
 
 `runtime_min` is the movie's length or a typical episode's length. The hours estimate and the
-`max_runtime_min` filter both use it.
+`max_runtime_min` filter both use it: a movie's runtime for each watch, a show's for each episode
+(`episodes` on the watch, 1 when not given). Watches of titles with no runtime are counted in
+`watches_without_runtime`. Hours are worked out when asked, from the watch log grouped in SQL by
+month and title, so setting a runtime later fixes every past month at once.
+
+For a month or year recap, `watchingStats(ctx, { since, until, kind })` (the `watching` part of
+`media_stats`, six or seven queries) and `watchingSummary(ctx, { since, until })` (watches,
+movies, episodes, hours, the best-rated and the most watched titles; two queries) are exported
+from `src/domains/media/index.js`.
 
 **Books, creators and franchises.** A title can say which book it adapts (`based_on`, "Dune by
 Frank Herbert"); when that book is in your library the two are linked (`adaptation_of`), from

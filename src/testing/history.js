@@ -322,6 +322,57 @@ function books() {
   return out;
 }
 
+// Phase 7: moods and pace on most books, a reading log (a progress record per page update, then
+// the finish or drop) for most books read in the hub, and saved quotes. Its own random numbers,
+// so the rest of the history stays exactly as it was.
+const QUOTE_LINES = ['Every map is a promise that the world will hold still.', 'The tide keeps no calendar but its own.', 'We were never lost, only early.', 'A library is a room full of patient voices.', 'Nothing rusts faster than a plan left in the rain.', 'Some doors are only doors from one side.', 'She counted the lighthouses the way other people count sheep.', 'Memory is an archive with a careless librarian.', 'The machine hummed like it was trying to remember a song.', 'Winter is a long sentence with very little punctuation.', 'Hope is the habit of setting an extra place at the table.', 'He kept his courage in his coat pocket, next to the receipts.'];
+function readingHistory(bks) {
+  let s = 7654321;
+  const r = () => ((s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+  const between = (a, b) => a + Math.floor(r() * (b - a + 1));
+  const MOOD_SET = ['adventurous', 'challenging', 'dark', 'emotional', 'funny', 'hopeful', 'informative', 'inspiring', 'lighthearted', 'mysterious', 'reflective', 'relaxing', 'sad', 'tense'];
+  for (const b of bks) {
+    if (r() < 0.75) b.moods = [...new Set(Array.from({ length: between(1, 3) }, () => MOOD_SET[between(0, MOOD_SET.length - 1)]))];
+    if (r() < 0.7) b.pace = ['slow', 'medium', 'fast'][between(0, 2)];
+  }
+  const log = [];
+  let n = 0;
+  const add = (b, date, page, read, status) => log.push(Object.fromEntries(Object.entries({ id: `pg${(++n).toString(36).padStart(5, '0')}seed`, type: 'progress', date, parent: b.id, title: b.title, page, read: read > 0 ? read : undefined, status }).filter(([, v]) => v !== undefined)));
+  for (const b of bks) {
+    if (!b.started_date || r() < 0.2) continue; // some books were never tracked page by page
+    const pages = b.pages || 300;
+    const last = b.status === 'finished' ? b.finished_date : b.status === 'reading' ? END : addDays(b.started_date, between(5, 30));
+    const target = b.status === 'reading' ? b.page : b.status === 'dropped' ? Math.floor(pages * (0.1 + r() * 0.4)) : pages;
+    if (b.status === 'dropped') Object.assign(b, { page: target, dropped_date: last });
+    add(b, b.started_date, undefined, undefined, 'reading');
+    let day = b.started_date;
+    let page = 0;
+    const span = Math.max(1, Math.round((Date.parse(last) - Date.parse(day)) / 86400000));
+    while (true) {
+      day = addDays(day, b.status === 'reading' ? 1 : between(1, 4)); // the books being read now: every day lately
+      if (day >= last) break;
+      const step = b.status === 'reading' ? Math.max(1, Math.floor(target / span)) : Math.max(5, Math.round((target / span) * between(1, 4)));
+      const next = Math.min(target - 1, page + step);
+      if (next <= page) continue;
+      add(b, day, next, next - page);
+      page = next;
+    }
+    if (b.status === 'finished') add(b, last, b.pages, b.pages ? b.pages - page : undefined, 'finished');
+    if (b.status === 'dropped') add(b, last, target, target - page, 'dropped');
+    if (b.status === 'reading') add(b, END, b.page, b.page - page);
+  }
+  // Quotes: a few from about a fifth of the finished books.
+  let q = 0;
+  for (const b of bks.filter((x) => x.status === 'finished' && r() < 0.22)) {
+    for (let k = between(1, 4); k > 0; k--) {
+      const quote = { id: `qt${(++q).toString(36).padStart(4, '0')}seed`, type: 'quote', date: b.finished_date, parent: b.id, text: QUOTE_LINES[between(0, QUOTE_LINES.length - 1)], page: between(5, (b.pages || 300) - 1) };
+      if (r() < 0.3) quote.note = 'reread this one';
+      log.push(quote);
+    }
+  }
+  return log;
+}
+
 // ======================================================================= across books and media
 // Phase 4 data, made without drawing random numbers so the rest of the history stays the same:
 // some titles adapt library books (old-shaped: based_on text only, so the backfills add the keys
@@ -781,10 +832,12 @@ export async function historyContext() {
   const shares = people(med, fd);
   adaptations(med.titles, bks);
   foodVariety(fit);
+  const readingLog = readingHistory(bks);
   await ctx.store.putMany('shares', shares);
   await ctx.store.putMany('fitness', fit);
   await ctx.store.putMany('media', [...med.titles, ...med.watches]);
   await ctx.store.putMany('books', bks);
+  await ctx.store.putMany('books', readingLog);
   await ctx.store.putMany('food', [...fd.entities, ...fd.visits, ...fd.cooks]);
   await ctx.store.putMany('kitchen', kit);
   await ctx.store.putMany('sessions', ses);
@@ -845,6 +898,8 @@ export async function historyContext() {
     visit: fd.visits.at(-1),
     session: ses[0],
     adaptation: med.titles.find((t) => t.based_on),
+    quote: readingLog.find((x) => x.type === 'quote'),
+    bookQuoted: bks.find((b) => b.id === readingLog.find((x) => x.type === 'quote').parent),
     isbn: isbnFor(1),
   };
   Object.assign(samples, listed, logged);

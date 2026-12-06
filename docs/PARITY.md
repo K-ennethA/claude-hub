@@ -74,17 +74,17 @@ why owning your own data matters.
 | Feature | Hub |
 |---|---|
 | Shelves: to read, reading, finished, did not finish | ✅ (`dropped`); P4 keeps the page reached |
-| Page progress | ✅ |
+| Page progress | ✅, kept as a dated reading log (P7) |
 | Ratings with halves or quarters | ✅ 0–10 (P4 keeps one decimal everywhere) |
 | Filter by genre, author, rating, text | P4 |
-| Recommendations with mood and length | ✅; P4 one taste profile with shows and movies |
+| Recommendations with mood, pace and length | ✅; P4 one taste profile with shows and movies; P7 StoryGraph moods and pace on books |
 | Yearly goal by books or pages, with "ahead/behind" pace | P5 |
 | Custom lists, ranked | P5 |
 | Import from Goodreads and StoryGraph (custom shelves become tags) | P4 |
-| Stats: pages per year or month, by genre, length, mood; ratings spread | P7 |
-| Year in review | P7 |
-| Quotes and highlights | P7 (small) |
-| Reading streaks | P7 (small, `runs`) |
+| Stats: pages per year or month, by genre, length, mood, pace; fiction vs non-fiction; ratings spread; top authors | ✅ `books_stats` |
+| Year in review | ✅ `books_stats` (`year`) |
+| Quotes and highlights | ✅ `books_update` (`quote`), `books_list` (`quotes`) |
+| Reading streaks and reading days | ✅ `books_stats` (`runs` over the reading log) |
 | Share the reading list or a list with someone (view, or add to it) | ✅ `hub_lists` share, `/s/` page |
 | Buddy reads, clubs, reviews feed | — |
 
@@ -101,8 +101,8 @@ why owning your own data matters.
 | Read-before-you-watch, the movie of the book you loved | P4 |
 | Import from Letterboxd (diary, rewatches, tags, ratings) | P4 |
 | Custom lists, ranked | P5 |
-| Stats: hours watched, ratings spread, by year or month | ◐ `media_stats`; P7 hours and spread |
-| Year in review | P7 |
+| Stats: hours watched, ratings spread, by year or month, top genres, most rewatched | ✅ `media_stats` (`year`, `hours_by_month`) |
+| Year in review | ✅ `media_stats` (`year`) |
 | Calendar of upcoming episodes, new-season alerts | later (TMDB), or ⓒ on request via web search |
 | Share the watchlist or a list with someone (view, or add and mark watched) | ✅ `hub_lists` share, `/s/` page |
 | Where to stream, "now on your services" alerts | later |
@@ -167,7 +167,8 @@ existing tools, computed in SQL, with budget cases:
 - Workouts: routines (records, "log push day"), set types, RPE, supersets, estimated 1RM in
   PRs, per-exercise series, weekly sets per muscle group, measurements.
 - Books stats (pages, genres, length, mood, ratings spread), quotes, reading streaks; media
-  hours watched and ratings spread.
+  hours watched and ratings spread. Done: `books_stats`, quotes, the reading log, moods and pace;
+  `media_stats` `year`, hours by month, ratings spread, genres watched, most rewatched.
 - A month or year in review across every area (one tool or a `recap` argument on
   `hub_timeline`).
 
