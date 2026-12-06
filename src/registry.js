@@ -7,6 +7,7 @@ import sessions from './domains/sessions/index.js';
 import kitchen from './domains/kitchen/index.js';
 import books from './domains/books/index.js';
 import hub from './domains/hub/index.js';
+import { afterUndo } from './core/changes.js';
 
 export const DOMAINS = [fitness, media, books, food, kitchen, sessions, hub];
 
@@ -22,6 +23,9 @@ export function buildRegistry(domains = DOMAINS) {
 }
 
 export const TOOLS = buildRegistry();
+
+// Domains that keep derived data beside their records update it after an undo.
+for (const d of DOMAINS) if (d.undone) afterUndo.set(d.name, d.undone);
 
 // The essentials of the personal-hub skills (plugins/personal-hub), sent with every connection so
 // they reach every Claude app, including mobile apps that may not load skills. The skills add

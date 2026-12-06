@@ -30,7 +30,7 @@ import {
   localParts, addDays, daysBetween, weekdayMon0, parseDay, resolveWhen, MEALS, mealName, mealFromTime, KINDS, CARDIO_KINDS,
   workoutKind, singularWords, exerciseKey, muscleGroupsFor, normalizeExercise, exerciseVolume, exerciseSummary,
 } from './lib.js';
-import { remember, forget, foodsOf, memoryMessage, foodMemoryBackfill, foodKey, perUnitOf, scale, amountIn, parseQuantity } from '../food/memory.js';
+import { remember, forget, undoneMeals, foodsOf, memoryMessage, foodMemoryBackfill, foodKey, perUnitOf, scale, amountIn, parseQuantity } from '../food/memory.js';
 import { logVisit, logCooked } from '../food/index.js';
 
 const D = 'fitness';
@@ -1448,4 +1448,6 @@ export default {
   tools: [logMeal, logWorkout, logWeight, setGoals, getGoalsTool, daySummary, stats, searchTool, suggestWorkout, updateEntry, deleteEntry],
   backfills: [workoutFieldsBackfill, prBackfill, foldBackfill('fitness-search-fold', D), foodMemoryBackfill(D)],
   timeline: timelineEntries,
+  // Food memory (food_stats) is derived from meals, so an undo of meals updates it (src/core/changes.js).
+  undone: undoneMeals,
 };

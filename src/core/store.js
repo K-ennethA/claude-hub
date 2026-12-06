@@ -246,12 +246,13 @@ export function mergeRecord(current, changes) {
 export const linkJson = (l) =>
   `json_object('fd', ${l}.from_domain, 'fi', ${l}.from_id, 'rel', ${l}.rel, 'td', ${l}.to_domain, 'ti', ${l}.to_id, 'pos', ${l}.position, 'data', json(${l}.data), 'at', ${l}.created_at)`;
 
-/** A record row (alias `t`) as JSON, the `before` of a put or remove; with its links for a remove. */
+/** A record row (alias `t`) as JSON, the `before` of a put or remove; with its links and outside ids for a remove. */
 export const rowJson = (t, links = false) =>
   `json_object('type', ${t}.type, 'date', ${t}.date, 'data', CASE WHEN json_valid(${t}.data) THEN json(${t}.data) ELSE ${t}.data END, ` +
   `'device', ${t}.device, 'created_at', ${t}.created_at, 'updated_at', ${t}.updated_at` +
   (links
-    ? `, 'links', json((SELECT json_group_array(${linkJson('lk')}) FROM links lk WHERE (lk.from_domain = ${t}.domain AND lk.from_id = ${t}.id) OR (lk.to_domain = ${t}.domain AND lk.to_id = ${t}.id)))`
+    ? `, 'links', json((SELECT json_group_array(${linkJson('lk')}) FROM links lk WHERE (lk.from_domain = ${t}.domain AND lk.from_id = ${t}.id) OR (lk.to_domain = ${t}.domain AND lk.to_id = ${t}.id)))` +
+      `, 'ids', json((SELECT json_group_array(json_object('s', x.source, 'e', x.ext_id)) FROM external_ids x WHERE x.domain = ${t}.domain AND x.id = ${t}.id))`
     : '') +
   ')';
 

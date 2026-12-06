@@ -185,6 +185,10 @@ record or link as it was before. Nothing to do in a domain, as long as it writes
 - A record's `updated_at` is how undo knows nothing changed it since, so do not set it yourself.
 - Writes that are not anyone's change (a derived total, a "last used" stamp) use a `Store` made with `log: false`.
   Backfills already do.
+- Data kept outside records is not in the log. Outside ids (`external_ids`) go with a record and come back with it.
+  A table derived from records (food memory's `food_stats`) needs `undone(store, records)` on the domain's default
+  export: after an undo it gets each record of the domain the change touched, `{ id, was, now }`, and updates what
+  it derives (fitness: `undoneMeals` in `src/domains/food/memory.js`).
 
 **Share links** are grants (`src/core/grants.js`): one scope (`kitchen`, `watchlist`, `reading`, `list`, `trip`),
 view or edit. Each scope has one page in `src/app/shared.js` or `src/app/guest.js`. To let a domain be shared:

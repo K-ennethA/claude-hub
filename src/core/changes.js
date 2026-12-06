@@ -19,7 +19,7 @@
 //   - it revoked a share link (a revoked link stays revoked);
 //   - it is older than the log keeps whole.
 // Links are put back only where both ends still exist.
-import { linkJson, rowJson, newId } from './store.js';
+import { linkJson, rowJson, newId, Store } from './store.js';
 import { ToolError } from './tools.js';
 
 export const KEEP_DAYS = 90;
@@ -268,6 +268,10 @@ const UNDO_SQL = [
     ON CONFLICT (domain, id) DO UPDATE SET type = excluded.type, date = excluded.date, data = excluded.data, device = excluded.device,
       created_at = excluded.created_at, updated_at = excluded.updated_at`,
   `DELETE FROM records WHERE (domain, id) IN (SELECT f.domain, f.id FROM (${FIRST}) f WHERE f.before IS NULL)`,
+  // Outside ids (ISBN, TMDB...) of records it deleted: they went with the record.
+  `INSERT OR IGNORE INTO external_ids (source, ext_id, domain, id)
+    SELECT json_extract(e.value, '$.s'), json_extract(e.value, '$.e'), f.domain, f.id FROM (${FIRST}) f, json_each(f.before, '$.ids') e
+    WHERE f.before IS NOT NULL`,
   // Links it changed, deleted, or that went with a deleted record: log, then put back.
   `INSERT INTO changes (${UNDO_COLS}, after, undo) SELECT ?3, ?2, ?4, ?5, 'link', w.fd, w.fi,
     (SELECT json_object('pos', l.position, 'data', json(l.data), 'at', l.created_at) FROM links l WHERE ${LINK_KEY}),
@@ -278,7 +282,7 @@ const UNDO_SQL = [
     ON CONFLICT (from_domain, from_id, rel, to_domain, to_id) DO UPDATE SET position = excluded.position, data = excluded.data`,
 ];
 // How many binds each statement takes (?1.. in order).
-const UNDO_BINDS = [5, 1, 5, 2, 1, 5, 2];
+const UNDO_BINDS = [5, 1, 5, 2, 1, 1, 5, 2];
 
 /** What the log knows about one change, for checking an undo. One query. */
 async function changeInfo(db, tx) {
@@ -318,6 +322,40 @@ async function conflicts(db, tx) {
 }
 
 /**
+ * Data a domain derives from its records and keeps outside them (food memory's food_stats) is
+ * not in the log, so undo can't put it back. Such a domain declares `undone(store, records)` on
+ * its default export (src/registry.js adds it here); after an undo it gets the records of its
+ * domain the change touched, each { id, was, now } (before and after the undo, null when absent),
+ * and a store that does not log, since what it writes is derived.
+ */
+export const afterUndo = new Map();
+
+/** The records of hooked domains that change `tx` touched, as they are now. Two queries at most. */
+async function touchedRecords(store, tx) {
+  const domains = [...afterUndo.keys()];
+  const { results } = await store.db
+    .prepare(`SELECT DISTINCT domain, id FROM changes WHERE tx = ? AND op IN ('put', 'remove') AND domain IN (${domains.map(() => '?').join(', ')}) LIMIT 500`)
+    .bind(tx, ...domains)
+    .all();
+  const out = new Map();
+  for (const r of results) out.set(r.domain, [...(out.get(r.domain) || []), r.id]);
+  for (const [domain, ids] of out) {
+    const was = new Map((await store.getMany(domain, ids)).map((r) => [r.id, r]));
+    out.set(domain, ids.map((id) => ({ id, was: was.get(id) ?? null })));
+  }
+  return out;
+}
+
+/** Calls each hooked domain with its records before and after the undo. */
+async function updateDerived(store, derived) {
+  const quiet = new Store(store.db, { device: store.device, now: store.now, log: false });
+  for (const [domain, records] of derived) {
+    const now = new Map((await quiet.getMany(domain, records.map((r) => r.id))).map((r) => [r.id, r]));
+    await afterUndo.get(domain)(quiet, records.map((r) => ({ ...r, now: now.get(r.id) ?? null })));
+  }
+}
+
+/**
  * Undoes change `tx` with `store` (whose tx, actor and tool the undo is logged under). Throws a
  * ToolError when it is not safe (see the top of this file). Four queries: the change, its
  * conflicts, a check of the log's oldest row (in the first), and one batch for the undo itself.
@@ -339,8 +377,10 @@ export async function undoChange(store, tx, { keepDays = KEEP_DAYS } = {}) {
     const what = blocked.map((b) => `${b.name ? `"${b.name}"` : `${b.domain}:${b.id}`}${b.later ? ` (by change ${b.later})` : ''}`).join(', ');
     throw new ToolError(`Not undone: ${what} changed since. Undo the later change first, or change it back by hand.`);
   }
+  const derived = afterUndo.size ? await touchedRecords(store, tx) : null;
   const u = [tx, now.toISOString(), store.tx || newId('c'), store.actor, store.tool ?? null];
   await db.batch(UNDO_SQL.map((sql, i) => db.prepare(sql).bind(...u.slice(0, UNDO_BINDS[i]))));
+  if (derived) await updateDerived(store, derived);
   return { tx, at: info.at, actor: info.actor, tool: info.tool, undo: info.undo };
 }
 

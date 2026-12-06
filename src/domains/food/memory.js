@@ -486,6 +486,32 @@ export async function forget(store, meal) {
   return ids.map((id) => removePortion(stats.get(id), id, meal.id));
 }
 
+/**
+ * After hub_changes undid a change: meals it took away no longer count for their foods, and
+ * meals it put back count again. `records` are the meal records the change touched, each
+ * { id, was, now } (before and after the undo, null when absent). Three queries at most.
+ */
+export async function undoneMeals(store, records) {
+  const meals = records.filter((r) => r.was?.type === 'meal' || r.now?.type === 'meal');
+  const ids = [...new Set(meals.flatMap((r) => [...foodsOf(r.was?.items || []), ...foodsOf(r.now?.items || [])]))];
+  if (!ids.length) return;
+  const [found, stats] = await Promise.all([store.getMany(FOOD, ids), store.foodStats(ids)]);
+  const foods = new Map(found.map((f) => [f.id, f]));
+  const touched = new Set();
+  for (const { id, was, now } of meals) {
+    for (const x of was?.type === 'meal' ? mealPortions(was, foods) : []) {
+      stats.set(x.food, removePortion(stats.get(x.food), x.food, id));
+      touched.add(x.food);
+    }
+    for (const x of now?.type === 'meal' ? mealPortions(now, foods) : []) {
+      if (!x.unit) continue;
+      stats.set(x.food, applyPortion(stats.get(x.food), x.food, x.unit, { amount: x.amount, per_unit: x.per_unit, date: now.date, meal_id: id }));
+      touched.add(x.food);
+    }
+  }
+  await store.commit({ foodStats: [...touched].map((f) => stats.get(f)) });
+}
+
 /** One line on what memory did, for a logging answer ('' when nothing). */
 export function memoryMessage(notes) {
   const parts = [];

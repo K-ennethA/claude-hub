@@ -188,3 +188,65 @@ test('share tokens: only a hash is kept, compared in constant time, and links op
   await revokeGrants(ctx, [grant.id]);
   assert.equal(await openGrant(ctx, token), null);
 });
+
+test('undo of a delete puts back the outside ids that went with the record, and redo takes them again', async () => {
+  const ctx = testContext();
+  const call = (name, args) => runTool(TOOLS.get(name), args, ctx);
+  const undoId = (r) => r.note.match(/change (\S+):/)[1];
+  const { book } = await call('books_add', { title: 'Dune', author: 'Frank Herbert', isbn: '9780441172719' });
+  const ids = () => ctx.store.db.db.prepare("SELECT source, ext_id FROM external_ids WHERE domain = 'books'").all().map((r) => ({ ...r }));
+  assert.equal(ids().length, 1);
+  minutes(ctx, 1);
+  await call('books_remove', { book: book.id });
+  assert.equal(ids().length, 0, 'deleted with the book');
+  minutes(ctx, 1);
+  const undone = await call('hub_changes', { undo: 'last' });
+  assert.deepEqual(ids(), [{ source: 'isbn', ext_id: '9780441172719' }]);
+  minutes(ctx, 1);
+  const redone = await call('hub_changes', { undo: undoId(undone) });
+  assert.equal(ids().length, 0, 'redo deletes the book again, with its ids');
+  minutes(ctx, 1);
+  await call('hub_changes', { undo: undoId(redone) });
+  assert.equal(ids().length, 1, 'and undoing that keeps them, since the undo logged them');
+  const again = await call('books_add', { title: 'Dune (paperback)', isbn: '978-0-441-17271-9' });
+  assert.equal(again.action, 'updated');
+  assert.equal(again.book.id, book.id, 'the ISBN still finds the book');
+});
+
+test('undoing a meal keeps food memory right: its foods stop counting it, and a redo counts it again', async () => {
+  const ctx = testContext();
+  const call = (name, args) => runTool(TOOLS.get(name), args, ctx);
+  const stats = async () => Object.fromEntries([...(await ctx.store.listFoodStats({ limit: 50 }))].map((s) => [s.food_id, s.times]));
+  await call('fitness_log_meal', { meal: 'breakfast', items: [{ name: 'egg', quantity: '2' }, { name: 'toast', quantity: '1 slice', calories: 80, estimated: true }] });
+  minutes(ctx, 1);
+  await call('fitness_log_meal', { meal: 'lunch', items: [{ name: 'egg', quantity: '3' }, { name: 'avocado', quantity: '1', calories: 240, estimated: true }] });
+  const before = await stats();
+  assert.equal(before.fd_egg, 2);
+  assert.equal(before.fd_avocado, 1);
+  minutes(ctx, 1);
+  const undone = await call('hub_changes', { undo: 'last' });
+  let now = await stats();
+  assert.equal(now.fd_egg, 1, 'the lunch no longer counts for eggs');
+  assert.equal(now.fd_avocado, undefined, 'a food only that meal had is gone');
+  assert.equal(now.fd_toast, 1);
+  minutes(ctx, 1);
+  await call('hub_changes', { undo: undone.note.match(/change (\S+):/)[1] });
+  now = await stats();
+  assert.equal(now.fd_egg, 2);
+  assert.equal(now.fd_avocado, 1);
+});
+
+test('a meal logged at a restaurant is one change with its visit, undone together', async () => {
+  const ctx = testContext();
+  const call = (name, args) => runTool(TOOLS.get(name), args, ctx);
+  await call('fitness_log_meal', { meal: 'dinner', place: 'Taqueria', new_place: true, items: [{ name: 'al pastor tacos', quantity: '3', calories: 600, estimated: true }] });
+  const txs = new Set(log(ctx).map((r) => r.tx));
+  assert.equal(txs.size, 1);
+  assert.ok(log(ctx).every((r) => r.tool === 'fitness_log_meal'));
+  assert.ok(log(ctx).some((r) => r.domain === 'food' && r.op === 'put'), 'the visit is in the same change');
+  minutes(ctx, 1);
+  await call('hub_changes', { undo: 'last' });
+  const left = ctx.store.db.db.prepare("SELECT domain, type FROM records WHERE type IN ('meal', 'visit', 'place')").all();
+  assert.deepEqual(left, []);
+  assert.deepEqual(await ctx.store.listFoodStats({ limit: 50 }), []);
+});
