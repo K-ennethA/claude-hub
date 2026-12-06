@@ -9,6 +9,7 @@
 //   pr       id 'pr_<exercise key>_<metric>': the best so far, derived from workouts
 //            { date, key, metric: weight|reps|distance, exercise, value, unit, cmp (kg/km/reps), workout_id, previous?, previous_date? }
 // `date` is the owner's local day (YYYY-MM-DD); `time` is local HH:MM.
+// A workout done with someone is linked `with` them (src/core/people.js); the record has no names.
 //
 // Meals, workouts and weigh-ins are logs: they are read by date window, limit, latest or totals
 // computed in SQL, never whole (docs/DATA-MODEL.md, section 3). `pr` records and the derived
@@ -17,6 +18,7 @@
 import { defineTool, ToolError, localDate } from '../../core/tools.js';
 import { search } from '../../core/search.js';
 import { newId } from '../../core/store.js';
+import { withInput, withPeople, putWithPeople, newPeople } from '../../core/people.js';
 import {
   round, num, bool, str, weightUnit, distanceUnit, weightQty, distanceQty, toKg, toKm, convertWeight, convertDistance,
   localParts, addDays, daysBetween, weekdayMon0, parseDay, resolveWhen, MEALS, mealName, mealFromTime, KINDS, CARDIO_KINDS,
@@ -594,22 +596,25 @@ const logWorkout = defineTool({
     'Log a workout ("log my workout: bench 3x8 at 185, squats 5x5 at 225", "ran 3 miles in 28 minutes"). ' +
     'Put lifts in exercises (one per exercise, sets/reps/weight/unit); put a run/ride/swim distance in distance. ' +
     'Returns the saved entry, new personal records (heaviest weight, most bodyweight reps, longest distance vs all earlier workouts), and progress toward the weekly workout goal.',
-  input: { ...WORKOUT_FIELDS, ...WHEN_INPUT, notes: { type: 'string' } },
+  input: { ...WORKOUT_FIELDS, ...WHEN_INPUT, notes: { type: 'string' }, with: withInput('they trained with') },
   required: ['kind'],
   handler: async (args, ctx) => {
     const goals = await getGoals(ctx);
     const rec = { id: newId(), ...buildWorkout(args, ctx, null, prefsFrom(goals)) };
+    const people = await withPeople(ctx.store, [D, rec.id], args.with);
     // PR records of just these exercises; the workout and its new records go in one batch.
     const { put, events: prs, known } = await prChanges(ctx, null, rec);
     const firsts = new Set([...topMetrics(rec).values()].filter((m) => !known.has(m.key)).map((m) => m.name));
-    const [entry] = await ctx.store.putMany(D, [rec, ...put]);
+    const [entry] = await putWithPeople(ctx.store, D, [rec, ...put], people);
     const today = localDate(ctx);
     const week = await ctx.store.count(D, { type: 'workout', since: addDays(today, -6), until: today });
     const out = { entry: compactWorkout(entry, { full: true }) };
+    if (people.names.length) out.with = people.names;
+    if (newPeople(people)) out.new_people = newPeople(people);
     out.new_prs = prs;
     if (firsts.size) out.first_time = [...firsts];
     out.week = { workouts_last_7_days: week, ...(goals.workouts_per_week !== undefined ? { goal: goals.workouts_per_week } : {}) };
-    let msg = `Logged ${entry.kind}${entry.duration_min ? ` (${entry.duration_min} min)` : ''}.`;
+    let msg = `Logged ${entry.kind}${entry.duration_min ? ` (${entry.duration_min} min)` : ''}${people.names.length ? ` with ${people.names.join(', ')}` : ''}.`;
     if (prs.length) msg += ` New PR${prs.length > 1 ? 's' : ''}: ${prs.map((p) => `${p.exercise} ${p.value} ${p.unit} (was ${p.previous})`).join(', ')}.`;
     msg += ` ${week}${goals.workouts_per_week !== undefined ? ` of ${goals.workouts_per_week}` : ''} workout${week === 1 && goals.workouts_per_week === undefined ? '' : 's'} in the last 7 days.`;
     out.message = msg;
@@ -1175,10 +1180,33 @@ const prBackfill = {
   },
 };
 
+/** How fitness appears on the hub timeline (src/domains/hub): workouts and weigh-ins, and meals as one line a day. */
+const timelineEntries = [
+  {
+    type: 'workout',
+    label: 'workouts',
+    fields: ['kind', 'duration_min', 'distance', 'distance_unit', 'exercises'],
+    line: (w) => {
+      const names = (w.exercises || []).slice(0, 3).map((e) => e.name);
+      const more = (w.exercises || []).length > 3 ? ', ...' : '';
+      const size = [w.duration_min && `${w.duration_min} min`, w.distance !== undefined && `${w.distance} ${w.distance_unit || ''}`.trim()].filter(Boolean).join(', ');
+      return `Workout: ${w.kind}${size ? `, ${size}` : ''}${names.length ? ` (${names.join(', ')}${more})` : ''}`;
+    },
+  },
+  { type: 'weight', label: 'weigh-ins', fields: ['weight', 'unit'], line: (w) => `Weighed ${w.weight} ${w.unit}` },
+  {
+    type: 'meal',
+    label: 'meals logged',
+    daily: { sum: ['totals.calories', 'totals.protein_g'] },
+    line: (g) => `Food: ${g.count} meal${g.count === 1 ? '' : 's'}, ${Math.round(g.sum['totals.calories'] || 0)} kcal, ${Math.round(g.sum['totals.protein_g'] || 0)} g protein`,
+  },
+];
+
 export default {
   name: 'fitness',
   description:
     'Calorie/macro tracking (log meals with estimated nutrition), workouts with personal records, body weight, goals, daily summaries, trends, history search and workout suggestions.',
   tools: [logMeal, logWorkout, logWeight, setGoals, getGoalsTool, daySummary, stats, searchTool, suggestWorkout, updateEntry, deleteEntry],
   backfills: [workoutFieldsBackfill, prBackfill],
+  timeline: timelineEntries,
 };

@@ -10,6 +10,8 @@
 //   sale     { store, date, valid_until, count, deals[{item, deal, price?, unit?, until?}], index{key: [i]} }
 //            one per store, written with its deals: the current deals read in one row per store
 //   request  { date, text, from (a share link's name), link_id, status: open|done|dismissed, reply? }
+// A plan entry of a saved recipe is also linked to it (`of`, src/core/links.js), across domains:
+// deleting the recipe removes the link, and the kitchen-plan-recipe backfill links older plans.
 //
 // Reads: the pantry, grocery list and sale records are small catalogs and are read whole; plans
 // and requests are logs, read by date window, status or link with a limit. The pages
@@ -195,7 +197,8 @@ const planMeals = defineTool({
         servings: Number.isFinite(item.servings) ? item.servings : undefined, notes: item.notes,
       }));
     }
-    const planned = (await ctx.store.putMany(D, toSave)).map(planView);
+    const link = toSave.filter((p) => p.recipe_id).map((p) => ({ from: [D, p.id], rel: 'of', to: ['food', p.recipe_id] }));
+    const planned = (await ctx.store.commit({ put: { [D]: toSave }, link })).put[D].map(planView);
     let removed = [];
     if (remove.length) {
       const found = (await ctx.store.getMany(D, remove)).filter((p) => p.type === 'plan');
@@ -663,10 +666,27 @@ const saleIndexBackfill = {
   },
 };
 
+/**
+ * Links plan entries made before links existed to their recipe (`of`), 200 per step in id order.
+ * Recipes deleted since are skipped (a link needs both ends). Links are upserts: safe to repeat.
+ */
+const planRecipeBackfill = {
+  name: 'kitchen-plan-recipe',
+  async step({ store }, cursor) {
+    const PAGE = 200;
+    const where = { recipe_id: { exists: true }, ...(cursor ? { id: { gt: cursor } } : {}) };
+    const plans = await store.list(D, { type: 'plan', where, order: { by: 'id', desc: false }, fields: ['recipe_id'], limit: PAGE });
+    if (!plans.length) return { done: true };
+    const recipes = new Set((await store.getMany('food', plans.map((p) => p.recipe_id), { fields: [] })).filter((r) => r.type === 'recipe').map((r) => r.id));
+    await store.link(plans.filter((p) => recipes.has(p.recipe_id)).map((p) => ({ from: [D, p.id], rel: 'of', to: ['food', p.recipe_id] })));
+    return plans.length < PAGE ? { done: true } : { cursor: plans.at(-1).id };
+  },
+};
+
 export default {
   name: 'kitchen',
   description:
     'Cooking at home: a meal plan (kitchen_plan_meals, kitchen_meal_plan), a grocery list from it that skips pantry staples (kitchen_groceries), store deals matched to recipes (kitchen_save_deals, kitchen_deals), and requests from people the plan is shared with (kitchen_requests). Recipes live in food.',
   tools: [planMeals, mealPlan, groceries, saveDeals, dealsTool, requestsTool],
-  backfills: [dealKeysBackfill, saleIndexBackfill],
+  backfills: [dealKeysBackfill, saleIndexBackfill, planRecipeBackfill],
 };

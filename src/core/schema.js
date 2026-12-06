@@ -53,6 +53,24 @@ CREATE INDEX IF NOT EXISTS idx_records_timeline ON records (COALESCE(date, creat
     sql: `
 CREATE INDEX IF NOT EXISTS idx_records_parent ON records (domain, json_extract(data, '$.parent')) WHERE json_extract(data, '$.parent') IS NOT NULL;`,
   },
+  {
+    name: '0005_links.sql',
+    sql: `
+CREATE TABLE IF NOT EXISTS links (
+  from_domain TEXT NOT NULL,
+  from_id     TEXT NOT NULL,
+  rel         TEXT NOT NULL,
+  to_domain   TEXT NOT NULL,
+  to_id       TEXT NOT NULL,
+  position    REAL,
+  data        TEXT NOT NULL DEFAULT '{}',
+  created_at  TEXT NOT NULL,
+  PRIMARY KEY (from_domain, from_id, rel, to_domain, to_id),
+  FOREIGN KEY (from_domain, from_id) REFERENCES records (domain, id) ON DELETE CASCADE,
+  FOREIGN KEY (to_domain, to_id) REFERENCES records (domain, id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_links_to ON links (to_domain, to_id, rel);`,
+  },
 ];
 
 /** Statements of a migration file: comments removed, split on `;`. Enough for our plain DDL. */
