@@ -46,12 +46,15 @@ import { recap } from './recap.js';
 import { withNutrition, recipeNutritionBackfill, NUTRITION_V } from './recipe-nutrition.js';
 import { plural } from '../../core/recap.js';
 import { PREFS_ID, PREFS_TYPE, getPrefs, prefsOf, prefsLine, changePrefs, conflicts, conflictText, isHard, recipeTexts, recipesWithPrefs } from './preferences.js';
+import { parseCoords, withCoords, COORDS_INPUT, ADDRESS_INPUT } from '../../core/maps.js';
+import { rerankNote } from '../../core/ranking.js';
+import { RANK_INPUTS, rankPlace, rankStep, unrankChange, RESTAURANTS } from './ranking.js';
 
 // ---------- reads ----------
 
 // Fields to load for each purpose: never the rating `history` unless it is needed.
 const PLACE_MATCH = ['name', 'area', 'city', 'address', 'status'];
-const PLACE_VIEW = [...PLACE_MATCH, 'cuisine', 'price', 'rating', 'avg_rating', 'visit_count', 'last_visited', 'tags', 'notes', 'recommended_by', 'url', 'wishlist_added'];
+const PLACE_VIEW = [...PLACE_MATCH, 'cuisine', 'price', 'rating', 'avg_rating', 'visit_count', 'last_visited', 'tags', 'notes', 'recommended_by', 'url', 'wishlist_added', 'rank_score', 'lat', 'lng'];
 const RECIPE_VIEW = ['name', 'cuisine', 'time_min', 'servings', 'rating', 'avg_rating', 'would_make_again', 'times_cooked', 'last_cooked', 'tags', 'source_url', 'notes', 'last_tweaks', 'keys'];
 const DISH_VIEW = ['name', 'place_id', 'place_name', 'source', 'cuisine', 'rating', 'avg_rating', 'ratings_count', 'would_order_again', 'times_had', 'last_had', 'price', 'tags', 'notes'];
 const MAX_DISHES = 200; // dishes of one place: its menu, not its history
@@ -122,7 +125,7 @@ function findDish(dishes, name, { allowFuzzy = true, createHint = '' } = {}) {
 }
 
 export function newPlaceRecord(input, ctx, status) {
-  return {
+  return withCoords({
     id: newId('pl_'),
     type: 'place',
     name: input.name.trim(),
@@ -138,7 +141,7 @@ export function newPlaceRecord(input, ctx, status) {
     url: input.url || undefined,
     wishlist_added: status === 'want_to_try' ? localDate(ctx) : undefined,
     history: [],
-  };
+  }, parseCoords(input.coords) || undefined);
 }
 
 /** Fill in / update place fields from input. overwrite=false only fills blanks (visit logging). */
@@ -148,6 +151,12 @@ export function mergePlace(p, input, { overwrite }) {
     if (input[k] && (overwrite || !out[k])) out[k] = input[k];
   }
   if (input.price !== undefined && (overwrite || out.price === undefined)) out.price = input.price;
+  const coords = parseCoords(input.coords);
+  if (coords !== undefined && (overwrite || out.lat === undefined)) {
+    delete out.lat;
+    delete out.lng;
+    if (coords) Object.assign(out, coords);
+  }
   if (input.cuisine !== undefined) out.cuisine = union(out.cuisine, toList(input.cuisine, { lower: true }));
   if (input.tags !== undefined) out.tags = union(out.tags, toList(input.tags, { lower: true }));
   if (input.notes) {
@@ -326,6 +335,7 @@ const logVisit = defineTool({
       dishes: savedDishes.map((d) => dishView(d, place)),
       new_people: newPeople(people),
       added_to: addedTo(trip),
+      rank_note: rerankNote(place, visitRating, 'food_add_place'),
     });
   },
 });
@@ -336,12 +346,14 @@ const addPlace = defineTool({
     'Add a restaurant/café/bar to the owner\'s list, or update one they already have (matched by name + area). ' +
     'Use for wishlist entries: "I want to try that ramen place downtown" (status want_to_try; if they don\'t know the name, use a descriptive one like "ramen place downtown" and rename later with food_update). ' +
     'Also for "add Tacos El Gordo, it\'s a 9" (rating given => visited) or "mark X as closed". New places default to want_to_try unless a rating is given. ' +
-    'To log an actual meal there, use food_log_visit instead. Returns the place and whether it was created.',
+    'To log an actual meal there, use food_log_visit instead. Returns the place and whether it was created. ' +
+    'rank ranks it among the places they have been to by a few "better or worse than X?" questions (after a visit, when they want to).',
   input: {
     name: { type: 'string', description: 'Place name (or a place id to update)' },
     area: { type: 'string', description: 'Neighborhood/area, e.g. "downtown"' },
     city: { type: 'string' },
-    address: { type: 'string' },
+    address: ADDRESS_INPUT,
+    coords: COORDS_INPUT,
     cuisine: LIST('Cuisine(s), e.g. ["japanese", "ramen"]'),
     price: PRICE,
     tags: LIST('e.g. "date night", "quick lunch", "patio", "late night"'),
@@ -352,46 +364,76 @@ const addPlace = defineTool({
     url: { type: 'string' },
     new_place: { type: 'boolean', description: 'true = create a new place even if a similar name exists' },
     list: listInput(),
+    ...RANK_INPUTS,
   },
   required: ['name'],
   handler: async (args, ctx) => {
-    const rating = parseRating(args.rating);
-    const price = parsePrice(args.price);
-    const found = await findPlace(ctx, args.name, { area: args.area, create: true, newPlace: args.new_place });
-    const input = { ...args, price };
-    let place;
-    let created = false;
-    const prev = found.rec?.status;
-    if (found.rec && ctx.grant) {
-      // Through a share link, an add only puts the owner's place on the list or trip: its own fields stay theirs.
-      const lists = await onLists(ctx.store, [DOMAIN, found.rec.id], args.list);
-      if (lists.link.length) await putWithPeople(ctx.store, DOMAIN, [], lists);
-      return clean({ place: placeView(found.rec), added_to: addedTo(lists), created: false });
-    }
-    if (found.rec) {
-      place = mergePlace(found.rec, input, { overwrite: true });
-      if (args.status) place.status = args.status;
-    } else {
-      created = true;
-      place = newPlaceRecord(input, ctx, args.status || (rating !== undefined ? 'visited' : 'want_to_try'));
-    }
-    if (place.status === 'want_to_try' && !place.wishlist_added) place.wishlist_added = localDate(ctx);
-    if (place.status !== 'want_to_try') delete place.wishlist_added;
-    if (rating !== undefined) place.history = [...(place.history || []), { date: localDate(ctx), rating, explicit: true, via: 'add' }];
-    const rb = await recommendedBy(ctx.store, [DOMAIN, place.id], args.recommended_by);
-    const lists = await onLists(ctx.store, [DOMAIN, place.id], args.list);
-    [place] = await putWithPeople(ctx.store, DOMAIN, [prep(summarize(place))], rb, lists);
-    return clean({
-      place: placeView(place),
-      new_people: newPeople(rb),
-      added_to: addedTo(lists),
-      created,
-      matched_from: !created && found.level < 3 ? args.name : undefined,
-      status_change: prev && prev !== place.status ? `${prev} -> ${place.status}` : undefined,
-      note: !created && !args.status && prev === 'visited' && rating === undefined ? 'Already on the list as visited; details were merged in.' : undefined,
-    });
+    if (args.rank !== undefined || args.rank_step !== undefined || args.answer !== undefined) return rankFromAdd(args, ctx);
+    return addOrUpdatePlace(args, ctx);
   },
 });
+
+/** food_add_place with rank: a ranking step, or a start (after adding or changing the place, when asked to). */
+async function rankFromAdd(args, ctx) {
+  if (ctx.grant) throw new ToolError('Ranking is for the owner only.');
+  if (args.rank_step !== undefined || args.answer !== undefined) {
+    const place = (await getById(ctx, args.name)) ?? (await findPlace(ctx, args.name, { area: args.area })).rec;
+    return rankStep(ctx, place, args);
+  }
+  const found = await findPlace(ctx, args.name, { area: args.area, create: true, newPlace: args.new_place });
+  let place = found.rec;
+  let out = {};
+  const changes = Object.keys(args).filter((k) => !['name', 'area', 'rank', 'new_place'].includes(k) && args[k] !== undefined);
+  const been = args.rank !== 'none' && (!place || place.status === 'want_to_try') && !args.status;
+  if (!place || changes.length || been) {
+    // A new place, other details, or a want-to-try place: saved first (ranking one means they have been).
+    out = await addOrUpdatePlace({ ...args, rank: undefined, name: place ? place.id : args.name, new_place: place ? undefined : true, status: been ? 'visited' : args.status }, ctx);
+    place = await ctx.store.get(DOMAIN, out.place.id);
+  }
+  return clean({ ...out, ...(await rankPlace(ctx, RESTAURANTS, place, { tier: args.rank })) });
+}
+
+async function addOrUpdatePlace(args, ctx) {
+  const rating = parseRating(args.rating);
+  const price = parsePrice(args.price);
+  const found = await findPlace(ctx, args.name, { area: args.area, create: true, newPlace: args.new_place });
+  const input = { ...args, price };
+  let place;
+  let created = false;
+  const prev = found.rec?.status;
+  if (found.rec && ctx.grant) {
+    // Through a share link, an add only puts the owner's place on the list or trip: its own fields stay theirs.
+    const lists = await onLists(ctx.store, [DOMAIN, found.rec.id], args.list);
+    if (lists.link.length) await putWithPeople(ctx.store, DOMAIN, [], lists);
+    return clean({ place: placeView(found.rec), added_to: addedTo(lists), created: false });
+  }
+  if (found.rec) {
+    place = mergePlace(found.rec, input, { overwrite: true });
+    if (args.status) place.status = args.status;
+  } else {
+    created = true;
+    place = newPlaceRecord(input, ctx, args.status || (rating !== undefined ? 'visited' : 'want_to_try'));
+  }
+  if (place.status === 'want_to_try' && !place.wishlist_added) place.wishlist_added = localDate(ctx);
+  if (place.status !== 'want_to_try') delete place.wishlist_added;
+  if (rating !== undefined) place.history = [...(place.history || []), { date: localDate(ctx), rating, explicit: true, via: 'add' }];
+  // A rating given by hand replaces a rank from comparisons: the place leaves the ranking and sits in it by that rating.
+  const unranked = rating !== undefined && typeof place.rank_score === 'number';
+  if (unranked) delete place.rank_score;
+  const rb = await recommendedBy(ctx.store, [DOMAIN, place.id], args.recommended_by);
+  const lists = await onLists(ctx.store, [DOMAIN, place.id], args.list);
+  [place] = await putWithPeople(ctx.store, DOMAIN, [prep(summarize(place))], rb, lists, unranked ? unrankChange(place.id) : undefined);
+  return clean({
+    place: placeView(place),
+    new_people: newPeople(rb),
+    added_to: addedTo(lists),
+    created,
+    matched_from: !created && found.level < 3 ? args.name : undefined,
+    status_change: prev && prev !== place.status ? `${prev} -> ${place.status}` : undefined,
+    note: !created && !args.status && prev === 'visited' && rating === undefined ? 'Already on the list as visited; details were merged in.' : undefined,
+    unranked: unranked ? 'Out of the restaurant ranking: the rating given replaces its rank.' : undefined,
+  });
+}
 
 const rateDish = defineTool({
   name: 'food_rate_dish',
@@ -991,7 +1033,7 @@ const getTool = defineTool({
 
 // Fields food_update accepts, per record type.
 const UPDATABLE = {
-  place: ['name', 'area', 'city', 'address', 'cuisine', 'price', 'tags', 'add_tags', 'remove_tags', 'status', 'rating', 'notes', 'recommended_by', 'url'],
+  place: ['name', 'area', 'city', 'address', 'coords', 'cuisine', 'price', 'tags', 'add_tags', 'remove_tags', 'status', 'rating', 'notes', 'recommended_by', 'url'],
   dish: ['name', 'cuisine', 'price', 'tags', 'add_tags', 'remove_tags', 'rating', 'would_order_again', 'notes'],
   recipe: ['name', 'cuisine', 'tags', 'add_tags', 'remove_tags', 'rating', 'would_make_again', 'would_order_again', 'notes', 'ingredients', 'steps', 'time_min', 'servings', 'source_url'],
   visit: ['date', 'rating', 'with', 'companions', 'occasion', 'how', 'spend', 'notes'],
@@ -1045,7 +1087,8 @@ const update = defineTool({
     new_name: { type: 'string', description: 'Rename to this' },
     new_area: { type: 'string', description: 'Set the place area (use instead of `area`, which identifies the place)' },
     city: { type: 'string' },
-    address: { type: 'string' },
+    address: ADDRESS_INPUT,
+    coords: COORDS_INPUT,
     cuisine: LIST('Replace cuisines'),
     price: { type: ['integer', 'number', 'string'], description: 'Place: level 1-4 / "$$". Dish: amount paid' },
     tags: LIST('Replace tags'),
@@ -1118,13 +1161,17 @@ const update = defineTool({
       if (changes.time_min !== undefined) next.time_min = changes.time_min;
       if (changes.servings !== undefined) next.servings = changes.servings;
       if (rec.type === 'recipe' && (changes.ingredients !== undefined || changes.servings !== undefined)) next = await withNutrition(ctx.store, next);
+      if (changes.coords !== undefined) next = withCoords(next, parseCoords(changes.coords));
       if (changes.rating !== undefined) next = correctLatest(next, 'rating', parseRating(changes.rating), today);
+      // A place's rating corrected by hand replaces its rank from comparisons (src/core/ranking.js).
+      const unranked = rec.type === 'place' && changes.rating !== undefined && typeof next.rank_score === 'number';
+      if (unranked) delete next.rank_score;
       const again = changes.would_order_again ?? changes.would_make_again;
       if (again !== undefined) next = correctLatest(next, 'again', again, today);
       // A rename writes only this record: visits, dishes and cooks look up the live name.
       const rb = rec.type === 'place' ? await recommendedBy(ctx.store, [DOMAIN, rec.id], changes.recommended_by) : undefined;
-      const [saved] = await putWithPeople(ctx.store, DOMAIN, [prep(summarize(next))], rb);
-      return clean({ updated: viewOf(saved), changed: Object.keys(changes), new_people: newPeople(rb) });
+      const [saved] = await putWithPeople(ctx.store, DOMAIN, [prep(summarize(next))], rb, unranked ? unrankChange(rec.id) : undefined);
+      return clean({ updated: viewOf(saved), changed: Object.keys(changes), new_people: newPeople(rb), unranked: unranked ? 'Out of the restaurant ranking: the rating given replaces its rank.' : undefined });
     }
 
     // visit / cook: the entry and the summaries of its place, dishes or recipe, in one batch.

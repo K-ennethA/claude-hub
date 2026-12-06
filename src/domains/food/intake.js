@@ -76,6 +76,7 @@ export async function addRestaurants(ctx, items) {
     }
     if (it.rating !== undefined && it.rating !== p.rating && p.status !== 'want_to_try') {
       p.history = [...(p.history || []), { date: today, rating: it.rating, explicit: true, via: 'add' }];
+      delete p.rank_score; // a rating given by hand replaces a rank (its stale list link goes with the next ranking)
       if (!counted) counts.rated++;
     }
     p = prep(summarize(p));

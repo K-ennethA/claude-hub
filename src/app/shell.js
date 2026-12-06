@@ -227,6 +227,14 @@ details > summary::-webkit-details-marker { display: none; }
 .have { font-size: .86rem; margin-top: .15rem; }
 .savebar { position: sticky; bottom: 0; z-index: 3; background: var(--bg); padding: .6rem 0; display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; }
 @media (max-width: 719px) { .savebar { bottom: calc(3.65rem + env(safe-area-inset-bottom)); } }
+/* Ranking: "which was better?" as two big buttons; map links under a place. */
+.duel { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; margin: .5rem 0 1rem; }
+.duel button { width: 100%; min-height: 7.5rem; font-size: 1.15rem; font-weight: 700; white-space: normal; flex-direction: column; background: var(--card); border-width: 2px; }
+.duel button:hover { border-color: var(--accent); }
+.duel small, .tiers small { display: block; font-size: .82rem; font-weight: 450; color: var(--muted); }
+.tiers { display: grid; gap: .6rem; margin: .5rem 0 1rem; }
+.tiers button { width: 100%; min-height: 3.75rem; font-size: 1.1rem; white-space: normal; flex-direction: column; }
+.maplinks a { font-size: .84rem; padding: .6rem 0; }
 `;
 
 const HEADERS = { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'same-origin', 'X-Frame-Options': 'DENY' };

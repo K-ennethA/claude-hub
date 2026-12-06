@@ -781,6 +781,45 @@ Each phase is shippable on its own and leaves every hub working.
   page (Claude sets them); recipe nutrition is not recomputed when the food memory learns a better number
   (saving the recipe again does it); amounts of the same ingredient in different units are not summed.
 
+**Phase 8 (ranking and maps): Done.**
+- Ranking by comparison, as in Beli (`src/core/ranking.js`): `food_add_place` and `places_add` take `rank` (liked,
+  fine or disliked; `none` takes a place out), then `rank_step` and `answer` (better, worse, same, stop) until the
+  place lands. Liked is 7-10, fine 4-6.9, disliked 0-3.9. Each question halves the part of the tier left to search, so
+  it takes about log2(n) questions. Each place ranked by comparison is one step of the search. Places rated by hand
+  with the same whole number are one step together, asked about through the most visited of them. Starting asks
+  without writing.
+- Hand ratings stay meaningful: they are anchors and never move. A ranked place gets an evenly spaced score in the gap
+  between the anchors (or tier edges) around it, together with the run of ranked places in that gap; the run is
+  rescored in the same write. Restaurants: `rank_score` is the rating (`summarize`). Places: `rating` is
+  `rank_score`, and the rating from visits is kept as `hand_rating` (what unranking restores). A hand rating
+  (`food_add_place`, `food_update`, `places_add`, the intake pages) replaces the rank and answers `unranked`. A
+  visit rated in another tier keeps the rank and adds `rank_note`.
+- Where the search is travels in the step (`<tier>.<lo>.<hi>.<n>.<hash>`, the hash over the tier's steps), so the
+  server keeps no session. If the ranking changed meanwhile, it starts over and says so. Landing is one logged commit:
+  the records, the list link and, the first time, the list. `hub_changes` undoes it.
+- The order lives on hub lists: `li_rank-restaurants`, and `li_rank-<category>` for places (national parks are
+  ranked among national parks). Links have fractional positions: midpoints, renumbered when a gap is under 1e-6 or
+  the order was changed by hand. A place squeezed down to the hand rating just above it gets link data
+  `{below: true}`, so it stays after that rating. `hub_lists` shows them like any list.
+- Maps: `address` and `coords` ("lat, lng", [lat, lng], "" clears) on `food_add_place`, `food_update`,
+  `places_add` and `places_log_visit` (fills blanks), stored as `address`, `lat`, `lng`. Claude fills them from
+  its own knowledge. Pages build Apple Maps and Google Maps search links (`src/core/maps.js`): no key, nothing sent
+  from the server, `rel="noreferrer"`, and only the place tapped goes to the map service.
+- Pages: `/food` (restaurants by tier, rank buttons, map links), `/places/rank` (how was it, then two big "which
+  was better?" buttons, then where it landed) and `/places/map` (every place grouped by city, with map links).
+- Against three years of history, `food_add_place` with `rank` costs 5-6 queries, about 270 rows and under 90
+  tokens to start. Each answer costs 4 queries, about 120 rows and about 50 tokens. Landing costs 6 queries and
+  about 125 rows. A busy restaurant takes 3-4 calls in all; a place takes 2.
+- No migration and no backfill: `rank_score`, `hand_rating`, `address`, `lat` and `lng` are fields, and the
+  order is list links.
+- Different from the plan: no new tools and nothing added to the server instructions. The map view is links grouped
+  by city, not a drawn map: tiles would tell a map service every place on the page as it opens, and Apple's and
+  Google's embeds need a key. Not done:
+  - A place whose category changes keeps its score but drops out of the old category's order at the next landing
+    there.
+  - Map links are not in tool answers (Claude can make them).
+  - `food_log_visit` takes no coordinates.
+
 **Later, opt-in:** photo attachments (R2), live USDA and barcode lookups, sharing between hubs.
 
 ## 7. Tools: more done on the server, not more tools

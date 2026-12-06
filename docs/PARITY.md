@@ -119,8 +119,8 @@ why owning your own data matters.
 | Who you went with | ✅ P2 |
 | Personal recommendations by cuisine, price, area | ✅ |
 | Natural-language search over your own places | ✅ ⓒ |
-| **Ranking by head-to-head comparison** into a 0–10 score | P8 |
-| Map of your places | P8 (map links on a `/food` page) |
+| **Ranking by head-to-head comparison** into a 0–10 score | ✅ `food_add_place` `rank`, `/places/rank`; hand ratings kept as anchors |
+| Map of your places | ✅ `/places/map` and `/food`: grouped by city, Apple and Google Maps links (no embed) |
 | Year recap | ✅ `hub_timeline {recap}`: visits, new places, top places and cuisines |
 | Share a list or a trip's places with someone (view, or suggest places) | ✅ `hub_lists` share, `/s/` page |
 | Friends' match score, feed | — |
@@ -136,7 +136,8 @@ why owning your own data matters.
 | Checklist start: all 63 US national parks, theme parks, landmarks, cities | ✅ `/places/intake` |
 | Places on trips and in ranked lists | ✅ `trip`, `list`, `hub_lists` |
 | Visit goals ("12 outings this year") | ✅ `hub_goals` `places_visited` |
-| Map of your places, coordinates | P8 (map links) |
+| Ranking by head-to-head comparison, by kind | ✅ `places_add` `rank`, `/places/rank` |
+| Map of your places, coordinates | ✅ `address`, `coords`; `/places/map` |
 | Opening hours, photos, reviews | — |
 
 ## Recipes, meal planning and groceries (Paprika, AnyList, Plan to Eat, Flipp)
@@ -178,7 +179,8 @@ existing tools, computed in SQL, with budget cases:
   weekly grocery budget (DATA-MODEL.md, phase 8).
 - Reusable menus, recipe scaling carried into the plan and grocery list, nutrition per serving.
 - Diet, allergy and dislike preferences used by `food_recommend` and planning.
-- Restaurant ranking by comparison; a map view.
+- Restaurant ranking by comparison; a map view. Done: `rank` on `food_add_place` and `places_add`,
+  `/places/rank`, `/places/map` (DATA-MODEL.md, phase 8).
 
 **Later, opt-in external data:** TMDB (posters, runtimes, upcoming episodes, credits), Open Food
 Facts (barcodes), progress photos (R2). Where-to-stream needs a licensed source; JustWatch has
