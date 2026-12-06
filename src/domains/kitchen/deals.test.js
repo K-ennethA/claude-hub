@@ -160,6 +160,10 @@ test('deals match what the item is, not any word in it', () => {
   assert.deepEqual(found('red onion'), [], 'not white onions');
   assert.deepEqual(found('yellow onion'), [], 'not white onions');
   assert.deepEqual(found('onion'), ['White Onions']);
+  const more = [{ store: 'S', item: 'Green Onions', deal: '2 for $1' }, { store: 'S', item: 'Chicken Thighs', deal: '$1.99 lb' }, { store: 'S', item: 'Whole Fryer Chicken', deal: '$1.29 lb' }];
+  assert.deepEqual(dealsFor('onion', more).map((d) => d.item), [], 'green onions are not onions');
+  assert.deepEqual(dealsFor('green onion', more).map((d) => d.item), ['Green Onions']);
+  assert.deepEqual(dealsFor('whole chicken', more).map((d) => d.item), ['Whole Fryer Chicken'], 'not thighs');
   assert.deepEqual(found('red potatoes'), ['White or Red Potatoes']);
   assert.deepEqual(found('chicken'), ['Chicken Thigh Fillet'], 'not broth');
   assert.deepEqual(found('corn'), ['Green Giant Corn on Cob']);

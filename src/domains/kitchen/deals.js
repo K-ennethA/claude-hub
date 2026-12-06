@@ -35,7 +35,7 @@ const MODIFIERS = new Set([
 // Colours: "white rice" may fall back to "rice", but not to brown rice; "red onion" not to white onions.
 const COLORS = new Set(['white', 'yellow', 'red', 'green', 'brown', 'black', 'purple', 'orange', 'gold', 'golden']);
 // Ingredients that are their own product: never shortened ("green onion" is not any onion).
-const NO_FALLBACK = new Set(['green onion', 'green bean', 'red pepper flake', 'white wine', 'red wine', 'brown sugar', 'white vinegar']);
+const NO_FALLBACK = new Set(['green onion', 'green bean', 'red pepper flake', 'white wine', 'red wine', 'brown sugar', 'white vinegar', 'baby carrot', 'sweet potato']);
 
 // Item words that are not what the product is: sizes, packs, counts and ad wording.
 const NOISE = new Set([
@@ -129,6 +129,8 @@ export function dealKeys(item) {
       if (j < head && !CUTS.has(w[head])) continue;
       for (let i = Math.max(0, j - MAX_KEY_WORDS + 1); i <= j; i++) {
         if (i > 0 && TRANSFORMS.has(w[i - 1])) continue;
+        // "Green Onions" is not found by "onion": the shorter run would be another product.
+        if (i > 0 && NO_FALLBACK.has(`${w[i - 1]} ${w.slice(i, j + 1).join(' ')}`)) continue;
         out.add(w.slice(i, j + 1).join(' '));
       }
     }
@@ -192,6 +194,11 @@ export function dealsFor(key, deals) {
     dropped.push(phrase.split(' ')[0]);
     phrase = phrase.split(' ').slice(1).join(' ');
     found = m.byKey.get(phrase) || [];
+  }
+  // "whole chicken" -> "chicken" must still be the bird, not Chicken Thighs: the item's noun is the word itself.
+  if (dropped.includes('whole')) {
+    const noun = phrase.split(' ').at(-1);
+    found = found.filter((d) => dealParts(d.item).some((p) => p.words[p.head] === noun));
   }
   if (dropped.some((w) => COLORS.has(w))) {
     found = found.filter((d) => !dealWords(d.item).split(' ').some((w) => COLORS.has(w) && !dropped.includes(w)));
