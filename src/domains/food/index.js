@@ -10,6 +10,7 @@
 //   recipe  { name, cuisine[], ingredients[], keys[], steps[], time_min?, servings?, tags[], source_url?, notes?, last_tweaks?, history[] }
 //                                                              + summary: rating, avg_rating, would_make_again, times_cooked
 //   cook    { date, recipe_id, parent, recipe_name, rating?, would_make_again?, tweaks?, notes?, companions[] }
+//   food    what the owner eats, for calorie memory: see memory.js (written by fitness_log_meal)
 // Ratings are 0-10. See summarize() in lib.js for how history becomes rating/avg_rating.
 // Calories and macros are NOT tracked here; that's the fitness domain (fitness_log_meal).
 //
@@ -34,6 +35,7 @@ import {
 } from './lib.js';
 import { currentDeals, recipeOnSale, sharedIngredients, recipeKeys } from '../kitchen/deals.js';
 import { ingredientKeys } from '../kitchen/lib.js';
+import { foodKey, usdaFor } from './memory.js';
 
 // ---------- reads ----------
 
@@ -1206,6 +1208,26 @@ const DISH_BRIEF = ['name', 'place_id', 'place_name', 'source', 'rating', 'times
 // Cooking only needs places for the taste profile (cuisines, avoid list, names), not the wishlist.
 const PLACE_TASTE = ['name', 'status', 'cuisine', 'rating', 'visit_count', 'last_visited'];
 
+/**
+ * Dishes the owner eats often (food memory: 3+ times, eaten in the last 90 days) that have no
+ * saved recipe: not restaurant dishes, not plain foods from the USDA table (a banana is not a
+ * recipe), not linked to or named like a recipe. Two queries: { name, times, last }.
+ */
+async function eatenWithoutRecipe(ctx, today, recipes, limit) {
+  const often = await ctx.store.listFoodStats({ since: addDays(today, -90), minTimes: 3, limit: 40 });
+  if (!often.length) return [];
+  const foods = byId(await ctx.store.getMany(DOMAIN, often.map((s) => s.food_id), { fields: ['name', 'key', 'kind', 'recipe_id'] }));
+  const saved = new Set(recipes.map((r) => foodKey(r.name)));
+  const out = [];
+  for (const s of often) {
+    const f = foods.get(s.food_id);
+    if (!f || f.type !== 'food' || f.kind === 'restaurant' || f.recipe_id || saved.has(f.key) || usdaFor(f.name)) continue;
+    out.push({ name: f.name, times: s.times, last: s.last_eaten });
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
 const recommend = defineTool({
   name: 'food_recommend',
   description:
@@ -1360,6 +1382,8 @@ const recommend = defineTool({
         favorites: cands.filter((c) => c.r.times_cooked > 0).sort((a, b) => b.score - a.score).slice(0, limit).map((c) => c.view),
         untried: cands.filter((c) => !c.r.times_cooked).sort((a, b) => b.score - a.score).slice(0, limit).map((c) => c.view),
       };
+      const fromMeals = await eatenWithoutRecipe(ctx, today, recipes, Math.min(limit, 3));
+      if (fromMeals.length) out.recipes.from_meals = fromMeals;
     }
 
     const n = (x) => x?.length || 0;
@@ -1375,6 +1399,7 @@ const recommend = defineTool({
       out.recipes && [...out.recipes.favorites, ...out.recipes.untried].some((c) => c.on_sale || c.shares_with_this_week)
         ? 'For cooking picks, say which ingredients are on sale (on_sale, with the store) and which are shared with meals already planned or on the grocery list (shares_with_this_week), since one shop can cover several meals.'
         : '',
+      out.recipes?.from_meals ? 'recipes.from_meals are dishes they often eat with no saved recipe: one can be a pick, and offer to save it with food_save_recipe.' : '',
       'Skip anything in taste_profile.avoid, and avoid repeating recently_eaten (items flagged recent) unless they asked for it. Use food_get with an id for a recipe\'s ingredients or a place\'s full menu.',
       args.craving && !cravingFound ? `Nothing in their history matched the craving "${args.craving}": lean on your own knowledge for it.` : '',
       !haveHistory ? 'They have little food history yet: rely on your own knowledge and ask one quick question about preferences.' : '',
@@ -1428,6 +1453,8 @@ const timelineEntries = [
     line: (c, nameOf) => `Cooked ${nameOf(c.recipe_id) ?? c.recipe_name}${ratedAs(c)}`,
   },
 ];
+
+export { logVisit, logCooked }; // fitness_log_meal logs a visit or cook with the meal
 
 export default {
   name: 'food',

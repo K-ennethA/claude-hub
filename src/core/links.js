@@ -20,6 +20,7 @@ export const RELS = Object.freeze({
   part_of: 'anything -> trip/occasion',
   in_list: 'anything -> list (position = order)',
   shared_with: 'share link -> person',
+  same_event: 'meal -> visit/cook: one meal logged both for calories (fitness) and taste (food)',
 });
 
 export function checkRel(rel) {

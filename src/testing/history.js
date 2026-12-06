@@ -557,6 +557,38 @@ function sessions() {
   return out;
 }
 
+// ======================================================================= food memory
+// Portions vary the way people eat (a bigger bowl some days), a usual breakfast repeats, and
+// some items carry sodium and sugar, so food memory has typical portions, ranges and a "usual
+// breakfast" to work with (src/domains/food/memory.js). Edits the meals made above in place,
+// without drawing random numbers, and keeps their totals right.
+function foodVariety(meals) {
+  const [oatmeal, banana] = ['oatmeal', 'banana'].map((n) => FOODS.breakfast.find((f) => f[0] === n));
+  const item = ([name, quantity, cal, p, c, f, fib], k = 1) => ({
+    name, quantity, calories: Math.round(cal * k), protein_g: r1(p * k), carbs_g: r1(c * k), fat_g: r1(f * k), ...(fib ? { fiber_g: r1(fib * k) } : {}), estimated: true,
+  });
+  meals.forEach((m, i) => {
+    if (m.type !== 'meal') return;
+    if (m.meal === 'breakfast' && m.date >= addDays(END, -90) && i % 3 === 0) m.items = [item(oatmeal), item(banana)];
+    m.items = m.items.map((it, j) => {
+      if ((i + j) % 6 === 0 && /^1 (cup|bowl)$/.test(it.quantity)) {
+        const k = 1.5;
+        const out = { ...it, quantity: it.quantity.replace('1 ', '1.5 ').replace(/(cup|bowl)$/, '$1s') };
+        for (const n of ['calories', 'protein_g', 'carbs_g', 'fat_g', 'fiber_g']) if (out[n] !== undefined) out[n] = n === 'calories' ? Math.round(out[n] * k) : r1(out[n] * k);
+        return out;
+      }
+      if (it.name === 'ramen' || it.name === 'phở') return { ...it, sodium_mg: 1800 + 10 * (i % 30) };
+      if (it.name === 'ice cream') return { ...it, sugar_g: 28, sat_fat_g: 9 };
+      return it;
+    });
+    m.totals = sumMacros(m.items);
+    for (const n of ['sodium_mg', 'sugar_g', 'sat_fat_g']) {
+      const v = m.items.reduce((s, it) => s + (it[n] || 0), 0);
+      if (v) m.totals[n] = v;
+    }
+  });
+}
+
 // ======================================================================= people
 // Names as people really type them, so the people backfills have to match them: the same
 // person in another case or without an accent, several names in one with_whom, and "my mom".
@@ -593,6 +625,7 @@ export async function historyContext() {
   const kit = kitchen(fd.recipes);
   const ses = sessions();
   const shares = people(med, fd);
+  foodVariety(fit);
   await ctx.store.putMany('shares', shares);
   await ctx.store.putMany('fitness', fit);
   await ctx.store.putMany('media', [...med.titles, ...med.watches]);

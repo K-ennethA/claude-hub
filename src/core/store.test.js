@@ -314,3 +314,60 @@ test('parentBackfill sets parent from an existing field, in steps', async () => 
   assert.equal(await store.count('food', { type: 'visit', where: { parent: 'p3' } }), 64);
   assert.equal((await store.get('food', 'orphan')).parent, undefined);
 });
+
+test('hasAny, group over array elements with top N, food_stats rows', async () => {
+  const d1 = new SqliteD1();
+  const store = new Store(d1);
+  await store.putMany('food', [
+    { id: 'f1', type: 'food', keys: ['oat', 'oatmeal'] },
+    { id: 'f2', type: 'food', keys: ['rice'] },
+    { id: 'f3', type: 'food', keys: [] },
+  ]);
+  assert.deepEqual((await store.list('food', { type: 'food', where: { keys: { hasAny: ['oatmeal', 'rice', 'x'] } } })).map((r) => r.id).sort(), ['f1', 'f2']);
+  assert.deepEqual(await store.list('food', { type: 'food', where: { keys: { hasAny: [] } } }), []);
+
+  await store.putMany('fitness', [
+    { type: 'meal', date: '2026-11-01', items: [{ food: 'a', calories: 100, protein_g: 30 }, { food: 'b', calories: 300, protein_g: 1 }] },
+    { type: 'meal', date: '2026-11-02', items: [{ food: 'a', calories: 150, protein_g: 40 }, { food: 'c', calories: 50, protein_g: 2 }] },
+    { type: 'meal', date: '2026-10-01', items: [{ food: 'c', calories: 9999 }] },
+  ]);
+  const q = { type: 'meal', since: '2026-11-01', each: 'items', by: 'food', sum: ['calories', 'protein_g'], top: 2 };
+  const byCal = await store.group('fitness', { ...q, rank: 'calories' });
+  assert.deepEqual(byCal.map((r) => [r.key, r.count, r.sum.calories]), [['b', 1, 300], ['a', 2, 250]]);
+  const byProt = await store.group('fitness', { ...q, rank: 'protein_g' });
+  assert.deepEqual(byProt.map((r) => r.key), ['a', 'c']);
+  assert.deepEqual((await store.group('fitness', { ...q, top: 1 })).map((r) => r.key), ['a']);
+  await assert.rejects(store.group('fitness', { ...q, rank: 'fat_g' }), /rank must be one of the sum fields/);
+
+  await store.commit({ foodStats: [
+    { food_id: 'f1', unit: 'cup', per_unit: { calories: 150 }, portions: [{ amount: 1, date: '2026-11-01', meal_id: 'm' }], typical: 1, min: 1, max: 1, times: 4, last_eaten: '2026-11-01' },
+    { food_id: 'f2', unit: 'cup', times: 1, last_eaten: '2026-06-01' },
+  ] });
+  const rows = await store.foodStats(['f1', 'f2', 'nope']);
+  assert.deepEqual([rows.size, rows.get('f1').per_unit.calories, rows.get('f1').portions.length, rows.get('f2').typical], [2, 150, 1, undefined]);
+  assert.deepEqual((await store.listFoodStats({ since: '2026-10-01' })).map((r) => r.food_id), ['f1']);
+  assert.deepEqual((await store.listFoodStats({ minTimes: 2 })).map((r) => r.food_id), ['f1']);
+  await store.commit({ foodStats: [{ food_id: 'f1', times: 0 }] });
+  assert.equal((await store.foodStats(['f1'])).size, 0);
+});
+
+test('stage(): writes from several calls land in one batch, reads go straight through', async () => {
+  const d1 = new SqliteD1();
+  const store = new Store(d1);
+  await store.put('food', { id: 'p1', type: 'place', name: 'A' });
+  const tx = store.stage();
+  const staged = await tx.put('food', { id: 'v1', type: 'visit', place_id: 'p1' });
+  assert.equal(staged.id, 'v1');
+  assert.ok(staged.created_at);
+  assert.equal(await store.get('food', 'v1'), null);
+  assert.equal((await tx.get('food', 'p1')).name, 'A');
+  await tx.commit({ put: { fitness: [{ id: 'm1', type: 'meal' }] } });
+  await tx.removeMany('food', ['p1']);
+  const before = d1.queries;
+  const res = await tx.apply({ link: [{ from: ['fitness', 'm1'], rel: 'same_event', to: ['food', 'v1'] }], foodStats: [{ food_id: 'x', times: 1 }] });
+  assert.equal(d1.queries - before, 1);
+  assert.deepEqual([res.put.food[0].id, res.put.fitness[0].id, res.removed], ['v1', 'm1', 1]);
+  assert.deepEqual((await store.related('fitness', 'm1', { rel: 'same_event' })).map((r) => r.id), ['v1']);
+  assert.equal((await store.foodStats(['x'])).get('x').times, 1);
+  assert.equal(await store.get('food', 'p1'), null);
+});

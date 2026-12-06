@@ -71,6 +71,23 @@ CREATE TABLE IF NOT EXISTS links (
 );
 CREATE INDEX IF NOT EXISTS idx_links_to ON links (to_domain, to_id, rel);`,
   },
+  {
+    name: '0006_food.sql',
+    sql: `
+CREATE TABLE IF NOT EXISTS food_stats (
+  food_id    TEXT PRIMARY KEY,
+  unit       TEXT,
+  per_unit   TEXT NOT NULL DEFAULT '{}',
+  portions   TEXT NOT NULL DEFAULT '[]',
+  typical    REAL,
+  min        REAL,
+  max        REAL,
+  times      INTEGER NOT NULL DEFAULT 0,
+  last_eaten TEXT,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_food_stats_last ON food_stats (last_eaten);`,
+  },
 ];
 
 /** Statements of a migration file: comments removed, split on `;`. Enough for our plain DDL. */

@@ -125,6 +125,7 @@ const OPS = { eq: '=', ne: '!=', gt: '>', gte: '>=', lt: '<', lte: '<=' };
  *   eq ne gt gte lt lte   compare
  *   in: [..]              one of
  *   has: x                the field is an array containing x
+ *   hasAny: [..]          the field is an array containing any of these
  *   exists: bool          the field is present (not null)
  *   eqi: 'text'           equals, ignoring case
  */
@@ -154,6 +155,12 @@ function whereSql(where, out) {
       } else if (op === 'has') {
         out.where.push(`EXISTS (SELECT 1 FROM json_each(data, '$.${field}') WHERE value = ?)`);
         out.args.push(v);
+      } else if (op === 'hasAny') {
+        if (!v.length) out.where.push('0');
+        else {
+          out.where.push(`EXISTS (SELECT 1 FROM json_each(data, '$.${field}') WHERE value IN (${v.map(() => '?').join(', ')}))`);
+          out.args.push(...v);
+        }
       } else if (op === 'exists') {
         out.where.push(`${col} IS ${v ? 'NOT ' : ''}NULL`);
       } else if (op === 'eqi') {
@@ -334,24 +341,47 @@ export class Store {
    * `max` take arrays of fields; `values` too, for each field's distinct values as an array (one
    * row instead of one per record: the keys on a grocery list). Returns
    * [{ key, count, sum: {f}, avg: {f}, min: {f}, max: {f}, values: {f: [..]} }], oldest key first.
+   *   each   an array field of the records (e.g. 'items'): group its elements instead, so `by`
+   *          and the totals name fields of each element (calories per food over meal items).
+   *          The other filters still apply to the records.
+   *   top    only the N biggest groups, by the sum of `rank` (one of the `sum` fields) or else by
+   *          count, biggest first: a bounded answer however many groups there are.
    */
-  async group(domain, { by, sum = [], avg = [], min = [], max = [], values = [], ...q } = {}) {
+  async group(domain, { by, sum = [], avg = [], min = [], max = [], values = [], each, top, rank, ...q } = {}) {
     const base = this.#query(domain, q);
     const day = `substr(${WHEN}, 1, 10)`;
     const keys = { day, week: `date(${day}, '-6 days', 'weekday 1')`, month: `substr(${WHEN}, 1, 7)`, year: `substr(${WHEN}, 1, 4)` };
-    const key = by === undefined ? "''" : keys[by] ?? fieldSql(by);
+    let field = fieldSql;
+    let from = `records WHERE ${base.where.join(' AND ')}`;
+    if (each !== undefined) {
+      if (!/^[a-z_][a-z0-9_]*$/.test(each)) throw new Error(`bad field name: ${each}`);
+      // A subquery, so the records' columns don't clash with json_each's (id, type, key...).
+      from = `(SELECT * FROM records WHERE ${base.where.join(' AND ')}) r, json_each(r.data, '$.${each}') e`;
+      field = (f) => {
+        if (!FIELD_RE.test(f)) throw new Error(`bad field name: ${f}`);
+        return `json_extract(e.value, '$.${f}')`;
+      };
+    }
+    const key = by === undefined ? "''" : keys[by] ?? field(by);
     const cols = ['COUNT(*) AS n'];
     const aggs = [];
     for (const [fn, list] of Object.entries({ sum, avg, min, max, values })) {
-      for (const field of list) {
-        const sql = fn === 'values' ? `json_group_array(DISTINCT ${fieldSql(field)})` : `${fn.toUpperCase()}(${fieldSql(field)})`;
+      for (const f of list) {
+        const sql = fn === 'values' ? `json_group_array(DISTINCT ${field(f)})` : `${fn.toUpperCase()}(${field(f)})`;
         cols.push(`${sql} AS a${aggs.length}`);
-        aggs.push([fn, field]);
+        aggs.push([fn, f]);
       }
     }
+    let order = 'ORDER BY k';
+    const args = [...base.args];
+    if (top !== undefined) {
+      if (rank !== undefined && !sum.includes(rank)) throw new Error('rank must be one of the sum fields');
+      order = `ORDER BY ${rank === undefined ? 'n' : `a${aggs.findIndex(([fn, f]) => fn === 'sum' && f === rank)}`} DESC, k LIMIT ?`;
+      args.push(top);
+    }
     const { results } = await this.db
-      .prepare(`SELECT ${key} AS k, ${cols.join(', ')} FROM records WHERE ${base.where.join(' AND ')} GROUP BY k ORDER BY k`)
-      .bind(...base.args)
+      .prepare(`SELECT ${key} AS k, ${cols.join(', ')} FROM ${from} GROUP BY k ${order}`)
+      .bind(...args)
       .all();
     return results.map((row) => {
       const out = { key: row.k, count: row.n };
@@ -486,9 +516,10 @@ export class Store {
    *   put     { domain: [records] }   insert or replace records
    *   unlink  [{ from?, to?, rel? }]  delete links
    *   link    [link]                  insert or update links (runs last, so new records exist)
+   *   foodStats [row]                 upsert rows of the derived food_stats table (see foodStats())
    * Returns { put: { domain: stored records }, removed, unlinked, linked }.
    */
-  async commit({ move = [], remove = {}, put = {}, unlink = [], link = [] } = {}) {
+  async commit({ move = [], remove = {}, put = {}, unlink = [], link = [], foodStats = [] } = {}) {
     const ts = this.now().toISOString();
     const parts = [];
     for (const m of move) for (const s of this.#moveStmts(m)) parts.push(['move', null, s]);
@@ -499,6 +530,7 @@ export class Store {
     for (const [domain, recs] of Object.entries(put)) for (const r of recs) parts.push(['put', domain, this.#upsert(domain, r, ts)]);
     for (const u of unlink) parts.push(['unlink', null, this.#unlinkStmt(u)]);
     for (const l of link) parts.push(['link', null, this.#linkStmt(l, ts)]);
+    for (const s of foodStats) parts.push(['stats', null, this.#foodStatsStmt(s, ts)]);
     const out = { put: Object.fromEntries(Object.keys(put).map((d) => [d, []])), removed: 0, unlinked: 0, linked: 0 };
     if (!parts.length) return out;
     const res = await this.db.batch(parts.map((p) => p[2]));
@@ -509,6 +541,66 @@ export class Store {
       else if (kind === 'link') out.linked++;
     });
     return out;
+  }
+
+  // ---------- food_stats: what the owner's meals say about each food ----------
+  // Derived from meal logs (docs/DATA-MODEL.md, section 2) and rebuildable from them: one row per
+  // `food` record, { food_id, unit, per_unit: {calories, ...}, portions: [{amount, date, meal_id}],
+  // typical, min, max, times, last_eaten }. Written with commit({ foodStats }) in the same batch as
+  // the meal; a row with times 0 is deleted.
+
+  #foodStatsStmt(s, ts) {
+    if (!s?.food_id) throw new Error('food stats need food_id');
+    if (!(s.times > 0)) return this.db.prepare('DELETE FROM food_stats WHERE food_id = ?').bind(String(s.food_id));
+    return this.db
+      .prepare(`INSERT INTO food_stats (food_id, unit, per_unit, portions, typical, min, max, times, last_eaten, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (food_id) DO UPDATE SET unit = excluded.unit, per_unit = excluded.per_unit, portions = excluded.portions,
+          typical = excluded.typical, min = excluded.min, max = excluded.max, times = excluded.times,
+          last_eaten = excluded.last_eaten, updated_at = excluded.updated_at`)
+      .bind(String(s.food_id), s.unit ?? null, JSON.stringify(s.per_unit ?? {}), JSON.stringify(s.portions ?? []),
+        s.typical ?? null, s.min ?? null, s.max ?? null, s.times, s.last_eaten ?? null, ts);
+  }
+
+  /** food_stats rows of some foods, as a Map from food id. One query (a few past 90 ids). */
+  async foodStats(ids) {
+    const unique = [...new Set(ids.filter((x) => x != null).map(String))];
+    const out = new Map();
+    if (!unique.length) return out;
+    const stmts = [];
+    for (let i = 0; i < unique.length; i += 90) {
+      const c = unique.slice(i, i + 90);
+      stmts.push(this.db.prepare(`SELECT * FROM food_stats WHERE food_id IN (${c.map(() => '?').join(', ')})`).bind(...c));
+    }
+    const results = stmts.length === 1 ? [(await stmts[0].all()).results] : (await this.db.batch(stmts)).map((r) => r.results);
+    for (const row of results.flat()) out.set(row.food_id, foodStatsRow(row));
+    return out;
+  }
+
+  /** food_stats rows eaten since a day, most often eaten first. One query. */
+  async listFoodStats({ since, minTimes = 1, limit = 50 } = {}) {
+    const where = ['times >= ?'];
+    const args = [minTimes];
+    if (since) {
+      where.push('last_eaten >= ?');
+      args.push(since);
+    }
+    const { results } = await this.db
+      .prepare(`SELECT * FROM food_stats WHERE ${where.join(' AND ')} ORDER BY times DESC, last_eaten DESC LIMIT ?`)
+      .bind(...args, limit)
+      .all();
+    return results.map(foodStatsRow);
+  }
+
+  /**
+   * A unit of work: a store whose reads go to this one and whose writes are kept, to be written
+   * together by apply() as one commit (one query, one transaction). Lets one tool reuse another
+   * tool's handler and write both its records and its own in one batch: fitness_log_meal logs a
+   * restaurant visit this way. Writes return the records as they will be stored, but nothing is
+   * in the database until apply(), so a handler run on it must not read its own writes.
+   */
+  stage() {
+    return new Staged(this);
   }
 
   /** Insert or update links. One query. Returns how many were written. */
@@ -742,4 +834,107 @@ function relatedRecord(row, fields) {
     }
   }
   return rec;
+}
+
+/** A food_stats row with its JSON parsed. */
+function foodStatsRow(row) {
+  const parse = (s, d) => {
+    try {
+      return JSON.parse(s);
+    } catch {
+      return d;
+    }
+  };
+  return {
+    food_id: row.food_id, unit: row.unit ?? undefined, per_unit: parse(row.per_unit, {}), portions: parse(row.portions, []),
+    typical: row.typical ?? undefined, min: row.min ?? undefined, max: row.max ?? undefined, times: row.times,
+    last_eaten: row.last_eaten ?? undefined, updated_at: row.updated_at,
+  };
+}
+
+// ---------- units of work ----------
+
+// Reads a staged store passes through. Listed rather than forwarded wholesale, so a write method
+// added to Store later fails loudly on a staged store instead of writing outside the batch.
+const READS = ['get', 'getMany', 'list', 'latest', 'children', 'find', 'group', 'runs', 'count', 'related', 'relatedMany', 'linkCounts', 'timeline', 'timelineTotals', 'foodStats', 'listFoodStats'];
+
+/** See Store.stage(). */
+export class Staged {
+  constructor(store) {
+    this.store = store;
+    this.device = store.device;
+    this.now = store.now;
+    this.pending = { move: [], remove: {}, put: {}, unlink: [], link: [], foodStats: [] };
+    for (const m of READS) this[m] = (...args) => store[m](...args);
+  }
+
+  /** A record as put() would return it (timestamps are the time of staging). */
+  #stage(domain, r) {
+    checkDomain(domain);
+    if (!r?.type) throw new Error('record.type is required');
+    const rec = { ...r, id: String(r.id ?? newId()) };
+    (this.pending.put[domain] ||= []).push(rec);
+    const ts = this.now().toISOString();
+    const out = { ...rec, device: this.device, created_at: ts, updated_at: ts };
+    for (const k of Object.keys(out)) if (out[k] === undefined) delete out[k];
+    return out;
+  }
+
+  async put(domain, record) {
+    return this.#stage(domain, record);
+  }
+
+  async putMany(domain, records) {
+    return records.map((r) => this.#stage(domain, r));
+  }
+
+  async patch(domain, id, changes) {
+    const current = await this.store.get(domain, id);
+    return current ? this.#stage(domain, mergeRecord(current, changes)) : null;
+  }
+
+  async remove(domain, id) {
+    return (await this.removeMany(domain, [id])) > 0;
+  }
+
+  async removeMany(domain, ids) {
+    checkDomain(domain);
+    (this.pending.remove[domain] ||= []).push(...ids.map(String));
+    return ids.length;
+  }
+
+  async write(domain, { put = [], remove = [] } = {}) {
+    await this.removeMany(domain, remove);
+    return { put: await this.putMany(domain, put), removed: remove.length };
+  }
+
+  async commit({ move = [], remove = {}, put = {}, unlink = [], link = [], foodStats = [] } = {}) {
+    this.pending.move.push(...move);
+    let removed = 0;
+    for (const [domain, ids] of Object.entries(remove)) removed += await this.removeMany(domain, ids);
+    const out = { put: {}, removed, unlinked: 0, linked: link.length };
+    for (const [domain, recs] of Object.entries(put)) out.put[domain] = recs.map((r) => this.#stage(domain, r));
+    this.pending.unlink.push(...unlink);
+    this.pending.link.push(...link);
+    this.pending.foodStats.push(...foodStats);
+    return out;
+  }
+
+  async link(links) {
+    this.pending.link.push(...links);
+    return links.length;
+  }
+
+  async unlink(...specs) {
+    this.pending.unlink.push(...specs);
+    return 0;
+  }
+
+  /** Writes everything staged, plus `more` (commit()'s arguments), in one batch. Returns commit()'s result. */
+  async apply(more = {}) {
+    await this.commit(more);
+    const out = await this.store.commit(this.pending);
+    this.pending = { move: [], remove: {}, put: {}, unlink: [], link: [], foodStats: [] };
+    return out;
+  }
 }
