@@ -144,7 +144,7 @@ const list = (description) => ({ type: ['array', 'string'], items: { type: 'stri
 
 const META_INPUT = {
   kind: { type: 'string', enum: ['movie', 'tv'], description: 'movie or tv (series, miniseries, docuseries). Required for a new title.' },
-  year: { type: 'integer', description: 'Release year (first-season year for tv). Fill in from your own knowledge if the owner does not say it.' },
+  year: { type: ['integer', 'null'], description: 'Release year (first-season year for tv). Fill in from your own knowledge if the owner does not say it. null clears it.' },
   genres: list('Genres, lowercase, e.g. ["thriller","sci-fi"]. Fill in from your own knowledge if the owner does not say them.'),
   tags: list('Free tags, e.g. ["cozy","mind-bending","date night"].'),
   creators: list('Directors/showrunners (optional, from your knowledge).'),
@@ -204,7 +204,8 @@ async function adaptationChange(store, from, basedOn) {
 function metaChanges(args) {
   const c = {};
   if (args.kind) c.kind = args.kind;
-  if (args.year !== undefined) c.year = checkYear(args.year);
+  if (args.year === null) c.year = null;
+  else if (args.year !== undefined) c.year = checkYear(args.year);
   if (args.genres !== undefined) c.genres = toList(args.genres, canonGenre);
   if (args.tags !== undefined) c.tags = toList(args.tags, (x) => String(x).trim().toLowerCase());
   if (args.creators !== undefined) c.creators = toList(args.creators);
@@ -284,7 +285,7 @@ const addTitle = defineTool({
   handler: async (args, ctx) => {
     const [titles, byTmdb] = await Promise.all([loadTitles(ctx), args.tmdb_id && args.kind ? ctx.store.findExternal([['tmdb', `${args.kind}/${args.tmdb_id}`]]) : null]);
     const tmdbRef = byTmdb?.get(`tmdb:${args.kind}/${args.tmdb_id}`);
-    const existing = (tmdbRef && titles.find((t) => t.id === tmdbRef[1])) || resolveTitle(titles, args.title, { mode: 'upsert', kind: args.kind, year: args.year, newTitle: args.new_title });
+    const existing = (tmdbRef && titles.find((t) => t.id === tmdbRef[1])) || resolveTitle(titles, args.title, { mode: 'upsert', kind: args.kind, year: args.year ?? undefined, newTitle: args.new_title });
     const meta = metaChanges(args);
     const rating = checkRating(args.rating);
     const today = localDate(ctx);
@@ -473,7 +474,7 @@ const logWatch = defineTool({
     const date = parseDay(args.date, ctx);
     const rating = checkRating(args.rating);
     const tvHints = args.season !== undefined || args.episode !== undefined || args.finished_season || args.episodes !== undefined;
-    let title = resolveTitle(titles, args.title, { mode: 'upsert', kind: args.kind, year: args.year, newTitle: args.new_title });
+    let title = resolveTitle(titles, args.title, { mode: 'upsert', kind: args.kind, year: args.year ?? undefined, newTitle: args.new_title });
     const meta = metaChanges({ year: args.year, platform: args.platform, genres: args.genres, runtime_min: args.runtime_min, seasons: args.seasons });
 
     let created = false;

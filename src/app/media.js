@@ -233,8 +233,8 @@ ${section('recent', 'Recently watched', recent.summary?.watches ?? 0, 'The last 
       if (name && name !== t.name) args.name = name;
       const kind = text(form, 'kind');
       if (kind && kind !== t.kind) args.kind = kind;
-      const year = int(form, 'year'); // media_update_title cannot clear a year, so an emptied field keeps it
-      if (year !== undefined && year !== t.year) args.year = year;
+      const year = int(form, 'year') ?? null; // an emptied field clears the year
+      if (year !== (t.year ?? null)) args.year = year;
       const status = text(form, 'status');
       if (status && status !== t.status) args.status = status;
       const rating = num(form, 'rating') ?? null;

@@ -204,8 +204,8 @@ ${section('finished', 'Finished', l.counts.finished, finished.map((b) => finishe
       if (title && title !== b.title) args.title = title;
       const author = text(form, 'author') ?? '';
       if (author !== (b.author ?? '')) args.author = author;
-      const pages = int(form, 'pages'); // books_update cannot clear a page count, so an emptied field keeps it
-      if (pages !== undefined && pages !== b.pages) args.pages = pages;
+      const pages = int(form, 'pages') ?? null; // an emptied field clears the page count
+      if (pages !== (b.pages ?? null)) args.pages = pages;
       const status = text(form, 'status');
       if (status && status !== b.status) args.status = status;
       const rating = num(form, 'rating') ?? null;

@@ -250,3 +250,14 @@ test('a meal logged at a restaurant is one change with its visit, undone togethe
   assert.deepEqual(left, []);
   assert.deepEqual(await ctx.store.listFoodStats({ limit: 50 }), []);
 });
+
+test('an undone change still names what it added by type, not by area', async () => {
+  const ctx = testContext();
+  const call = (name, args) => runTool(TOOLS.get(name), args, ctx);
+  await call('fitness_log_weight', { weight: 180, measurements: { waist: 33 } });
+  const { undone } = await call('hub_changes', { undo: 'last' });
+  assert.match(undone, /added weight "180"/);
+  assert.doesNotMatch(undone, /fitnesses/);
+  const { changes } = await call('hub_changes', {});
+  assert.ok(changes.some((c) => /added measurement/.test(c)), changes.join('\n'));
+});

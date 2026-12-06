@@ -668,3 +668,11 @@ test('history filters by the title: genre ("comedy" matches "dark comedy") and m
   // A rating keeps one decimal.
   assert.equal((await run('media_rate', { title: 'Paper Kite', rating: 7.25 }, ctx)).title.rating, 7.3);
 });
+
+test('a release year can be cleared', async () => {
+  const ctx = testContext();
+  await run('media_add_title', { title: 'Severance', kind: 'tv', year: 1999 }, ctx);
+  await run('media_update_title', { title: 'Severance', year: null }, ctx);
+  const [t] = await ctx.store.list('media', { type: 'title' });
+  assert.equal(t.year, undefined);
+});

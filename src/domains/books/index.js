@@ -195,7 +195,7 @@ async function seriesArgs(store, id, args) {
 
 const BOOK_INPUT = {
   author: { type: 'string', description: 'Author. Fill in from your own knowledge if they don\'t say it.' },
-  pages: { type: 'integer', description: 'Page count (from your knowledge; helps show progress).' },
+  pages: { type: ['integer', 'null'], description: 'Page count (from your knowledge; helps show progress). null clears it.' },
   format: { type: 'string', enum: FORMATS },
   genres: { type: ['array', 'string'], items: { type: 'string' }, description: 'Genres, lowercase, e.g. ["literary fiction","sci-fi"]. Fill in from your own knowledge.' },
   tags: { type: ['array', 'string'], items: { type: 'string' }, description: 'e.g. "book club", "cozy", "re-read"' },
@@ -227,7 +227,7 @@ const add = defineTool({
   handler: async (args, ctx) => {
     const today = localDate(ctx);
     const rating = checkRating(args.rating);
-    const pages = checkPositive(args.pages, 'pages');
+    const pages = checkPositive(args.pages ?? undefined, 'pages');
     const isbn = args.isbn ? normIsbn(args.isbn) : undefined;
     if (args.isbn && !isbn) throw new ToolError(`"${args.isbn}" is not an ISBN (10 or 13 digits).`);
     const [books, byIsbn] = await Promise.all([loadBooks(ctx), isbn ? ctx.store.findExternal([['isbn', isbn]]) : null]);
@@ -408,7 +408,8 @@ const update = defineTool({
     let b = { ...found };
     if (args.title) b.title = args.title.trim();
     for (const k of ['author', 'format', 'recommended_by', 'priority', 'notes', 'pace']) if (args[k] !== undefined) b[k] = args[k];
-    if (args.pages !== undefined) b.pages = checkPositive(args.pages, 'pages');
+    if (args.pages === null) delete b.pages;
+    else if (args.pages !== undefined) b.pages = checkPositive(args.pages, 'pages');
     if (args.genres !== undefined) b.genres = genreList(args.genres);
     const mood = moodList(args.moods);
     if (args.moods !== undefined) b.moods = mood.moods;

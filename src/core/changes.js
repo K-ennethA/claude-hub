@@ -95,7 +95,8 @@ export async function changeRows(db, txs, { per = 4 } = {}) {
       FROM (SELECT g.*, ROW_NUMBER() OVER (PARTITION BY g.tx ORDER BY g.cls, g.n, CASE WHEN g.op = 'remove' THEN -g.seq ELSE g.seq END) AS k FROM (
           SELECT c.*, ROW_NUMBER() OVER (PARTITION BY c.tx, c.kind ORDER BY c.seq) AS gi, COUNT(*) OVER (PARTITION BY c.tx, c.kind) AS n FROM (
             SELECT c.*, CASE WHEN c.op IN ('put', 'remove') THEN 0 ELSE 1 END AS cls,
-              CASE WHEN c.op IN ('put', 'remove') THEN c.op || ':' || COALESCE(json_extract(c.before, '$.type'), (SELECT r.type FROM records r WHERE r.domain = c.domain AND r.id = c.id), c.domain)
+              CASE WHEN c.op IN ('put', 'remove') THEN c.op || ':' || COALESCE(json_extract(c.before, '$.type'), (SELECT r.type FROM records r WHERE r.domain = c.domain AND r.id = c.id),
+                (SELECT json_extract(c2.before, '$.type') FROM changes c2 WHERE c2.domain = c.domain AND c2.id = c.id AND c2.before IS NOT NULL LIMIT 1), c.domain)
                 WHEN c.op = 'link' THEN 'link:' || json_extract(c.after, '$.rel') ELSE c.op END AS kind
             FROM changes c WHERE c.tx IN (${txs.map(() => '?').join(', ')})) c) g
         WHERE g.gi = 1) x

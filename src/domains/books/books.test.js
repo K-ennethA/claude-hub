@@ -328,3 +328,11 @@ test('readingSummary: a recap of a period in two queries', async () => {
   assert.deepEqual(r, { finished: 2, pages: 500, average_rating: 8.8, best: ['Beta by Bo (9.5)', 'Alpha (8)'], reading_days: 1, pages_read: 300 });
   assert.deepEqual(await readingSummary(ctx, { since: '2025-01-01', until: '2025-12-31' }), { finished: 0 });
 });
+
+test('a page count can be cleared', async () => {
+  const ctx = testContext();
+  await call(ctx, 'books_add', { title: 'Piranesi', author: 'Susanna Clarke', pages: 999 });
+  const r = await call(ctx, 'books_update', { book: 'Piranesi', pages: null });
+  const [b] = await ctx.store.list('books', { type: 'book' });
+  assert.equal(b.pages, undefined, JSON.stringify(r));
+});
