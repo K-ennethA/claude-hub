@@ -14,6 +14,10 @@
 //   request  { date, text, from (a share link's name), link_id, status: open|done|dismissed, reply? }
 //   swap     { date (the day it is for), meal?, text, deal?, status: open|done|dismissed } a swap idea
 //            for the plan from Claude (often the weekly deals run): shown with the plan, never applied
+//   menu     { name, days, start_weekday, meals[{d, meal, name, recipe_id?, servings?}] } a reusable
+//            menu ("our usual week"), saved from the plan and put back on it (menus.js)
+// A plan entry's servings against its recipe's scale the ingredients shown and bought (scale.js);
+// the household's diet and allergies (food/preferences.js) flag recipes on the plan.
 // A plan entry of a saved recipe is also linked to it (`of`, src/core/links.js), across domains:
 // deleting the recipe removes the link, and the kitchen-plan-recipe backfill links older plans.
 //
@@ -34,6 +38,9 @@ import {
   BUDGET_ID, SOON_SHOWN, stockKeys, findPantry, useSoon, useSoonLines, pantryLine, pantryItem, usedFrom, boughtAmount, amountText,
   listEstimate, estimateText, budgetText, money,
 } from './pantry.js';
+import { planFactor, scaleLine, scaleQuantity, scaleLabel } from './scale.js';
+import { menusCatalog, findMenu, sameMenu, menuFromPlans, menuLine, menuMeals, defaultStart, applyMenu } from './menus.js';
+import { PREFS_ID, PREFS_TYPE, PREF_FIELDS, prefsOf, getPrefs, recipesWithPrefs, conflicts, conflictText, isHard, recipeTexts } from '../food/preferences.js';
 
 const D = 'kitchen';
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -77,17 +84,18 @@ function range(args, ctx) {
 /** Recipe fields for matching names, deals and shared ingredients. */
 export const RECIPE_MATCH = ['name', 'rating', 'keys'];
 /** Recipe fields a planned meal shows. */
-const RECIPE_PLAN = ['name', 'time_min', 'servings', 'rating', 'ingredients', 'keys'];
+const RECIPE_PLAN = ['name', 'time_min', 'servings', 'rating', 'ingredients', 'keys', 'nutrition'];
 /** Recipe fields the kitchen page shows (everything but the rating history). */
 export const RECIPE_PAGE = [
   'name', 'cuisine', 'time_min', 'servings', 'rating', 'avg_rating', 'would_make_again', 'times_cooked', 'last_cooked', 'tags',
-  'source_url', 'notes', 'last_tweaks', 'ingredients', 'steps', 'keys',
+  'source_url', 'notes', 'last_tweaks', 'ingredients', 'steps', 'keys', 'nutrition',
 ];
 
 /**
  * Reads shared by the kitchen tools and pages, each run at most once. `catalog: true` (the page)
  * loads the whole recipe catalog with `recipeFields` and answers recipesById from it; tools
- * fetch only the recipes they need.
+ * fetch only the recipes they need. The household's preferences (`prefs`) come with whichever
+ * recipe read runs first, in the same query; a share link's guest never gets them.
  */
 export function kitchenReads(ctx, { recipeFields = RECIPE_MATCH, catalog = false } = {}) {
   const today = localDate(ctx);
@@ -96,6 +104,9 @@ export function kitchenReads(ctx, { recipeFields = RECIPE_MATCH, catalog = false
     if (!memo.has(k)) memo.set(k, f());
     return memo.get(k);
   };
+  const owner = !ctx.grant;
+  let prefs; // a promise, from whichever read brought the preferences first
+  const catalogRead = () => once('recipes', () => recipesWithPrefs(ctx.store, { fields: recipeFields }));
   const reads = {
     today,
     deals: () => once('deals', () => currentDeals(ctx, today)),
@@ -104,16 +115,31 @@ export function kitchenReads(ctx, { recipeFields = RECIPE_MATCH, catalog = false
     staples: async () => stockKeys(await reads.pantry()),
     groceries: () => once('groceries', () => ctx.store.list(D, { type: 'grocery', all: true })),
     budget: () => once('budget', () => ctx.store.get(D, BUDGET_ID)),
-    recipes: () => once('recipes', () => ctx.store.list('food', { type: 'recipe', fields: recipeFields, all: true })),
+    recipes: async () => (await catalogRead()).recipes,
     recipesById: async (ids, fields) => {
       if (catalog) {
         const set = new Set(ids);
         return (await reads.recipes()).filter((r) => set.has(r.id));
       }
-      return ctx.store.getMany('food', ids, { fields });
+      if (!owner || prefs) return ctx.store.getMany('food', ids, { fields });
+      const got = ctx.store.getMany('food', [...ids, PREFS_ID], { fields: fields && [...fields, ...PREF_FIELDS] });
+      prefs = got.then((rs) => prefsOf(rs.find((r) => r.type === PREFS_TYPE)));
+      return (await got).filter((r) => r.id !== PREFS_ID);
+    },
+    /** The household's diet, allergies and dislikes, or null. */
+    prefs: () => {
+      if (!owner) return Promise.resolve(null);
+      prefs ||= catalog || memo.has('recipes') ? catalogRead().then((c) => c.prefs) : getPrefs(ctx.store);
+      return prefs;
     },
   };
   return reads;
+}
+
+/** "Shrimp Pad Thai: allergy: peanuts" for recipes that go against the preferences. */
+function prefFlags(recipes, prefs) {
+  if (!prefs) return [];
+  return recipes.map((r) => [r, conflicts(prefs, recipeTexts(r))]).filter(([, c]) => c).map(([r, c]) => ({ r, c, line: `${r.name}: ${conflictText(c)}` }));
 }
 
 /** Ingredients that appear in two or more of these recipes: "onion: Tortas, Sopes". */
@@ -169,7 +195,8 @@ const planMeals = defineTool({
     'Put meals on the owner\'s meal plan ("plan tacos for Tuesday", "make a dinner plan for this week") or take them off. ' +
     'Each item in add: { date (YYYY-MM-DD, "today", "tomorrow" or a weekday name), meal (default dinner), recipe (a saved recipe name or id, or free text like "leftovers" or "eat out"), servings?, notes? }. ' +
     'Names are matched to saved recipes (food_save_recipe) so their ingredients reach the grocery list. To fill a week, look at food_recommend {mode:"cook"} and kitchen_meal_plan first, and vary cuisines. ' +
-    'remove takes plan entry ids (from kitchen_meal_plan). Returns what was planned and removed, and the days they were on.',
+    'remove takes plan entry ids (from kitchen_meal_plan). Returns what was planned and removed, and the days they were on, with preferences_flags for recipes against the household\'s allergies, diet or dislikes. ' +
+    'menu (alone): save some days of the plan as a reusable menu ("save this week as our usual week": {save, since?, until?}), put one on the plan ({apply, start?}: only when the owner asks; meals whose slot is taken are skipped and listed as clashes), or {delete}. kitchen_meal_plan lists menus.',
   input: {
     add: {
       type: 'array',
@@ -187,13 +214,30 @@ const planMeals = defineTool({
       description: 'Meals to plan',
     },
     remove: { type: ['array', 'string'], items: { type: 'string' }, description: 'Plan entry ids to remove' },
+    menu: {
+      type: 'object',
+      properties: {
+        save: { type: 'string', description: 'Name to save the plan\'s days under (the same name replaces it)' },
+        since: { type: 'string', description: 'With save: first day. Default today' },
+        until: { type: 'string', description: 'With save: last day. Default 6 days after since' },
+        apply: { type: 'string', description: 'Menu name to put on the plan' },
+        start: { type: 'string', description: 'With apply: its first day. Default the next day on the menu\'s first weekday' },
+        delete: { type: 'string', description: 'Menu name to delete' },
+      },
+      description: 'Reusable menus',
+    },
   },
   handler: async (args, ctx) => {
+    if (args.menu !== undefined) {
+      if (args.add?.length || asList(args.remove).length) throw new ToolError('Pass menu alone, without add or remove.');
+      return menuAction(args.menu, ctx);
+    }
     const add = args.add || [];
     const remove = asList(args.remove);
     if (!add.length && !remove.length) throw new ToolError('Pass add (meals to plan) or remove (plan entry ids).');
     if (add.length > 60) throw new ToolError('Plan at most 60 meals at a time.');
-    const recipes = add.length ? await kitchenReads(ctx).recipes() : [];
+    const reads = kitchenReads(ctx);
+    const recipes = add.length ? await reads.recipes() : [];
     const unmatched = [];
     const toSave = [];
     for (const [i, item] of add.entries()) {
@@ -221,15 +265,70 @@ const planMeals = defineTool({
     const dates = [...new Set([...planned, ...removed].map((p) => p.date))].sort();
     const onDays = await ctx.store.list(D, { type: 'plan', where: { date: { in: dates } }, limit: 500 });
     const days = dates.map((d) => ({ date: d, weekday: weekday(d), meals: onDays.filter((p) => p.date === d).sort(byMeal).map(planView) }));
+    const plannedIds = new Set(planned.map((p) => p.recipe_id).filter(Boolean));
+    const flags = add.length ? prefFlags(recipes.filter((r) => plannedIds.has(r.id)), await reads.prefs()) : [];
     return clean({
       planned,
       removed,
       not_saved_recipes: unmatched.length ? unmatched : undefined,
-      note: unmatched.length ? 'These are planned as text, not linked to a saved recipe, so they add nothing to the grocery list. Save the recipe with food_save_recipe if they want its ingredients listed.' : undefined,
+      preferences_flags: flags.map((f) => f.line),
+      note: [
+        unmatched.length && 'These are planned as text, not linked to a saved recipe, so they add nothing to the grocery list. Save the recipe with food_save_recipe if they want its ingredients listed.',
+        flags.some((f) => isHard(f.c)) && 'Some planned recipes go against the household\'s allergies or diet: tell the owner (they were planned as asked).',
+      ].filter(Boolean).join(' ') || undefined,
       days,
     });
   },
 });
+
+/** kitchen_plan_meals {menu}: save, apply or delete a reusable menu (menus.js). */
+async function menuAction(input, ctx) {
+  const m = input && typeof input === 'object' ? input : {};
+  const what = ['save', 'apply', 'delete'].filter((k) => String(m[k] ?? '').trim());
+  if (what.length !== 1) throw new ToolError('menu needs one of save (a name), apply (a menu name) or delete (a menu name).');
+  const menus = await menusCatalog(ctx);
+  const names = () => (menus.length ? `Menus: ${menus.map((x) => x.name).join(', ')}.` : 'No menus are saved yet.');
+  if (m.save) {
+    const { since, until } = range(m, ctx);
+    const plans = await ctx.store.list(D, { type: 'plan', since, until, limit: 500 });
+    if (!plans.length) throw new ToolError(`Nothing is planned from ${since} to ${until}, so there is nothing to save as a menu.`);
+    const existing = sameMenu(menus, m.save);
+    const rec = menuFromPlans(m.save, since, until, plans, existing);
+    await ctx.store.put(D, rec);
+    return clean({ saved: menuLine(rec), replaced: existing ? true : undefined, message: `Saved "${rec.name}" (${since} to ${until}). Put it on the plan later with menu {apply: "${rec.name}"}.` });
+  }
+  const menu = findMenu(menus, m.apply || m.delete);
+  if (!menu) throw new ToolError(`No menu named "${m.apply || m.delete}". ${names()}`);
+  if (m.delete) {
+    await ctx.store.remove(D, menu.id);
+    return { deleted: menu.name, message: `Deleted the menu "${menu.name}"; the plan is unchanged.` };
+  }
+  const today = localDate(ctx);
+  const start = m.start ? planDate(m.start, ctx, 'menu.start') : defaultStart(menu, today);
+  const until = addDays(start, Math.max(1, menu.days) - 1);
+  const reads = kitchenReads(ctx);
+  const ids = [...new Set((menu.meals || []).map((x) => x.recipe_id).filter(Boolean))];
+  const [planned, recipes] = await Promise.all([
+    ctx.store.list(D, { type: 'plan', since: start, until, fields: ['date', 'meal', 'name', 'recipe_id'], limit: 500 }),
+    ids.length ? reads.recipesById(ids, ['name', 'keys']) : [],
+  ]);
+  const r = applyMenu(menu, start, planned, new Set(recipes.filter((x) => x.type === 'recipe').map((x) => x.id)));
+  const link = r.toSave.filter((p) => p.recipe_id).map((p) => ({ from: [D, p.id], rel: 'of', to: ['food', p.recipe_id] }));
+  if (r.toSave.length) await ctx.store.commit({ put: { [D]: r.toSave }, link });
+  const used = new Set(r.toSave.map((p) => p.recipe_id).filter(Boolean));
+  const flags = prefFlags(recipes.filter((x) => used.has(x.id)), await reads.prefs());
+  return clean({
+    menu: menu.name,
+    since: start,
+    until,
+    added: r.added,
+    clashes: r.clashes,
+    already_planned: r.already || undefined,
+    as_text: r.as_text.length ? r.as_text : undefined,
+    preferences_flags: flags.map((f) => f.line),
+    message: `${r.added.length} meal${r.added.length === 1 ? '' : 's'} added${r.clashes.length ? `; ${r.clashes.length} skipped because something is already planned then (clashes: remove those entries and apply again to use the menu's)` : ''}${r.already ? `; ${r.already} already on the plan` : ''}.${weekday(start) !== menu.start_weekday ? ` The menu starts on a ${menu.start_weekday}, so from a ${weekday(start)} its weekdays shift.` : ''}`,
+  });
+}
 
 // ---------------------------------------------------------------- kitchen_meal_plan
 
@@ -245,22 +344,44 @@ const swapLine = (w) => `${w.id} ${weekday(w.date).slice(0, 3)} ${w.date}${w.mea
 
 /** The meal plan for since..until, as kitchen_meal_plan returns it. Used by the pages too. */
 export async function mealPlanReport(ctx, { since, until }, reads = kitchenReads(ctx)) {
-  const [{ days, plans }, requests, swaps, pantry] = await Promise.all([weekPlan(ctx, since, until), openRequests(ctx), openSwaps(ctx, since, until), reads.pantry()]);
+  const owner = !ctx.grant;
+  const [{ days, plans }, requests, swaps, pantry, menus] = await Promise.all([
+    weekPlan(ctx, since, until), openRequests(ctx), openSwaps(ctx, since, until), reads.pantry(), owner ? menusCatalog(ctx) : [],
+  ]);
   const ids = [...new Set(plans.map((p) => p.recipe_id).filter(Boolean))];
   const recipes = {};
   let shared;
   let planned = [];
+  let flags = [];
+  let mixed = false;
   if (ids.length) {
     let deals, staples;
     [planned, deals, staples] = await Promise.all([reads.recipesById(ids, RECIPE_PLAN), reads.deals(), reads.staples()]);
+    const byId = new Map(planned.map((r) => [r.id, r]));
+    // A planned meal with more or fewer servings than its recipe scales its ingredients.
+    for (const d of days) {
+      for (const m of d.meals) {
+        const f = m.recipe_id && byId.has(m.recipe_id) ? planFactor(m.servings, byId.get(m.recipe_id).servings) : 1;
+        if (f !== 1) m.scale = f;
+      }
+    }
     for (const r of planned) {
       const onSale = recipeOnSale(r, deals, staples);
+      const entries = days.flatMap((d) => d.meals).filter((m) => m.recipe_id === r.id);
+      const factors = [...new Set(entries.map((m) => m.scale ?? 1))];
+      const f = factors.length === 1 ? factors[0] : 1;
+      if (factors.length > 1) mixed = true;
       recipes[r.id] = clean({
-        name: r.name, time_min: r.time_min, servings: r.servings, rating: r.rating, ingredients: r.ingredients,
+        name: r.name, time_min: r.time_min, servings: r.servings, rating: r.rating,
+        scaled: f !== 1 ? scaleLabel(f, entries[0].servings) : undefined,
+        ingredients: f !== 1 ? r.ingredients?.map((l) => scaleLine(l, f)) : r.ingredients,
+        kcal_per_serving: owner && r.nutrition?.per_serving && !r.nutrition.servings_unknown ? r.nutrition.per_serving.calories : undefined,
         on_sale: onSale.map((s) => `${s.ingredient} (${s.deal}, ${s.item})`),
       });
     }
     shared = sharedAcross(planned, staples);
+    flags = prefFlags(planned, await reads.prefs());
+    for (const { r, c } of flags) recipes[r.id].flag = conflictText(c);
   }
   // Pantry items near their use-by day, with the planned meals that use them (pantry.js).
   const soon = useSoon(pantry, reads.today);
@@ -277,11 +398,16 @@ export async function mealPlanReport(ctx, { since, until }, reads = kitchenReads
     swap_ideas: swaps.map(swapLine),
     use_soon: useSoonLines(soon.slice(0, SOON_SHOWN), meals, reads.today),
     use_soon_total: soon.length > SOON_SHOWN ? soon.length : undefined,
+    menus: menus.map(menuLine),
+    menuRecords: menus, // for the page (not in the tool's answer)
     swaps, // for the page (not in the tool's answer)
     note: [
       requests.length && 'open_requests come from people the owner shared the plan with: mention them, and resolve them with kitchen_requests once handled.',
       swaps.length && 'swap_ideas are suggestions only: change the plan only if the owner asks.',
       soon.length && 'use_soon: pantry items near their use-by day; suggest meals for the ones not in the plan.',
+      mixed && 'A recipe planned with different servings shows its own ingredients; scale is per meal (servings over the recipe\'s).',
+      flags.some((x) => isHard(x.c)) && 'A recipe flagged with an allergy or the diet goes against the household\'s preferences: point it out and offer a swap.',
+      Object.values(recipes).some((r) => r.kcal_per_serving) && 'kcal_per_serving is estimated from the ingredients.',
     ].filter(Boolean).join(' ') || undefined,
   });
 }
@@ -290,14 +416,23 @@ const mealPlan = defineTool({
   name: 'kitchen_meal_plan',
   description:
     'The owner\'s meal plan: what is planned for each day ("what\'s for dinner this week?", "what am I cooking tonight?"), with each planned recipe\'s time and ingredients, which days are still open, and pantry items to use soon (use_soon). ' +
-    'Default: today and the next 6 days. since/until accept YYYY-MM-DD, "today", "tomorrow" or weekday names.',
+    'Default: today and the next 6 days. since/until accept YYYY-MM-DD, "today", "tomorrow" or weekday names. ' +
+    'A meal planned for more or fewer servings than its recipe has `scale`, and the recipe\'s ingredients are shown scaled. Recipes carry kcal_per_serving (estimated) and a flag when they go against the household\'s preferences. ' +
+    'Also lists saved menus; menu: a name shows that menu\'s meals instead.',
   input: {
     since: { type: 'string', description: 'First day. Default today.' },
     until: { type: 'string', description: 'Last day. Default 6 days after since.' },
+    menu: { type: 'string', description: 'A saved menu to show' },
   },
   readOnly: true,
   handler: async (args, ctx) => {
-    const { swaps, ...report } = await mealPlanReport(ctx, range(args, ctx));
+    if (args.menu !== undefined) {
+      const menus = await menusCatalog(ctx);
+      const m = findMenu(menus, args.menu);
+      if (!m) throw new ToolError(`No menu named "${args.menu}". ${menus.length ? `Menus: ${menus.map((x) => x.name).join(', ')}.` : 'None are saved yet.'}`);
+      return { menu: m.name, days: m.days, meals: menuMeals(m), note: 'Put it on the plan with kitchen_plan_meals {menu: {apply}} only when the owner asks.' };
+    }
+    const { swaps, menuRecords, ...report } = await mealPlanReport(ctx, range(args, ctx));
     return report;
   },
 });
@@ -371,7 +506,7 @@ const groceries = defineTool({
   name: 'kitchen_groceries',
   description:
     'The owner\'s grocery list and pantry staples. With no arguments, returns the list. ' +
-    'from_plan: true adds the ingredients of every saved recipe on the meal plan (default today + 6 days, or since/until), grouping the same ingredient and skipping pantry staples and things already on the list. ' +
+    'from_plan: true adds the ingredients of every saved recipe on the meal plan (default today + 6 days, or since/until), grouping the same ingredient and skipping pantry staples and things already on the list; amounts are scaled to the servings planned. ' +
     'add: items to buy ("milk", "2 lb chicken thighs"). check / uncheck: items picked up (names or ids). remove: take items off. clear_checked: true removes picked-up items after shopping. ' +
     'pantry_add: what is in the kitchen, left off lists built from the plan: staples ("salt") or stock with an amount and use-by day ("12 eggs", {name, qty, unit, expires, opened}); adding one again updates or restocks it (qty 0: used up). pantry_remove takes it out of the pantry. ' +
     'pantry_use: "we\'re out of eggs" ("eggs": used up, goes on the list) or "3 eggs" (used some; at 0 it is out). Checking off an item that was out restocks it; stock: true with check or clear_checked puts every picked-up item in the pantry. ' +
@@ -478,8 +613,8 @@ const groceries = defineTool({
       const week = await weekPlan(ctx, since, until);
       const plans = week.plans.sort((a, b) => a.date.localeCompare(b.date) || String(a.created_at).localeCompare(String(b.created_at)));
       const ids = [...new Set(plans.map((p) => p.recipe_id).filter(Boolean))];
-      const recipes = new Map((await reads.recipesById(ids, ['name', 'ingredients'])).map((r) => [r.id, r]));
-      const fromPlan = { since, until, added: [], skipped_pantry: [], without_ingredients: [] };
+      const recipes = new Map((await reads.recipesById(ids, ['name', 'ingredients', 'servings'])).map((r) => [r.id, r]));
+      const fromPlan = { since, until, added: [], skipped_pantry: [], without_ingredients: [], scaled: [] };
       const seen = new Set();
       for (const p of plans) {
         const r = p.recipe_id && recipes.get(p.recipe_id);
@@ -490,8 +625,13 @@ const groceries = defineTool({
           fromPlan.without_ingredients.push(r.name);
           continue;
         }
+        // Bought for the most servings it is planned for (scale.js); amounts that aren't numbers stay as text.
+        const mine = plans.filter((q) => q.recipe_id === r.id);
+        const f = Math.max(...mine.map((q) => planFactor(q.servings, r.servings)));
+        if (f !== 1) fromPlan.scaled.push(`${r.name} ${scaleLabel(f, Math.max(...mine.map((q) => q.servings || 0)) || undefined)}`);
         for (const line of r.ingredients) {
-          const parsed = parseIngredient(line);
+          const raw = parseIngredient(line);
+          const parsed = f === 1 ? raw : { ...raw, quantity: scaleQuantity(raw.quantity, f) };
           if (!parsed.key) continue;
           if (pantryCovers(staples(), parsed.key)) {
             if (!fromPlan.skipped_pantry.includes(parsed.name)) fromPlan.skipped_pantry.push(parsed.name);
@@ -731,10 +871,12 @@ export async function dealsReport(ctx, args = {}, reads = kitchenReads(ctx)) {
   if (!deals.deals.length) {
     return { stores: [], note: args.store ? `No current deals saved for ${args.store}.` : 'No current deals saved. Read a store\'s weekly ad (in a browser) and save it with kitchen_save_deals.' };
   }
-  const [recipes, staples, items] = await Promise.all([reads.recipes(), reads.staples(), reads.groceries()]);
+  const [recipes, staples, items, prefs] = await Promise.all([reads.recipes(), reads.staples(), reads.groceries(), reads.prefs()]);
+  // The household's allergies and diet leave recipes and meat deals out (preferences.js).
+  const fits = (texts) => !isHard(conflicts(prefs, texts));
   const ranked = recipes
     .map((r) => ({ r, on_sale: recipeOnSale(r, deals, staples) }))
-    .filter((x) => x.on_sale.length)
+    .filter((x) => x.on_sale.length && fits(recipeTexts(x.r)))
     .sort((a, b) => b.on_sale.length - a.on_sale.length || (b.r.rating ?? 0) - (a.r.rating ?? 0));
   const recipesOnSale = ranked
     .slice(0, limit)
@@ -748,7 +890,7 @@ export async function dealsReport(ctx, args = {}, reads = kitchenReads(ctx)) {
     const [d] = dealsFor(g.key, deals);
     if (d) groceriesOnSale.push(`${g.name}: ${dealLabel(d)} (${d.item})`);
   }
-  const meat = meatDeals(deals);
+  const meat = meatDeals(prefs ? filterMatcher(deals, (d) => fits([d.item])) : deals);
   return clean({
     stores: deals.stores,
     potential_deals: meat.perLb.map((d) => d.label),
@@ -823,12 +965,15 @@ const suggestSwaps = defineTool({
       return mergeRecord(rec, { status: r.status === 'dismissed' ? 'dismissed' : 'done' });
     });
     await ctx.store.commit({ put: { [D]: [...ideas, ...resolved] } });
-    const open = await openSwaps(ctx, today, addDays(today, 62));
+    const [open, prefs] = await Promise.all([openSwaps(ctx, today, addDays(today, 62)), ideas.length ? getPrefs(ctx.store) : null]);
+    // An idea that names something the household is allergic to (or off their diet) is flagged.
+    const against = ideas.map((w) => [w, conflicts(prefs, [w.text])]).filter(([, c]) => isHard(c)).map(([w, c]) => `${w.id}: ${conflictText(c)}`);
     return clean({
       saved: ideas.length || undefined,
       replaced: removed || undefined,
       resolved: resolved.length || undefined,
       swap_ideas: open.map(swapLine),
+      preferences_flags: against.length ? against : undefined,
       message: ideas.length ? `Left ${ideas.length} swap idea${ideas.length === 1 ? '' : 's'} on the plan; the plan itself is unchanged.` : undefined,
     });
   },

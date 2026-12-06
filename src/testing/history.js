@@ -14,6 +14,8 @@ import { resolvePeople, linksTo, PEOPLE as PEOPLE_DOMAIN } from '../core/people.
 import { runTool } from '../core/tools.js';
 import { TOOLS } from '../registry.js';
 import { placesHistory, linkPlaces } from './places-history.js';
+import { PREFS_ID, PREFS_TYPE } from '../domains/food/preferences.js';
+import { menuFromPlans } from '../domains/kitchen/menus.js';
 // ---------- deterministic randomness ----------
 let seedState = 1234567;
 function rnd() {
@@ -909,6 +911,19 @@ async function pantryStock(ctx) {
   await store.putMany('kitchen', out);
 }
 
+// ======================================================================= phase 8 planning
+// Written last, without random numbers and without logging (so the rest of the history, the
+// changes log and its "undo last" stay as they were): the household's food preferences (a peanut
+// allergy, a dislike) and a reusable menu saved from this week's plan.
+async function planning(store) {
+  const log = store.log;
+  store.log = false;
+  const plans = await store.list('kitchen', { type: 'plan', since: END, until: addDays(END, 6), limit: 50 });
+  await store.putMany('food', [{ id: PREFS_ID, type: PREFS_TYPE, diet: [], allergies: ['peanuts'], dislikes: ['cilantro'] }]);
+  await store.putMany('kitchen', [menuFromPlans('Our usual week', END, addDays(END, 6), plans)]);
+  store.log = log;
+}
+
 // ======================================================================= main
 export async function historyContext() {
   seedState = 1234567; // same data on every call
@@ -971,6 +986,7 @@ export async function historyContext() {
   Object.assign(listed, await linkPlaces(ctx.store, plc));
   const logged = await changeLog(ctx);
   await pantryStock(ctx);
+  await planning(ctx.store);
 
   const count = (dom) => Object.fromEntries(db.prepare('SELECT type, COUNT(*) n FROM records WHERE domain = ? GROUP BY type').all(dom).map((r) => [r.type, r.n]));
   const volumes = {};

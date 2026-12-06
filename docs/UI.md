@@ -52,12 +52,20 @@ patterns were taken: no names, artwork, colours or layouts were copied.
 - An empty day says "Nothing planned". The add form for each day is folded away behind
   "+ Add", so seven open forms no longer bury the plan.
 - Non-recipe entries ("Leftovers", "Eating out") are allowed and look the same.
+- A meal planned for more or fewer servings than its recipe says so ("8 servings · ×2 the
+  recipe"); a recipe that goes against the household's allergies, diet or dislikes is flagged.
 - One button turns the week into a grocery list.
+- Menus, as in Plan to Eat: "Save this week as" names the week; each saved menu opens to its
+  meals and a first day, and its button asks before adding anything. The answer is shown on
+  the page: what was added, and what was skipped because something is already planned then.
+  Menus, flags and nutrition stay off shared pages.
 
 **Recipes**, as in Paprika and Plan to Eat:
 - Cards answer "can I make this tonight?" at a glance: name, total time, rating, times cooked,
   cuisine. The card opens to show ingredients, steps, "Cooked it" and "Plan it".
 - A recipe with no ingredients says so on the card, since it adds nothing to the grocery list.
+- An open card shows calories and macros per serving, marked estimated, with the ingredients
+  that were not counted; a card that clashes with the preferences says how ("Allergy: peanuts").
 
 **Reading**, as in StoryGraph and Goodreads:
 - "Reading" comes first. Each book shows a progress bar with "page X of Y (Z%)" in text, and

@@ -11,6 +11,8 @@
 //                                                              + summary: rating, avg_rating, would_make_again, times_cooked
 //   cook    { date, recipe_id, parent, recipe_name, rating?, would_make_again?, tweaks?, notes?, companions[] }
 //   food    what the owner eats, for calorie memory: see memory.js (written by fitness_log_meal)
+//   preferences  id 'preferences': the household's diet, allergies and dislikes (preferences.js)
+// A recipe also keeps `nutrition`, derived from its ingredients when saved (recipe-nutrition.js).
 // Ratings are 0-10. See summarize() in lib.js for how history becomes rating/avg_rating.
 // Calories and macros are NOT tracked here; that's the fitness domain (fitness_log_meal).
 //
@@ -41,6 +43,9 @@ import { stockKeys, useSoon, usesSoon } from '../kitchen/pantry.js';
 import { batchedReads } from '../../core/batch.js';
 import { foodKey, usdaFor } from './memory.js';
 import { recap } from './recap.js';
+import { withNutrition, recipeNutritionBackfill, NUTRITION_V } from './recipe-nutrition.js';
+import { plural } from '../../core/recap.js';
+import { PREFS_ID, PREFS_TYPE, getPrefs, prefsOf, prefsLine, changePrefs, conflicts, conflictText, isHard, recipeTexts, recipesWithPrefs } from './preferences.js';
 
 // ---------- reads ----------
 
@@ -460,7 +465,7 @@ const saveRecipe = defineTool({
   description:
     'Save a recipe (or update one with the same name): "save this recipe", a pasted recipe, or one from a URL Claude has read. ' +
     'Ingredients/steps can be arrays or newline-separated text; giving them replaces the old lists. Tags/cuisine are merged. ' +
-    'To record cooking it, use food_log_cooked. Returns the full recipe.',
+    'To record cooking it, use food_log_cooked. Returns the full recipe, with nutrition per serving estimated from the ingredients (unmatched ones listed) and preferences_flag if it goes against the household\'s diet, allergies or dislikes.',
   input: {
     name: { type: 'string', description: 'Recipe name (or a recipe id to update)' },
     cuisine: LIST('Cuisine(s)'),
@@ -480,7 +485,7 @@ const saveRecipe = defineTool({
     const rating = parseRating(args.rating);
     let rec = await getById(ctx, args.name);
     if (rec && rec.type !== 'recipe') rec = null;
-    const names = await recipeCatalog(ctx, ['name']);
+    const { recipes: names, prefs } = await recipesWithPrefs(ctx.store, { fields: ['name'] });
     if (!rec && !args.new_recipe) {
       const same = rankMatches(names, args.name).find((m) => m.level === 3)?.rec;
       if (same) rec = await ctx.store.get(DOMAIN, same.id);
@@ -495,9 +500,15 @@ const saveRecipe = defineTool({
     if (args.steps !== undefined) rec.steps = toList(args.steps, { sep: /\n/ }).map((s) => s.replace(/^\d+[.)]\s*/, ''));
     for (const k of ['time_min', 'servings', 'source_url', 'notes']) if (args[k] !== undefined && args[k] !== '') rec[k] = args[k];
     if (rating !== undefined) rec.history = [...(rec.history || []), { date: localDate(ctx), rating, via: 'add' }];
+    // Nutrition per serving is derived from the ingredients (food memory, then the USDA table).
+    if (args.ingredients !== undefined || args.servings !== undefined || (rec.ingredients?.length && rec.nutrition?.v !== NUTRITION_V)) rec = await withNutrition(ctx.store, rec);
     const lists = await onLists(ctx.store, [DOMAIN, rec.id], args.list);
     [rec] = await putWithPeople(ctx.store, DOMAIN, [prep(summarize(rec))], lists);
-    return clean({ recipe: recipeView(rec, { full: true }), created, added_to: addedTo(lists), similar_existing: similar.length ? similar : undefined });
+    const against = conflictText(conflicts(prefs, recipeTexts(rec)));
+    return clean({
+      recipe: recipeView(rec, { full: true }), created, added_to: addedTo(lists), similar_existing: similar.length ? similar : undefined,
+      preferences_flag: against ? `${against} (the household's preferences)` : undefined,
+    });
   },
 });
 
@@ -946,7 +957,7 @@ const GET_HISTORY = 10;
 const getTool = defineTool({
   name: 'food_get',
   description:
-    'Full details of one place, dish, recipe, visit or cooked meal by id or name. A recipe includes ingredients and steps (use for "how do I make my chili") and its last 5 cooks; ' +
+    'Full details of one place, dish, recipe, visit or cooked meal by id or name. A recipe includes ingredients and steps (use for "how do I make my chili"), estimated nutrition per serving, any clash with the household\'s preferences, and its last 5 cooks; ' +
     `a place includes its dishes (best first, up to ${GET_DISHES}, with dish_count) and last 5 visits; a dish includes its last ${GET_HISTORY} ratings (history_count says how many in all).`,
   input: { ...TARGET, kind: KIND3 },
   readOnly: true,
@@ -968,8 +979,9 @@ const getTool = defineTool({
       return clean({ dish: dishView(rec, place), history: h.slice(0, GET_HISTORY).map(clean), history_count: h.length > GET_HISTORY ? h.length : undefined });
     }
     if (rec.type === 'recipe') {
-      const cooks = await ctx.store.children(DOMAIN, rec.id, { type: 'cook', limit: 5 });
-      return clean({ recipe: recipeView(rec, { full: true }), recent_cooks: cooks.map((c) => cookView(c, rec)) });
+      const [cooks, prefs] = await Promise.all([ctx.store.children(DOMAIN, rec.id, { type: 'cook', limit: 5 }), getPrefs(ctx.store)]);
+      const against = conflictText(conflicts(prefs, recipeTexts(rec)));
+      return clean({ recipe: recipeView(rec, { full: true }), preferences_flag: against, recent_cooks: cooks.map((c) => cookView(c, rec)) });
     }
     if (rec.type === 'visit') return { visit: visitView(rec, rec.place_id ? await ctx.store.get(DOMAIN, rec.place_id) : null) };
     if (rec.type === 'cook') return { cooked: cookView(rec, rec.recipe_id ? await ctx.store.get(DOMAIN, rec.recipe_id) : null) };
@@ -992,14 +1004,44 @@ function logParents(rec) {
   return rec.type === 'visit' ? [rec.place_id, ...(rec.dishes || []).map((d) => d.dish_id)] : [rec.recipe_id];
 }
 
+/** food_update {preferences}: the household's diet, allergies and dislikes, one record (preferences.js). */
+async function setPreferences(args, ctx) {
+  if (ctx.grant) throw new ToolError('Only the owner can change food preferences.');
+  const others = Object.keys(args).filter((k) => k !== 'preferences' && args[k] !== undefined);
+  if (others.length) throw new ToolError(`Pass preferences alone, without ${others.join(', ')}: they belong to no place or recipe.`);
+  const input = args.preferences;
+  if (!input || typeof input !== 'object' || !['diet', 'allergies', 'dislikes'].some((k) => input[k] !== undefined)) {
+    throw new ToolError('preferences needs diet, allergies or dislikes, e.g. { allergies: ["peanuts"] } (mode "remove" takes them off).');
+  }
+  let next;
+  try {
+    next = changePrefs(prefsOf(await ctx.store.get(DOMAIN, PREFS_ID)), input);
+  } catch (err) {
+    throw new ToolError(err.message);
+  }
+  const p = prefsOf(await ctx.store.put(DOMAIN, { id: PREFS_ID, type: PREFS_TYPE, ...next }));
+  return { preferences: p ?? {}, message: p ? `Saved. ${prefsLine(p)} Allergies and the diet are hard rules in suggestions and plans; dislikes are avoided when there is a choice.` : 'No food preferences are set now.' };
+}
+
 const update = defineTool({
   name: 'food_update',
   description:
     'Correct or change a place, dish, recipe, visit or cooked meal: rename, fix area/cuisine/price/tags, change status (e.g. "Thai Basil closed", "I tried it" -> visited, "never again" -> avoid), fix a rating or date. ' +
     'Identify it by id (best) or name (+kind). For a place/dish/recipe: `new_name` renames (visits and cooks show the new name); `rating` corrects the most recent rating (use food_rate_dish/food_log_visit to record a new opinion over time). ' +
-    'For a visit: date/rating changes also update the place and dish stats; `with` replaces who was there. To change the dishes of a visit, remove it and log it again. Returns the updated record.',
+    'For a visit: date/rating changes also update the place and dish stats; `with` replaces who was there. To change the dishes of a visit, remove it and log it again. Returns the updated record. ' +
+    'preferences (alone, no id or name): the household\'s diet, allergies and dislikes ("I\'m allergic to peanuts", "Sam doesn\'t eat pork": "pork (Sam)"), used by food_recommend and meal planning.',
   input: {
     ...TARGET,
+    preferences: {
+      type: 'object',
+      properties: {
+        diet: LIST('e.g. vegetarian, vegan, pescatarian, gluten free, halal'),
+        allergies: LIST('Hard rule: e.g. peanuts, tree nuts, shellfish, dairy, gluten'),
+        dislikes: LIST('Soft: e.g. cilantro, olives'),
+        mode: { type: 'string', enum: ['add', 'remove', 'replace'], description: 'Default add' },
+      },
+      description: 'Change the household\'s food preferences; returns them all',
+    },
     new_name: { type: 'string', description: 'Rename to this' },
     new_area: { type: 'string', description: 'Set the place area (use instead of `area`, which identifies the place)' },
     city: { type: 'string' },
@@ -1030,6 +1072,7 @@ const update = defineTool({
     tweaks: { type: 'string' },
   },
   handler: async (args, ctx) => {
+    if (args.preferences !== undefined) return setPreferences(args, ctx);
     // id/name/kind/place/area identify the record; new_name/new_area change it.
     const changes = {};
     for (const [k, v] of Object.entries(args)) if (!TARGET_KEYS.has(k) && v !== undefined) changes[k] = v;
@@ -1074,6 +1117,7 @@ const update = defineTool({
       if (changes.steps !== undefined) next.steps = toList(changes.steps, { sep: /\n/ });
       if (changes.time_min !== undefined) next.time_min = changes.time_min;
       if (changes.servings !== undefined) next.servings = changes.servings;
+      if (rec.type === 'recipe' && (changes.ingredients !== undefined || changes.servings !== undefined)) next = await withNutrition(ctx.store, next);
       if (changes.rating !== undefined) next = correctLatest(next, 'rating', parseRating(changes.rating), today);
       const again = changes.would_order_again ?? changes.would_make_again;
       if (again !== undefined) next = correctLatest(next, 'again', again, today);
@@ -1256,7 +1300,7 @@ const recommend = defineTool({
     'Gather what Claude needs to suggest where to eat or what to cook ("where should we eat tonight?", "I\'m craving noodles", "something quick to cook", "date night spot downtown under $$$"). ' +
     'Returns the owner\'s taste profile (top cuisines weighted by rating, loved dishes, a short list of things to avoid), matching places (trusted favorites with their go-to dishes, and want-to-try wishlist), ' +
     'what they ate recently (to avoid repeats), matching recipes when cooking is an option, and `guidance`. YOU make the picks: give 3 options (a trusted favorite, something from their wishlist or an untried recipe, and a new idea from your own knowledge) with one-line reasons. ' +
-    'Hard filters: cuisine, area, price_max, time_available_min (recipes). Soft boosts: craving, occasion, with_whom.',
+    'Hard filters: cuisine, area, price_max, time_available_min (recipes), and the household\'s allergies and diet (food_update preferences). Soft boosts: craving, occasion, with_whom; dislikes lower a recipe.',
   input: {
     craving: { type: 'string', description: 'What they feel like, e.g. "noodles", "something spicy", "pho"' },
     cuisine: { type: 'string', description: 'Restrict to a cuisine, e.g. "thai"' },
@@ -1285,9 +1329,10 @@ const recommend = defineTool({
 
     // Reads are bounded by what each part of the answer needs (docs/DATA-MODEL.md, section 3): the
     // place and recipe catalogs, the newest or best few log rows, and text prefilters in SQL.
-    const [places, recipes, recentVisits, recentCooks, loved, low, skipped, cravingDishes, cuisineDishes, withVisits, occasionVisits] = await Promise.all([
+    // The household's preferences come with the recipe catalog (one query for both).
+    const [places, { recipes, prefs }, recentVisits, recentCooks, loved, low, skipped, cravingDishes, cuisineDishes, withVisits, occasionVisits] = await Promise.all([
       wantPlaces ? placeCatalog(ctx, PLACE_VIEW) : placeCatalog(ctx, PLACE_TASTE, { status: { ne: 'want_to_try' } }),
-      recipeCatalog(ctx, RECIPE_VIEW),
+      recipesWithPrefs(ctx.store, { fields: RECIPE_VIEW }),
       ctx.store.list(DOMAIN, { type: 'visit', since: recentSince, until: today, fields: ['place_id', 'place_name', 'dishes'], limit: 15 }),
       ctx.store.list(DOMAIN, { type: 'cook', since: recentSince, until: today, fields: ['recipe_id', 'recipe_name'], limit: 15 }),
       ctx.store.list(DOMAIN, { type: 'dish', where: { rating: { gte: 7 } }, order: { by: 'rating' }, fields: DISH_BRIEF, limit: 25 }),
@@ -1307,7 +1352,13 @@ const recommend = defineTool({
       ...recentCooks.map((c) => clean({ date: c.date, where: 'home', cooked: recipeById.get(c.recipe_id)?.name ?? c.recipe_name, cuisine: recipeById.get(c.recipe_id)?.cuisine })),
     ].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 15);
 
-    const out = { request: clean({ ...args, mode }), taste_profile: tasteProfile({ places, recipes, loved, bad, placeById }), recently_eaten: recently };
+    // Allergies and the diet rule recipes and dishes out; dislikes only lower them.
+    const flagOf = new Map(recipes.map((r) => [r.id, conflicts(prefs, recipeTexts(r))]));
+    const ruledOut = new Set(recipes.filter((r) => isHard(flagOf.get(r.id))).map((r) => r.name));
+    const dishOk = (d) => !isHard(conflicts(prefs, [d.name]));
+    const out = { request: clean({ ...args, mode }), preferences: prefsLine(prefs), taste_profile: tasteProfile({ places, recipes, loved: loved.filter(dishOk), bad, placeById }), recently_eaten: recently };
+    if (ruledOut.size && out.taste_profile.loved_recipes) out.taste_profile.loved_recipes = out.taste_profile.loved_recipes.filter((r) => !ruledOut.has(r.name));
+    let dishesLeftOut = 0;
 
     if (wantPlaces) {
       const group = (recs, value) => {
@@ -1345,7 +1396,10 @@ const recommend = defineTool({
       // Go-to and skip dishes only for the places shown.
       const dishMap = await dishesByPlace(ctx, favs.map((c) => c.p.id));
       const view = ({ p, matches, recent }) => {
-        const { goTo, skip } = goToDishes(dishMap.get(p.id) || []);
+        const all = dishMap.get(p.id) || [];
+        const fit = prefs ? all.filter(dishOk) : all;
+        dishesLeftOut += all.length - fit.length;
+        const { goTo, skip } = goToDishes(fit);
         return clean({
           id: p.id, name: p.name, area: p.area, cuisine: p.cuisine, price: p.price, rating: p.rating, visits: p.visit_count,
           days_since: p.last_visited ? daysBetween(p.last_visited, today) : undefined,
@@ -1377,6 +1431,8 @@ const recommend = defineTool({
       const cands = [];
       for (const r of recipes) {
         if (r.would_make_again === false || r.rating <= 4) continue;
+        const flag = flagOf.get(r.id);
+        if (isHard(flag)) continue;
         if (args.cuisine && !termMatches(args.cuisine, [r.cuisine, r.tags, r.name])) continue;
         if (args.time_available_min && r.time_min && r.time_min > args.time_available_min) continue;
         const matches = [];
@@ -1394,7 +1450,7 @@ const recommend = defineTool({
         cands.push({
           r,
           score: (r.times_cooked ? favScore(r.rating ?? 6, r.times_cooked) : 0) + 3 * crave + (occ ? 1 : 0) - (recent ? 3 : 0)
-            + Math.min(onSale.length, 3) * 0.5 + Math.min(shares.length, 3) * 0.4 + Math.min(useUp.length, 2) * 0.8,
+            + Math.min(onSale.length, 3) * 0.5 + Math.min(shares.length, 3) * 0.4 + Math.min(useUp.length, 2) * 0.8 - (flag?.dislike ? 2 : 0),
           view: clean({
             id: r.id, name: r.name, cuisine: r.cuisine, time_min: r.time_min, rating: r.rating, cooked: r.times_cooked || undefined,
             days_since: r.last_cooked ? daysBetween(r.last_cooked, today) : undefined,
@@ -1403,6 +1459,7 @@ const recommend = defineTool({
             shares_with_this_week: shares.slice(0, 4),
             uses_soon: useUp.slice(0, 3),
             planned_this_week: plannedIds.has(r.id) || undefined,
+            dislikes: flag?.dislike,
           }),
         });
       }
@@ -1410,7 +1467,7 @@ const recommend = defineTool({
         favorites: cands.filter((c) => c.r.times_cooked > 0).sort((a, b) => b.score - a.score).slice(0, limit).map((c) => c.view),
         untried: cands.filter((c) => !c.r.times_cooked).sort((a, b) => b.score - a.score).slice(0, limit).map((c) => c.view),
       };
-      const fromMeals = await eatenWithoutRecipe(ctx, today, recipes, Math.min(limit, 3));
+      const fromMeals = (await eatenWithoutRecipe(ctx, today, recipes, Math.min(limit, 3))).filter(dishOk);
       if (fromMeals.length) out.recipes.from_meals = fromMeals;
     }
 
@@ -1425,15 +1482,23 @@ const recommend = defineTool({
           ? '(1) a trusted favorite place (name the go-to dish and their rating), (2) a wishlist place, (3) a new place or dish idea from your own knowledge that fits their taste (say it is not from their history; do not invent specific restaurant details you are unsure of).'
           : '(1) a trusted favorite (place with its go-to dish, or a top recipe), (2) something new to them from their wishlist or untried recipes, (3) a fresh idea from your own knowledge that fits their taste (say it is not from their history).',
       out.recipes && [...out.recipes.favorites, ...out.recipes.untried].some((c) => c.on_sale || c.shares_with_this_week)
-        ? 'For cooking picks, say which ingredients are on sale (on_sale, with the store) and which are shared with meals already planned or on the grocery list (shares_with_this_week), since one shop can cover several meals.'
+        ? 'For cooking picks, name the ingredients on sale (with the store) and those shared with this week\'s plan or grocery list (shares_with_this_week): one shop covers several meals.'
         : '',
       out.recipes && [...out.recipes.favorites, ...out.recipes.untried].some((c) => c.uses_soon) ? 'uses_soon: pantry items near their use-by day that a recipe uses; favour such a pick and say so.' : '',
       out.recipes?.from_meals ? 'recipes.from_meals are dishes they often eat with no saved recipe: one can be a pick, and offer to save it with food_save_recipe.' : '',
-      'Skip anything in taste_profile.avoid, and avoid repeating recently_eaten (items flagged recent) unless they asked for it. Use food_get with an id for a recipe\'s ingredients or a place\'s full menu.',
+      'Skip taste_profile.avoid; do not repeat recently_eaten (flagged recent) unless asked. food_get {id} gives a recipe\'s ingredients or a place\'s menu.',
+      prefs
+        ? [
+          prefs.allergies || prefs.diet
+            ? `Never pick against the preferences' allergies or diet${ruledOut.size || dishesLeftOut ? ` (${[ruledOut.size && plural(ruledOut.size, 'recipe'), dishesLeftOut && plural(dishesLeftOut, 'dish', 'dishes')].filter(Boolean).join(', ')} left out)` : ''}${mode === 'cook' ? '' : '; at restaurants, say to check allergens'}.`
+            : '',
+          prefs.dislikes ? 'Lean away from dislikes.' : '',
+        ].filter(Boolean).join(' ')
+        : '',
       args.craving && !cravingFound ? `Nothing in their history matched the craving "${args.craving}": lean on your own knowledge for it.` : '',
       !haveHistory ? 'They have little food history yet: rely on your own knowledge and ask one quick question about preferences.' : '',
       out.places && !n(out.places.favorites) && !n(out.places.wishlist) && haveHistory ? 'No saved places fit the filters.' : '',
-      'If they choose one, offer to log it afterwards with food_log_visit or food_log_cooked.',
+      'Once they choose, offer to log it (food_log_visit or food_log_cooked).',
     ].filter(Boolean).join(' ');
     return out;
   },
@@ -1499,6 +1564,7 @@ export default {
     peopleBackfill('food-visit-people', DOMAIN, 'visit', [{ field: 'companions', rel: 'with' }]),
     peopleBackfill('food-cook-people', DOMAIN, 'cook', [{ field: 'companions', rel: 'with' }]),
     peopleBackfill('food-place-people', DOMAIN, 'place', [{ field: 'recommended_by', rel: 'recommended_by' }]),
+    recipeNutritionBackfill, // phase 8: nutrition per serving from the ingredients, after food-recipe-keys
   ],
   timeline: timelineEntries,
   recap, // a month or year in review (recap.js)

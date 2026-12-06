@@ -35,6 +35,10 @@ Recommendations
 - "Date night with Sam, somewhere we haven't been in a while."
 - "Something I can cook in 30 minutes."
 
+Preferences
+- "We're vegetarian, and Sam is allergic to peanuts." / "Add sesame to our allergies." / "We don't like cilantro."
+- "How many calories are in a serving of my chili?"
+
 ## How it works
 
 - **Ratings are 0-10.** Claude converts other scales (4/5 stars = 8). `"8/10"` is accepted.
@@ -52,6 +56,8 @@ Recommendations
 - **People.** `with` on `food_log_visit`, `food_log_cooked` and `food_update` (an edit replaces who was there), and `recommended_by` on `food_add_place`, take names. Each is matched to a person in the hub, ignoring case and accents ("zoe" = "Zoë", "my mom" = "Mom"), or added as a new one, and linked to the visit, cook or place; the answer lists `new_people`. Visits and cooks still store the names in `companions` (the older argument name still works). `food_recommend` with `with_whom` reads these links. Recommenders that are not people ("TikTok", "Eater list") are kept as text only. Older records are linked by the `food-visit-people`, `food-cook-people` and `food-place-people` backfills.
 - **Trips, lists and goals.** `trip` on `food_log_visit` and `food_log_cooked` puts the meal on a trip or occasion by name ("dinner in Tokyo", "the cake for Mom's 60th"); a new name starts one. `list` on `food_add_place` and `food_save_recipe` puts the place or recipe on lists ("date night", "holiday menu"). The answer says what it was `added_to`. `hub_lists` shows and edits them. `food_history` reports cooking and eating-out goals (`hub_goals`, e.g. "cook 3 times a week") with their pace.
 - **Food memory.** What you eat is also remembered for calories: `food` records (one per food; a restaurant dish gets its own), kept by `fitness_log_meal` (see docs/fitness.md). Dishes you keep eating at home without a saved recipe show up in `food_recommend` (cook) as `recipes.from_meals`, with an offer to save them.
+- **Diet, allergies and dislikes.** One small record for the household, set with `food_update {preferences: {diet, allergies, dislikes, mode}}` (`mode` add, remove or replace; only the owner). Allergies and diets are matched by food group, not by letters: "peanuts" catches satay and peanut butter, "shellfish" catches shrimp, "dairy" skips coconut milk, "tree nuts" skips nutmeg. `food_recommend` leaves out recipes and loved dishes that hit an allergy or the diet (and says how many), and only leans away from dislikes; at restaurants Claude tells you to check allergens with the staff. Saving or opening a recipe, planning it, and swap ideas say when one clashes. The meal plan, deals and pages use the same record.
+- **Nutrition per serving.** Saving a recipe, or changing its ingredients or servings, estimates calories and macros per serving from the ingredients (the food memory first, then the bundled USDA table); `food_get` shows it with the ingredients it could not count. It is always an estimate. `fitness_log_meal {recipe}` uses it when you have not logged that dish with your own numbers. Older recipes get it from the `food-recipe-nutrition` backfill.
 - **Dates** default to today in your time zone (`TIMEZONE`). "today" and "yesterday" are accepted.
 - **Quick add.** `/food/intake` lists about 80 US chains by kind plus rows for your own spots. Been (recently or a while ago, tagged `been before hub`), want to try, a rating and your usual order are saved as `food_add_place` and `food_rate_dish` would (the usual order is a dish with `would_order_again`), in one write. No visit is invented.
 - **Not restaurants.** Parks, hikes, museums, venues and cities are in [places](places.md).
@@ -63,13 +69,13 @@ Recommendations
 | `food_log_visit` | Log a meal at a place (dine-in, takeout or delivery) with dishes, ratings and would-order-again. Creates or dedupes the place and its dishes, and updates the stats. |
 | `food_add_place` | Add or update a place, including want-to-try wishlist entries, status, tags, price level and who recommended it. |
 | `food_rate_dish` | Rate or re-rate one dish without logging a visit. Use place `"home"` for home food that isn't a saved recipe. |
-| `food_save_recipe` | Save or update a recipe: ingredients, steps, time, servings, tags and source URL. |
+| `food_save_recipe` | Save or update a recipe: ingredients, steps, time, servings, tags and source URL. Estimates nutrition per serving, and says if it clashes with the preferences. |
 | `food_log_cooked` | Log cooking a recipe at home, with a rating and tweaks. Creates a minimal recipe if it's new. |
 | `food_search` | Text plus filters (kind, cuisine, area, status, min_rating, would_order_again, tags, place) and a date range. Text ignores case and accents ("bun bo hue" finds "Bún Bò Huế", "phở" finds "Pho Tai"). |
 | `food_favorites` | Your top places, dishes and recipes, optionally by cuisine or area. With `place`, it answers "what do I usually get there?" |
 | `food_history` | Visits and home-cooked meals in a period: a summary first (counts, spend, top places and recipes), then the latest entries as short rows (`limit`, default 30, up to 500; `more` says how many were left out). Defaults to the last 30 days. |
 | `food_get` | Full details of one record: a recipe's steps and last cooks, a place's dishes (top 30, with `dish_count`) and recent visits, a dish's last 10 ratings (with `history_count`). |
-| `food_update` | Rename, or fix the area, cuisine, price, tags, status, a rating, or a visit's date. A rename writes one record; visits and dishes show the new name from then on. |
+| `food_update` | Rename, or fix the area, cuisine, price, tags, status, a rating, or a visit's date. A rename writes one record; visits and dishes show the new name from then on. With `preferences` alone, sets the household's diet, allergies and dislikes. |
 | `food_remove` | Delete a record. A place with history, or a recipe with cook logs, needs `cascade: true`. |
 | `food_recommend` | Gathers your taste profile, matching favorites with their go-to dishes ("Khao Soi 9"), your wishlist, recent meals (to avoid repeats) and matching recipes, with what is on sale and what shares ingredients with this week's plan, plus up to 3 dishes you often eat at home with no saved recipe (`from_meals`). Short lists (`limit`, default 5). Claude then makes 3 picks with reasons. |
 
