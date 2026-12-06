@@ -105,8 +105,33 @@ ${full.notes ? `<p class="muted">${esc(full.notes)}</p>` : ''}
 ${full.last_tweaks ? `<p class="muted">Last time: ${esc(full.last_tweaks)}</p>` : ''}${source}
 <form class="inline" method="post" style="margin-top:.75rem">${hidden({ action: 'cooked', recipe: r.id, back })}<input type="date" name="date" value="${today}" aria-label="Date cooked" class="small">${ratingSelect('rating', undefined, 'Rate', `Rate ${r.name}`)}<button>Cooked it</button></form>
 <form class="inline" method="post" style="margin-top:.5rem">${hidden({ action: 'plan_add', recipe: r.id, back })}<input type="date" name="date" value="${today}" aria-label="Plan for" class="small">${mealSelect()}<button>Plan it</button></form>
+${recipeEdit(r, full, back)}
 </details></li>`;
 }
+
+/** Edit and delete for one recipe, folded away under the card. */
+function recipeEdit(r, full, back) {
+  const id = (f) => `e-${f}-${esc(r.id)}`;
+  const cooked = full.times_cooked || 0;
+  const warning = cooked ? ` and its ${plural(cooked, 'cook log')}` : '';
+  return `<details class="more" style="margin-top:.75rem"><summary>Edit or delete<span class="sr"> ${esc(r.name)}</span></summary>
+<form method="post" class="grid">${hidden({ action: 'recipe_edit', id: r.id, back })}
+  <div class="wide"><label for="${id('name')}">Name</label><input id="${id('name')}" name="name" value="${esc(r.name)}" required maxlength="120"></div>
+  <div class="wide"><label for="${id('ing')}">Ingredients, one per line with amounts</label><textarea id="${id('ing')}" name="ingredients">${esc((full.ingredients || []).join('\n'))}</textarea></div>
+  <div class="wide"><label for="${id('steps')}">Steps, one per line</label><textarea id="${id('steps')}" name="steps">${esc((full.steps || []).join('\n'))}</textarea></div>
+  <div><label for="${id('time')}">Total minutes</label><input id="${id('time')}" name="time_min" type="number" min="1" max="2000" inputmode="numeric" value="${esc(full.time_min ?? '')}"></div>
+  <div><label for="${id('serv')}">Servings</label><input id="${id('serv')}" name="servings" type="number" min="1" max="100" inputmode="numeric" value="${esc(full.servings ?? '')}"></div>
+  <div><label for="${id('cuisine')}">Cuisine</label><input id="${id('cuisine')}" name="cuisine" maxlength="60" value="${esc((full.cuisine || []).join(', '))}"></div>
+  <div><label for="${id('tags')}">Tags</label><input id="${id('tags')}" name="tags" maxlength="120" value="${esc((full.tags || []).join(', '))}"></div>
+  <div class="wide"><label for="${id('notes')}">Notes</label><textarea id="${id('notes')}" name="notes">${esc(full.notes || '')}</textarea></div>
+  <div class="wide"><button class="primary">Save changes</button></div>
+</form>
+${act('recipe_remove', { id: r.id, back }, 'Delete recipe', { cls: 'ghost', label: `Delete ${r.name}`, confirm: `Delete ${r.name}${warning}? This cannot be undone.` })}
+</details>`;
+}
+
+/** Comma-separated text as a list ("" -> [] so a cleared field clears). */
+const listOf = (s) => String(s || '').split(',').map((x) => x.trim()).filter(Boolean);
 
 function recipesSection(recipes, cooks, today, back) {
   const sorted = [...recipes].sort((a, b) => (b.times_cooked || 0) - (a.times_cooked || 0) || (b.rating ?? -1) - (a.rating ?? -1) || a.name.localeCompare(b.name));
@@ -285,6 +310,29 @@ ${COPY_SCRIPT}`;
         name: text(form, 'name'), ingredients: text(form, 'ingredients'), steps: text(form, 'steps'), time_min: num(form, 'time_min'),
         servings: num(form, 'servings'), cuisine: text(form, 'cuisine'), tags: text(form, 'tags'),
       });
+      return 'recipes';
+    },
+    async recipe_edit(form, ctx) {
+      const lines = (k) => text(form, k).split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      const id = text(form, 'id');
+      const current = await ctx.store.get('food', id);
+      if (!current || current.type !== 'recipe') return { flash: 'That recipe no longer exists.' };
+      const name = text(form, 'name');
+      await call(ctx, 'food_update', {
+        id,
+        new_name: name && name !== current.name ? name : undefined,
+        ingredients: lines('ingredients'),
+        steps: lines('steps'),
+        time_min: num(form, 'time_min'),
+        servings: num(form, 'servings'),
+        cuisine: listOf(text(form, 'cuisine')),
+        tags: listOf(text(form, 'tags')),
+        notes: text(form, 'notes'),
+      });
+      return 'recipes';
+    },
+    async recipe_remove(form, ctx) {
+      await call(ctx, 'food_remove', { id: text(form, 'id'), cascade: true });
       return 'recipes';
     },
     async request_resolve(form, ctx) {

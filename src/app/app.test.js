@@ -136,6 +136,46 @@ test('kitchen: recipe, plan, grocery list, pantry, cooked', async () => {
   assert.equal(res.headers.get('Location'), '/kitchen#groceries');
 });
 
+test('kitchen: edit a recipe (rename, ingredients, clear fields) and delete it with its cook logs', async () => {
+  const e = env();
+  const { cookie } = await signIn(e);
+  await post(e, '/kitchen', { action: 'recipe_add', name: 'Chili', ingredients: '2 lb ground beef\n1 onion', time_min: '75', cuisine: 'american', tags: 'one pot, meal prep' }, cookie);
+  let html = await (await get(e, '/kitchen', cookie)).text();
+  const id = /name="action" value="recipe_edit"><input type="hidden" name="id" value="([^"]+)"/.exec(html)[1];
+  assert.ok(html.includes('>2 lb ground beef\n1 onion</textarea>'), 'the form starts with what is saved');
+  assert.ok(html.includes('value="one pot, meal prep"'));
+
+  let res = await post(e, '/kitchen', {
+    action: 'recipe_edit', id, name: 'Beef chili', ingredients: '2 lb ground beef\n1 onion\n2 cans kidney beans', steps: 'Brown the beef\nSimmer 1 hour',
+    time_min: '90', servings: '6', cuisine: 'tex-mex', tags: '', notes: 'Better the next day',
+  }, cookie);
+  assert.equal(res.headers.get('Location'), '/kitchen#recipes');
+  const r = await e.DB.prepare("SELECT data FROM records WHERE domain = 'food' AND id = ?").bind(id).first();
+  const saved = JSON.parse(r.data);
+  assert.equal(saved.name, 'Beef chili');
+  assert.deepEqual(saved.ingredients, ['2 lb ground beef', '1 onion', '2 cans kidney beans']);
+  assert.deepEqual(saved.steps, ['Brown the beef', 'Simmer 1 hour']);
+  assert.equal(saved.time_min, 90);
+  assert.equal(saved.servings, 6);
+  assert.deepEqual(saved.cuisine, ['tex-mex']);
+  assert.deepEqual(saved.tags || [], [], 'an emptied field clears');
+  assert.equal(saved.notes, 'Better the next day');
+  assert.ok(saved.keys.some((k) => /bean/.test(k)), 'grocery keys follow the new ingredients');
+
+  // Delete, with its cook logs.
+  await post(e, '/kitchen', { action: 'cooked', recipe: id, rating: '8' }, cookie);
+  html = await (await get(e, '/kitchen', cookie)).text();
+  assert.match(html, /Delete Beef chili and its 1 cook log\? This cannot be undone\./);
+  res = await post(e, '/kitchen', { action: 'recipe_remove', id }, cookie);
+  assert.equal(res.headers.get('Location'), '/kitchen#recipes');
+  const left = await e.DB.prepare("SELECT COUNT(*) n FROM records WHERE domain = 'food' AND type IN ('recipe', 'cook')").first();
+  assert.equal(left.n, 0);
+
+  // Editing a recipe that is gone says so instead of failing.
+  res = await post(e, '/kitchen', { action: 'recipe_edit', id, name: 'Ghost' }, cookie);
+  assert.match(await res.text(), /no longer exists/);
+});
+
 test('sharing: a private link shows the plan and list, takes requests, and can be revoked', async () => {
   const e = env();
   const { cookie } = await signIn(e);
