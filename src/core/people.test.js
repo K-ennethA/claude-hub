@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { testContext } from '../testing/sqlite-d1.js';
 import { runBackfills } from './backfill.js';
 import {
-  personKey, isPersonName, splitNames, matchPerson, resolvePeople, findPerson, withPeople, recommendedBy,
+  personKey, parseName, isPersonName, splitNames, matchPerson, resolvePeople, findPerson, withPeople, recommendedBy,
   putWithPeople, recordsWith, peopleBackfill, newPeople, PEOPLE,
 } from './people.js';
 
@@ -36,6 +36,34 @@ test('matching: id, name, alias, a unique first name; several first names are a 
   assert.deepEqual(matchPerson(people, 'Alex').candidates.map((p) => p.id), ['pe_alex-kim', 'pe_alex-ray']);
   assert.deepEqual(matchPerson(people, 'Sam Smith'), {});
   assert.deepEqual(matchPerson(people, '  '), {});
+});
+
+test('roles: "my sister" is Sister (family); "my friend Sam" is Sam (friend), found again as "my friend"', async () => {
+  assert.deepEqual(parseName('my sister'), { name: 'Sister', relation: 'family', role: 'sister' });
+  assert.deepEqual(parseName('our roommate'), { name: 'Roommate', relation: 'household', role: 'roommate' });
+  assert.deepEqual(parseName('my friend Sam'), { name: 'Sam', relation: 'friend', role: 'friend' });
+  assert.deepEqual(parseName('My best friend Jo'), { name: 'Jo', relation: 'friend', role: 'best friend' });
+  assert.deepEqual(parseName('my sister-in-law Ana'), { name: 'Ana', relation: 'family', role: 'sister in law' });
+  assert.deepEqual(parseName('my coworker'), { name: 'Coworker', relation: 'coworker', role: 'coworker' });
+  assert.deepEqual(parseName('Sam'), { name: 'Sam' });
+  assert.deepEqual(parseName('Samantha'), { name: 'Samantha' }, 'a role is a whole word');
+  assert.deepEqual(parseName('the kids'), { name: 'The kids', relation: 'family', role: 'kids' });
+  assert.deepEqual(parseName('The Smiths'), { name: 'The Smiths' }, 'only "my"/"our" are dropped from names');
+
+  const ctx = testContext();
+  const { store } = ctx;
+  const r = await resolvePeople(store, ['my sister', 'my friend Sam']);
+  assert.deepEqual(r.created, ['Sister', 'Sam']);
+  assert.deepEqual(r.put.map(({ id, name, relation, aliases }) => ({ id, name, relation, aliases })), [
+    { id: 'pe_sister', name: 'Sister', relation: 'family', aliases: [] },
+    { id: 'pe_sam', name: 'Sam', relation: 'friend', aliases: ['friend'] },
+  ]);
+  await store.putMany(PEOPLE, r.put);
+  const again = await resolvePeople(store, ['Sister', 'my sister', 'my friend', 'my friend Sam', 'sam']);
+  assert.deepEqual(again.created, []);
+  assert.deepEqual(again.people.map((p) => p.id), ['pe_sister', 'pe_sam']);
+  await store.put(PEOPLE, { id: 'pe_sam-lee', type: 'person', name: 'Sam Lee', aliases: [] });
+  assert.equal(matchPerson(await store.list(PEOPLE, { type: 'person', all: true }), 'my coworker Sam Lee').person.id, 'pe_sam-lee');
 });
 
 test('resolvePeople: matches, creates new people once, skips non-people, asks on ambiguity', async () => {
@@ -117,13 +145,13 @@ test('peopleBackfill: old name fields become people and links, in steps, safe to
   assert.deepEqual(r.errors, []);
 
   const people = await store.list(PEOPLE, { type: 'person', all: true });
-  assert.deepEqual(people.map((p) => p.name).sort(), ['Sam', 'Zoë', 'my mom']);
+  assert.deepEqual(people.map((p) => p.name).sort(), ['Mom', 'Sam', 'Zoë']);
   const counts = await store.linkCounts(PEOPLE, { by: ['id', 'rel'] });
   const count = (name, rel) => counts.find((c) => c.id === people.find((p) => p.name === name).id && c.rel === rel)?.count;
   assert.equal(count('Sam', 'with'), 150);
   assert.equal(count('Zoë', 'with'), 150);
-  assert.equal(count('my mom', 'with'), 150);
-  assert.equal(count('my mom', 'recommended_by'), 1);
+  assert.equal(count('Mom', 'with'), 150);
+  assert.equal(count('Mom', 'recommended_by'), 1);
 
   // Again, from scratch: nothing new.
   await store.db.prepare("DELETE FROM hub_settings WHERE key LIKE 'backfill:test-%'").run();

@@ -433,7 +433,8 @@ Each phase is shippable on its own and leaves every hub working.
 - People are `person` records in a `people` domain (`src/core/people.js`). Names match ignoring
   case, accents, punctuation and a leading "the"/"my", by alias, or by a unique first name; an
   ambiguous first name is a question, a new name a new person. Recommenders that are sources
-  ("TikTok", "Eater list") are not made into people.
+  ("TikTok", "Eater list") are not made into people. A role is not a name: "my sister" becomes
+  Sister (relation family), and "my friend Sam" becomes Sam (relation friend, alias "friend").
 - Tools take people by name: `with` on `food_log_visit`, `food_log_cooked`, `food_update`,
   `media_log_watch` and `fitness_log_workout`; `recommended_by` linked on titles, places and
   books. Answers list `new_people`. The old fields (`companions`, `with_whom`,

@@ -94,7 +94,8 @@ deletes the link.
 | `await store.timeline({ kinds: [[domain, type]], since, until, fields, limit })` / `timelineTotals(...)` | Records of chosen types of every domain in a date range, newest first / counted. |
 
 **People** are `person` records in the `people` domain: `{ name, aliases, relation?, notes? }`.
-Use `src/core/people.js`, never your own matching:
+Use `src/core/people.js`, never your own matching. It also turns roles into people sensibly:
+"my sister" is Sister (relation family), "my friend Sam" is Sam (relation friend):
 - A logging tool that knows who was there takes `with` (`withInput('they ate with')` for the
   schema): a list of names or a string like "Sam and Alex". In the handler,
   `const w = await withPeople(ctx.store, [domain, rec.id], args.with)` (pass `{ replace: true }`

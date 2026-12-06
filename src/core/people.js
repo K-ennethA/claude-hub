@@ -6,7 +6,8 @@
 // them on the server (src/core/links.js): `with` for things done together, `recommended_by`
 // for suggestions, `shared_with` for share links. Names match case- and accent-insensitively
 // ("zoe" is "Zoë"), by alias, or by a unique first name ("Sam" is "Sam Lee"); new names become
-// new people. People are a catalog (dozens, not thousands), so matching loads them whole.
+// new people, with a role taken as the relation ("my sister" is Sister, family; see parseName).
+// People are a catalog (dozens, not thousands), so matching loads them whole.
 //
 // During the move from JSON to links (docs/DATA-MODEL.md, section 5) tools still write the old
 // field too (companions, with_whom, recommended_by), with the matched people's names.
@@ -30,6 +31,45 @@ export function personKey(name) {
 
 // Recommenders that are not people: "TikTok", "Eater list", "NYT review", "book club".
 const NOT_A_PERSON = /\b(list|lists|review|reviews|tiktok|instagram|insta|youtube|reddit|podcast|article|blog|newsletter|magazine|trailer|nyt|eater|yelp|google|maps|website|site|app|times|guide|award|awards|ad|ads|club|algorithm|netflix|hulu)\b/i;
+
+// Words for who someone is to the owner. "my sister" is a person named "Sister" (relation
+// family) rather than one named "my sister"; "my friend Sam" is "Sam" (friend), who "my friend"
+// then also finds. Longest first, so "best friend" wins over "friend".
+const ROLES = Object.entries({
+  household: ['wife', 'husband', 'spouse', 'partner', 'girlfriend', 'boyfriend', 'fiance', 'fiancee', 'roommate', 'housemate', 'flatmate'],
+  family: [
+    'mom', 'mother', 'mum', 'dad', 'father', 'parents', 'sister', 'brother', 'sibling', 'siblings', 'son', 'daughter', 'kid', 'kids',
+    'children', 'baby', 'grandma', 'grandmother', 'grandpa', 'grandfather', 'grandparents', 'aunt', 'uncle', 'cousin', 'cousins',
+    'niece', 'nephew', 'in laws', 'mother in law', 'father in law', 'sister in law', 'brother in law', 'stepmom', 'stepdad', 'family',
+  ],
+  friend: ['friend', 'friends', 'best friend', 'bff', 'buddy', 'neighbor', 'neighbour'],
+  coworker: ['coworker', 'co worker', 'coworkers', 'colleague', 'colleagues', 'boss', 'manager', 'teammate', 'team'],
+})
+  .flatMap(([relation, words]) => words.map((w) => [w, relation]))
+  .sort((a, b) => b[0].length - a[0].length);
+
+const capitalize = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+
+/**
+ * How a new name should be stored: { name, relation?, role? }. "my sister" -> { name: "Sister",
+ * relation: "family", role: "sister" }; "my friend Sam" -> { name: "Sam", relation: "friend",
+ * role: "friend" }; "Sam" -> { name: "Sam" }.
+ */
+export function parseName(raw) {
+  const s = String(raw ?? '').trim().replace(/\s+/g, ' ').replace(/^(?:my|our)\s+/i, '');
+  const key = personKey(s).replace(/-/g, ' ');
+  for (const [role, relation] of ROLES) {
+    if (key === role) return { name: capitalize(s), relation, role };
+    if (key.startsWith(`${role} `)) {
+      const words = s.split(' ');
+      const rest = words.slice(role.split(' ').length).join(' ').trim();
+      // "my sister-in-law Ana": the role may be one hyphenated word in the original
+      const name = rest || words.slice(1).join(' ');
+      if (name) return { name, relation, role };
+    }
+  }
+  return { name: s };
+}
 
 /** Whether a name is plausibly a person (or a group of people, like "the kids"). */
 export function isPersonName(name) {
@@ -67,8 +107,16 @@ export function matchPerson(people, name) {
   if (byId) return { person: byId };
   const key = personKey(raw);
   if (!key) return {};
-  const exact = people.filter((p) => personKey(p.name) === key || (p.aliases || []).some((a) => personKey(a) === key));
+  const named = (k) => people.filter((p) => personKey(p.name) === k || (p.aliases || []).some((a) => personKey(a) === k));
+  const exact = named(key);
   if (exact.length) return { person: exact[0] };
+  // "my friend Sam" is Sam
+  const parsed = personKey(parseName(raw).name);
+  if (parsed && parsed !== key) {
+    const byName = named(parsed);
+    if (byName.length) return { person: byName[0] };
+    return matchPerson(people, parseName(raw).name);
+  }
   if (!key.includes(' ')) {
     const first = people.filter((p) => personKey(p.name).split(' ')[0] === key);
     if (first.length === 1) return { person: first[0] };
@@ -77,11 +125,16 @@ export function matchPerson(people, name) {
   return {};
 }
 
-/** A new person record. Ids come from the name, so two writers creating the same person at once agree. */
-function newPerson(name, people) {
+/**
+ * A new person record. Ids come from the name, so two writers creating the same person at once
+ * agree. "my friend Sam" becomes Sam (friend) with the alias "friend", so "my friend" finds them.
+ */
+function newPerson(raw, people) {
+  const { name, relation, role } = parseName(raw);
   const slug = personKey(name).replace(/ /g, '-').slice(0, 40);
   const id = slug && !people.some((p) => p.id === `pe_${slug}`) ? `pe_${slug}` : newId('pe_');
-  return { id, type: 'person', name: String(name).trim().replace(/\s+/g, ' '), aliases: [] };
+  const aliases = role && personKey(role) !== personKey(name) ? [role] : [];
+  return { id, type: 'person', name, aliases, ...(relation ? { relation } : {}) };
 }
 
 /**
