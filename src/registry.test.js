@@ -10,7 +10,7 @@ test('server instructions carry the skill essentials and stay short', () => {
     assert.ok(text.includes(phrase), `instructions should mention "${phrase}"`);
   }
   // Every tool the instructions name must exist.
-  for (const [name] of text.matchAll(/\b(?:fitness|media|books|food|kitchen|sessions|hub)_[a-z_]+\b/g)) {
+  for (const [name] of text.matchAll(/\b(?:fitness|media|books|food|places|kitchen|sessions|hub)_[a-z_]+\b/g)) {
     assert.ok(TOOLS.has(name), `instructions mention ${name}, which is not a tool`);
   }
 });

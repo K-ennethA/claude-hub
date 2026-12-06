@@ -74,7 +74,7 @@ A log record that belongs to a catalog record (a watch of a title, a visit to a 
 
 **Filters** (`where`) run in SQL on any field: `{ status: 'wishlist' }`, `{ rating: { gte: 8 } }`, `{ status: { in: ['a', 'b'] } }`, `{ genres: { has: 'comedy' } }`, `{ name: { eqi: 'dune' } }`, `{ rating: null }` (missing), `{ parent: { exists: true } }`. `order: { by: 'rating' }` sorts by a field, newest first otherwise. Work done in SQL does not count toward the Worker's 10 ms of CPU, so filter, sort and total there; keep fuzzy matching and scoring of short lists in code. `search(records, { query, fields, filters, since, until, limit, sort })` from `src/core/search.js` ranks loaded records.
 
-**Text matching** ignores case and accents everywhere: use `fold(text)` (or `foldIncludes(text, part)`) from `src/core/search.js` when comparing text in code, never `toLowerCase()`, so code agrees with `find`. For `find` to match accented text, `put` keeps folded words inside the record (as `_f`; reads never return it). A domain that uses `find` exports `foldBackfill('<domain>-search-fold', domain)` from `src/core/backfill.js` so records saved before get them.
+**Text matching** ignores case and accents everywhere: use `fold(text)` (or `foldIncludes(text, part)`) from `src/core/search.js` when comparing text in code, never `toLowerCase()`, so code agrees with `find`. To look up a catalog record by a spoken name (typos, partial names, the same name in another area), reuse `rankMatches`, `pickMatch` and `nameKey` from `src/domains/food/lib.js`, as food and places do. For `find` to match accented text, `put` keeps folded words inside the record (as `_f`; reads never return it). A domain that uses `find` exports `foldBackfill('<domain>-search-fold', domain)` from `src/core/backfill.js` so records saved before get them.
 
 **Data backfills.** When a change needs existing data moved or derived (setting `parent`, rebuilding totals), export it from your domain as `backfills: [...]` on the default export. Use `parentBackfill(name, domain, type, field)` from `src/core/backfill.js` for parents. Steps run in the background a few at a time, resume from a cursor, write at most about 200 records, and must be safe to run twice. The test history runs every backfill, so the budget test checks them.
 
@@ -127,7 +127,8 @@ with ids `li_`, `tr_`, `oc_` plus the name as a slug. What is on one is links, n
 - A tool that adds a catalog record (a title, book, place, recipe) takes `list: listInput()` and uses
   `onLists(ctx.store, [domain, rec.id], args.list)` the same way. A name may also be a trip ("books for Lisbon").
   Something already on a list keeps its place and note.
-- Declare `listable: ['place', 'recipe']` on the domain so `hub_lists` can find those records by name.
+- Declare `listable: ['place', 'recipe']` on the domain so `hub_lists` can find those records by name. A list line
+  shows the record's `category` as its kind when it has one ("national park"), else its type.
 - Kinds offered as a trip's suggestions are the timeline's one-line kinds; add `suggest: false` to a timeline entry
   to leave it out (weigh-ins).
 

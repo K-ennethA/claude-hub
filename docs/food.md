@@ -47,6 +47,8 @@ Recommendations
 - **People.** `with` on `food_log_visit`, `food_log_cooked` and `food_update` (an edit replaces who was there), and `recommended_by` on `food_add_place`, take names. Each is matched to a person in the hub, ignoring case and accents ("zoe" = "Zoë", "my mom" = "Mom"), or added as a new one, and linked to the visit, cook or place; the answer lists `new_people`. Visits and cooks still store the names in `companions` (the older argument name still works). `food_recommend` with `with_whom` reads these links. Recommenders that are not people ("TikTok", "Eater list") are kept as text only. Older records are linked by the `food-visit-people`, `food-cook-people` and `food-place-people` backfills.
 - **Trips, lists and goals.** `trip` on `food_log_visit` and `food_log_cooked` puts the meal on a trip or occasion by name ("dinner in Tokyo", "the cake for Mom's 60th"); a new name starts one. `list` on `food_add_place` and `food_save_recipe` puts the place or recipe on lists ("date night", "holiday menu"). The answer says what it was `added_to`. `hub_lists` shows and edits them. `food_history` reports cooking and eating-out goals (`hub_goals`, e.g. "cook 3 times a week") with their pace.
 - **Dates** default to today in your time zone (`TIMEZONE`). "today" and "yesterday" are accepted.
+- **Quick add.** `/food/intake` lists about 80 US chains by kind plus rows for your own spots. Been (recently or a while ago, tagged `been before hub`), want to try, a rating and your usual order are saved as `food_add_place` and `food_rate_dish` would (the usual order is a dish with `would_order_again`), in one write. No visit is invented.
+- **Not restaurants.** Parks, hikes, museums, venues and cities are in [places](places.md).
 
 ## Tools
 

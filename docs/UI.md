@@ -1,7 +1,7 @@
 # Page design notes
 
-The owner's pages (`/media`, `/books`, `/kitchen`, and the quick-add pages `/books/intake` and
-`/media/intake`) and the shared kitchen page (`/s/<token>`) are
+The owner's pages (`/media`, `/books`, `/kitchen`, `/places`, and the quick-add pages `/books/intake`,
+`/media/intake`, `/places/intake` and `/food/intake`) and the shared kitchen page (`/s/<token>`) are
 plain server-rendered HTML forms. They are used mostly on a phone, often one-handed in a store.
 
 These notes list the patterns borrowed from well-regarded apps for the same jobs, and why. Only
@@ -63,6 +63,9 @@ titles you've seen" onboarding steps of StoryGraph, Goodreads, Letterboxd and TV
   date empty (so it does not count toward this year) and tags it `read before hub` /
   `seen before hub`. A rating on its own counts as read or seen. No watch is logged for movies or
   shows: only real viewings go in the watch history.
+- `/places/intake` (national parks, theme parks, landmarks, museums, cities) and `/food/intake`
+  (about 80 restaurant chains by kind, each with a "usual order" box) work the same way, with a
+  few free rows at the top for local places that can't be listed. Neither logs a visit.
 
 **Shared page**, as in Bring! and OurGroceries share links:
 - No account and no jargon. It opens with tonight's meal, then the week, then the list

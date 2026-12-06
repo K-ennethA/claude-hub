@@ -62,7 +62,7 @@ async function getById(ctx, s) {
   return ctx.store.get(DOMAIN, id);
 }
 
-function prep(rec) {
+export function prep(rec) {
   const { created_at, updated_at, device, _score, ...r } = rec;
   for (const k of Object.keys(r)) if (r[k] === undefined || r[k] === null) delete r[k];
   return r;
@@ -111,7 +111,7 @@ function findDish(dishes, name, { allowFuzzy = true, createHint = '' } = {}) {
   return pickMatch(matches, name, { what: 'dish', label: dishLabel, allowFuzzy, createHint }).rec;
 }
 
-function newPlaceRecord(input, ctx, status) {
+export function newPlaceRecord(input, ctx, status) {
   return {
     id: newId('pl_'),
     type: 'place',
@@ -132,7 +132,7 @@ function newPlaceRecord(input, ctx, status) {
 }
 
 /** Fill in / update place fields from input. overwrite=false only fills blanks (visit logging). */
-function mergePlace(p, input, { overwrite }) {
+export function mergePlace(p, input, { overwrite }) {
   const out = { ...p };
   for (const k of ['area', 'city', 'address', 'url', 'recommended_by']) {
     if (input[k] && (overwrite || !out[k])) out[k] = input[k];

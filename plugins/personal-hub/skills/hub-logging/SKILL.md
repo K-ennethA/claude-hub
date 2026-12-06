@@ -22,6 +22,8 @@ briefly. Don't interview them.
 | Plan a meal, add to the grocery list | `kitchen_plan_meals`, `kitchen_groceries` |
 | Rated a dish, place, show, movie or book | `food_rate_dish`, `food_update`, `media_rate`, `books_update` |
 | Wants to try a place | `food_add_place` (no rating, so it becomes `want_to_try`) |
+| Went somewhere that isn't a restaurant (park, hike, beach, museum, game, city) | `places_log_visit` (restaurants always go to food) |
+| Wants to go somewhere (not a restaurant) | `places_add` (no rating, so it becomes `want_to_go`) |
 
 ## Meals
 
@@ -49,8 +51,8 @@ swim, hiit, yoga, sport...). Mention any new personal records the tool returns.
 ## People
 
 When they say who was there ("with Sam", "Alex and I"), pass the names as `with` on
-`food_log_visit`, `food_log_cooked`, `media_log_watch` or `fitness_log_workout`; for "Sam
-recommended it", pass `recommended_by` on `media_add_title`, `food_add_place` or `books_add`.
+`food_log_visit`, `food_log_cooked`, `places_log_visit`, `media_log_watch` or `fitness_log_workout`; for "Sam
+recommended it", pass `recommended_by` on `media_add_title`, `food_add_place`, `places_add` or `books_add`.
 Use the names as they said them: the hub matches "zoe" to Zoë and "my mom" to Mom by itself,
 and stores "my sister" as Sister (family) and "my friend Sam" as Sam (friend).
 If the answer has `new_people`, mention it in a few words ("added Riley"). If it says a first
@@ -72,8 +74,9 @@ a logging streak or a goal reached, briefly. No advice unless asked.
 "Change that", "it was two eggs" or "delete the last one":
 - Fitness: `fitness_update_entry` or `fitness_delete_entry` with `id: "last"` (add `type` if
   needed). For meals, pass the full corrected `items` list.
-- Food: `food_update`, `food_remove`. Media: `media_update_title`, `media_remove`. Books: `books_update`, `books_remove`.
-- Older entries: find the id with `fitness_search`, `food_search` or `media_search` first.
+- Food: `food_update`, `food_remove`. Places: `places_log_visit` with `visit: "last"` (add `remove: true`
+  to delete it), `places_add` with `rename` or `remove: true`. Media: `media_update_title`, `media_remove`. Books: `books_update`, `books_remove`.
+- Older entries: find the id with `fitness_search`, `food_search`, `places_search` or `media_search` first.
 
 ## Don't
 

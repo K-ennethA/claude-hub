@@ -8,6 +8,7 @@ import { dealWords, parsePrice } from '../domains/kitchen/deals.js';
 import { parseIngredient, ingredientKey } from '../domains/kitchen/lib.js';
 import { projectFromCwd } from '../domains/sessions/index.js';
 import { runBackfills } from '../core/backfill.js';
+import { placesHistory, linkPlaces } from './places-history.js';
 // ---------- deterministic randomness ----------
 let seedState = 1234567;
 function rnd() {
@@ -649,6 +650,9 @@ export async function historyContext() {
   // Before phase 1 fixes, rows had no folded words for accent-insensitive search: the fold
   // backfills below add them, as on an existing hub.
   ctx.store.db.db.exec("UPDATE records SET data = json_remove(data, '$._f') WHERE json_extract(data, '$._f') IS NOT NULL");
+  // Places came after those fixes (no backfills), so they keep their folded words.
+  const plc = placesHistory(START, END);
+  await ctx.store.putMany('places', plc.records);
 
   // Realistic created_at/updated_at (putMany stamps everything with "now").
   const db = ctx.store.db.db;
@@ -674,10 +678,11 @@ export async function historyContext() {
   }
 
   const listed = await occasions(ctx.store);
+  Object.assign(listed, await linkPlaces(ctx.store, plc));
 
   const count = (dom) => Object.fromEntries(db.prepare('SELECT type, COUNT(*) n FROM records WHERE domain = ? GROUP BY type').all(dom).map((r) => [r.type, r.n]));
   const volumes = {};
-  for (const dom of ['fitness', 'media', 'books', 'food', 'kitchen', 'sessions', 'people', 'shares', 'lists', 'goals']) volumes[dom] = count(dom);
+  for (const dom of ['fitness', 'media', 'books', 'food', 'kitchen', 'sessions', 'people', 'shares', 'lists', 'goals', 'places']) volumes[dom] = count(dom);
   volumes.links = Object.fromEntries(db.prepare('SELECT rel, COUNT(*) n FROM links GROUP BY rel').all().map((r) => [r.rel, r.n]));
   volumes.food_dish_ratings = fd.counts.dish_ratings;
   volumes.media_episodes = med.watches.filter((w) => w.kind === 'tv').reduce((n, w) => n + (w.episodes || 1), 0);

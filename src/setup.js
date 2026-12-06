@@ -41,7 +41,7 @@ export function setupNeeded() {
 }
 
 // Pages the sign-in form may return to.
-const NEXT_PAGES = ['/setup', '/media', '/books', '/kitchen', '/books/intake', '/media/intake'];
+const NEXT_PAGES = ['/setup', '/media', '/books', '/kitchen', '/books/intake', '/media/intake', '/places', '/places/intake', '/food/intake'];
 
 export function loginPage(error, next = '/setup') {
   if (!NEXT_PAGES.includes(next)) next = '/setup';
@@ -124,7 +124,7 @@ async function dashboard(env, origin, { newKey, fetchImpl } = {}) {
     'Your Claude Hub',
     `<h1>Your Claude Hub</h1>
 <p class="muted">Only you can see this page. Your data stays in your own Cloudflare account.</p>
-<p class="links"><a href="/media">Shows &amp; movies</a><a href="/books">Books</a><a href="/kitchen">Kitchen</a></p>
+<p class="links"><a href="/media">Shows &amp; movies</a><a href="/books">Books</a><a href="/kitchen">Kitchen</a><a href="/places">Places</a></p>
 ${weak ? `<p class="warn">Your passphrase is shorter than ${MIN_PASSPHRASE} characters. Anyone who guesses it can read your data: change <code>OWNER_PASSPHRASE</code> in Cloudflare to something longer.</p>` : ''}
 
 <h2>1. Connect Claude</h2>

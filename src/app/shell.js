@@ -1,4 +1,4 @@
-// Shared layout and helpers for the owner's pages (/media, /books, /kitchen) and the shared page.
+// Shared layout and helpers for the owner's pages (/media, /books, /kitchen, /places) and the shared page.
 // Pages are plain HTML forms: they work without JavaScript and on any phone. See docs/UI.md.
 import { esc } from '../html.js';
 import { runTool } from '../core/tools.js';
@@ -9,6 +9,7 @@ const ICON = {
   tv: '<rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8M12 17v4"/>',
   book: '<path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v15H6.5A1.5 1.5 0 0 0 5 19.5z"/><path d="M5 19.5A1.5 1.5 0 0 0 6.5 21H19"/>',
   pot: '<path d="M4 10h16v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z"/><path d="M2 10h20M9 6.5c0-1.4 1.3-2.5 3-2.5s3 1.1 3 2.5"/>',
+  pin: '<path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>',
   sliders: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
 };
 const icon = (name) => `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${ICON[name]}</svg>`;
@@ -18,6 +19,7 @@ const NAV = [
   ['/media', 'Shows & movies', 'Watch', 'tv'],
   ['/books', 'Books', 'Books', 'book'],
   ['/kitchen', 'Kitchen', 'Kitchen', 'pot'],
+  ['/places', 'Places', 'Places', 'pin'],
   ['/setup', 'Settings', 'Settings', 'sliders'],
 ];
 
