@@ -190,6 +190,12 @@ function cases(S) {
     ['kitchen_meal_plan', {}],
     ['kitchen_groceries', {}],
     ['kitchen_groceries', { from_plan: true }, 'from_plan'],
+    // kitchen, phase 8: pantry amounts and use-by days, used up, stocking from the list, prices and a budget
+    ['kitchen_groceries', { pantry_add: ['12 eggs', { name: 'whole milk', qty: 1, unit: 'gallon', expires: 'friday' }, { name: 'baby spinach', expires: 'in 5 days', opened: 'today' }, 'saffron'] }, 'pantry stock'],
+    ['kitchen_groceries', { pantry_use: ['3 eggs', 'cilantro', '2 cups whole milk', 'paprika'] }, 'pantry used, some up'],
+    ['kitchen_groceries', { check: ['oat milk', 'paper towels', 'parmesan'], stock: true }, 'check, into the pantry'],
+    ['kitchen_groceries', { clear_checked: true, stock: true }, 'clear 40 into the pantry'],
+    ['kitchen_groceries', { price: { 'paper towels': 11.49, 'dish soap': null, milk: '$3.49' }, budget: 160 }, 'prices and budget'],
     ['kitchen_save_deals', { store: 'Albertsons', deals: dealLines }],
     ['kitchen_deals', {}],
     ['kitchen_suggest_swaps', { suggest: [{ day: 'today', text: 'Chicken pozole rojo instead', deal: 'thighs $2.99 lb' }, { day: 'friday', meal: 'dinner', text: 'Pork carnitas', deal: 'picnic $2.99 lb' }] }],

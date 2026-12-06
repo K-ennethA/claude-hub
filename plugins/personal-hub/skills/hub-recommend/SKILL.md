@@ -60,7 +60,8 @@ they can import it on the hub's Books or Shows & movies page (Import), and the p
 `shares_with_this_week` (ingredients already needed for planned meals or on the grocery list).
 When they're there, say so in the pick's line, with the store and price: *"Chicken thighs are
 $1.99/lb at Albertsons, and you already need the onions and rice for Tuesday."* Leftover
-ingredients from one meal are a good reason to suggest another.
+ingredients from one meal are a good reason to suggest another, and so is `uses_soon`: pantry
+items near their use-by day (*"uses the spinach that's good until Wednesday"*).
 
 ## Avoid
 

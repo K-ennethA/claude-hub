@@ -151,11 +151,11 @@ why owning your own data matters.
 | Weekly ads matched to the list and recipes | ✅ by what each item is, not any word in it |
 | Standout meat and seafood deals, swap ideas on the plan | ✅ `kitchen_deals` `potential_deals`, `kitchen_suggest_swaps` (never applied) |
 | Recipe scaling | ◐ servings stored; ⓒ scales on request; P8 scale in the plan and list |
-| **Pantry with quantities and expiry**, back on the list when out | P8 |
+| Pantry with quantities and expiry, back on the list when out | ✅ `kitchen_groceries` `pantry_add` / `pantry_use`; use-soon items in `kitchen_meal_plan` and `food_recommend`; ticking an item off restocks it |
 | Reusable menus ("our usual week") | P8 |
 | Nutrition per serving from ingredients | P8 (the food table) |
 | Diet, allergy and dislike preferences used in plans | P8 |
-| Item prices and a grocery budget | P8 (small) |
+| Item prices and a grocery budget | ✅ the list's estimate (your prices, deal prices where units allow, and how much is unpriced) against a weekly budget; no price history |
 | Cook mode with steps and timers | ⓒ step by step in chat; a page later |
 | Coupons, loyalty cards | — |
 
@@ -174,7 +174,8 @@ existing tools, computed in SQL, with budget cases:
   phase 7); the new numbers above join it through each domain's `recap` hook.
 
 **Phase 8: kitchen and restaurants (medium).**
-- Pantry quantities and expiry, added back to the list when used up.
+- Pantry quantities and expiry, added back to the list when used up. Done, with item prices and a
+  weekly grocery budget (DATA-MODEL.md, phase 8).
 - Reusable menus, recipe scaling carried into the plan and grocery list, nutrition per serving.
 - Diet, allergy and dislike preferences used by `food_recommend` and planning.
 - Restaurant ranking by comparison; a map view.

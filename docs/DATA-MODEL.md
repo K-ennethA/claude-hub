@@ -692,6 +692,34 @@ Each phase is shippable on its own and leaves every hub working.
   rather than `fitness_search`. Not done: the fasting window, measurements on `hub_timeline`, and `hub_goals`'s
   weight goal still reads the latest weigh-in, not the trend. The monthly report is the recap work.
 
+**Phase 8 (pantry and budget): Done.**
+- Pantry records gain optional `qty` and `unit` (how much is left), `expires` (the use-by day), `opened` and `out`
+  (`src/domains/kitchen/pantry.js`). One without an amount is a staple, as before. Only what is in stock keeps an
+  item off lists built from the plan (`stockKeys`); something used up does not.
+- `kitchen_groceries`: `pantry_add` takes "12 eggs" or `{ name, qty, unit, expires, opened }` and updates or restocks
+  an item already there (qty 0 is used up); `pantry_use` ("eggs": used up, "3 eggs": used some, in the same unit or
+  between weights) marks it out and puts it on the list. An owner ticking off an item that was out restocks it with
+  the list's amount (a buying amount, not "2 tbsp"); `stock: true` with check or clear_checked puts every picked-up
+  item in the pantry. A list item put in the pantry is marked `stocked`, so it never counts twice.
+- Use soon: in-stock items with a use-by day within 4 days or past. `kitchen_meal_plan` lists up to 8 (`use_soon`)
+  with the planned meals that use them, flagging a meal planned after the day; `food_recommend` gives recipes
+  `uses_soon` (ingredient keys) and a small boost, and its guidance says so.
+- Prices: a grocery item may carry the owner's `price`. Otherwise its cost comes from its best deal only where units
+  allow: a weight for a per-lb deal; for a per-item deal, packages named, the count a pack size needs ("18 ct"), the
+  packages a weight needs ("2 lb bag"), or one package; per piece ("2 for $4") times the count. Everything else is
+  unpriced, and the estimate says how many items it leaves out ("a floor"). No price is invented.
+- Budget: one `budget` record (`kb_budget`, `{ weekly }`), set with `kitchen_groceries` `budget` (0 removes it). The
+  list's answer has `estimate` and `budget` lines; a change to prices or the budget answers with them.
+- Share links: a guest's `kitchen_groceries` call may only add, check and uncheck (`ctx.grant`); it never restocks
+  the pantry (the owner's clear does). The shared page shows no prices, estimate, budget or pantry.
+- `food_recommend` cooking reads (deals, grocery keys, the week's plans, the pantry) go out as one query through
+  `batchedReads`: 12 queries became 10 (craving 14 to 12).
+- No migration and no backfill: old pantry records are staples. Budget cases: the list with no arguments 4 queries,
+  198 rows, 2,112 tokens; stocking, using, checking with stock and pricing 41 to 85 tokens; clearing 40 items into the
+  pantry 6 queries, 229 tokens; `kitchen_meal_plan` 1,284; `food_recommend` (craving) 2,454.
+- Not done: a price book (prices remembered after the list is cleared), spending from receipts, unit conversion
+  beyond weights, and per-person or per-store budgets.
+
 **Later, opt-in:** photo attachments (R2), live USDA and barcode lookups, sharing between hubs.
 
 ## 7. Tools: more done on the server, not more tools

@@ -863,6 +863,38 @@ async function changeLog(ctx) {
   return { changes: { guest, placeRemoved: lastTx(), placeName: place.name } };
 }
 
+// ======================================================================= pantry stock and prices
+// Phase 8: amounts and use-by days in the pantry (some past, some this week), two items used up,
+// the owner's price on a few grocery items and a weekly budget. Written last, with no random
+// numbers, ids of their own and without logging, so nothing else in the history changes.
+async function pantryStock(ctx) {
+  const store = new Store(ctx.store.db, { log: false, now: ctx.now });
+  const [pantry, groceries] = await Promise.all([store.list('kitchen', { type: 'pantry', all: true }), store.list('kitchen', { type: 'grocery', all: true })]);
+  const strip = ({ device, created_at, updated_at, ...r }) => r;
+  const out = [];
+  const edit = (list, name, changes) => {
+    const r = list.find((x) => x.name === name);
+    if (r) out.push({ ...strip(r), ...changes });
+  };
+  edit(pantry, 'soy sauce', { out: true });
+  edit(pantry, 'butter', { qty: 2, unit: 'stick', expires: addDays(END, 20) });
+  edit(pantry, 'chicken broth', { qty: 1, unit: 'carton', expires: addDays(END, 5), opened: addDays(END, -2) });
+  const STOCK = [
+    ['baby spinach', 10, 'oz', 1], ['whole milk', 1, 'gallon', 3, -2], ['eggs', 12, undefined, 9], ['greek yogurt', 32, 'oz', 2, -3],
+    ['chicken thighs', 2, 'lb', 1], ['cilantro', 1, 'bunch', -1], ['corn tortillas', 30, undefined, 12], ['heavy cream', 1, 'pint', 4, -2],
+    ['feta', 6, 'oz', 6, -5], ['mushrooms', 8, 'oz', 2], ['lemons', 3, undefined, 10], ['tofu', 14, 'oz', 6], ['sour cream', 8, 'oz', 5, -4],
+    ['broccoli', 1, 'lb', 3], ['ground beef', 1, 'lb', 0], ['kimchi', 16, 'oz', 30, -10],
+  ];
+  STOCK.forEach(([name, qty, unit, days, opened], i) => {
+    const r = { id: `pn_stock${String(i).padStart(2, '0')}seed`, type: 'pantry', name, key: ingredientKey(name), qty, unit, expires: addDays(END, days), opened: opened === undefined ? undefined : addDays(END, opened) };
+    out.push(Object.fromEntries(Object.entries(r).filter(([, v]) => v !== undefined)));
+  });
+  out.push({ id: 'pn_stock_outseed', type: 'pantry', name: 'oat milk', key: 'oat milk', out: true });
+  for (const [name, price] of [['paper towels', 12.99], ['dish soap', 3.49], ['coffee filters', 4.29], ['trash bags', 8.99], ['maple syrup', 9.49], ['parmesan', 6.99]]) edit(groceries, name, { price });
+  out.push({ id: 'kb_budget', type: 'budget', weekly: 175 });
+  await store.putMany('kitchen', out);
+}
+
 // ======================================================================= main
 export async function historyContext() {
   seedState = 1234567; // same data on every call
@@ -923,6 +955,7 @@ export async function historyContext() {
   const listed = await occasions(ctx.store);
   Object.assign(listed, await linkPlaces(ctx.store, plc));
   const logged = await changeLog(ctx);
+  await pantryStock(ctx);
 
   const count = (dom) => Object.fromEntries(db.prepare('SELECT type, COUNT(*) n FROM records WHERE domain = ? GROUP BY type').all(dom).map((r) => [r.type, r.n]));
   const volumes = {};

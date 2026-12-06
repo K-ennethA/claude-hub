@@ -21,6 +21,7 @@ briefly. Don't interview them.
 | Watched something | `media_log_watch` (`media_add_title` for "add to my watchlist") |
 | Reading: started, on page N, finished | `books_update` (`books_add` for a new book or "add to my reading list") |
 | Plan a meal, add to the grocery list | `kitchen_plan_meals`, `kitchen_groceries` |
+| "We're out of eggs", "used half the milk", "bought chicken, use by Friday" | `kitchen_groceries` `pantry_use` (used up goes on the list) or `pantry_add` |
 | Rated a dish, place, show, movie or book | `food_rate_dish`, `food_update`, `media_rate`, `books_update` |
 | Wants to try a place | `food_add_place` (no rating, so it becomes `want_to_try`) |
 | Went somewhere that isn't a restaurant (park, hike, beach, museum, game, city) | `places_log_visit` (restaurants always go to food) |

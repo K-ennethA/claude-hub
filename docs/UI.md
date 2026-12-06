@@ -19,6 +19,23 @@ patterns were taken: no names, artwork, colours or layouts were copied.
 - Quantity sits next to the name in a lighter style. Which meal it is for and who added it sit
   underneath in small text, so the list scans by name.
 
+- Each item shows its price next to the amount: the owner's ("$3.49") or the estimate from its
+  deal ("about $4.99"). Above the list, one line gives the estimate and the weekly budget with
+  what is left (or over) and a bar, and says how many items have no price yet, so a partial total
+  never looks complete. Setting a price or the budget is folded away under "Prices and budget".
+- "Picked up" has a second button, "Clear and add to the pantry", for stocking after a shop. It
+  is opt-in; an item that was used up is restocked by ticking it off anyway.
+
+**Pantry**, as in the "expiring soon" lists of food-inventory apps:
+- "Use soon" comes first: items near or past their use-by day, each with what is left and the
+  day in words ("use by Wed, Dec 2", "expired Mon, Nov 30"). The page's top line links to it
+  ("2 to use soon").
+- Stock with an amount or a day sits under "In stock", one row each with a large "Used up"
+  button; "Change" folds away the amount left and the use-by day.
+- "Used up" items are chips that say they are on the grocery list. Staples stay compact chips,
+  with one "Ran out of something?" box under them instead of a button on every chip.
+- One add box takes "salt, olive oil, 12 eggs" and an optional use-by date for all of them.
+
 **Store deals**:
 - The deal shows on the item it applies to, where the buying decision is made. The tag starts
   with the word "Sale" and shows the store and price, so it does not rely on colour.
@@ -97,7 +114,8 @@ Letterboxd:
   grouped by section with large checkboxes, then a plain "Ask for a change" box.
 - A watchlist, reading list, list or trip link shows just that, with one add box on an edit
   link (and "Watched it" on the watchlist), and a line saying what the link allows.
-- Owner-only things (ratings, notes, people, pantry, deals overview, sharing) are not shown.
+- Owner-only things (ratings, notes, people, pantry, prices, the estimate and budget, deals
+  overview, sharing) are not shown. Sale tags on list items still are: they help whoever shops.
 - The owner sees what was changed through each link, with an Undo button per change, under
   Sharing on the kitchen page and on the settings page.
 

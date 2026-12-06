@@ -5,7 +5,8 @@ import { esc, copyField, COPY_SCRIPT } from '../html.js';
 import { localDate } from '../core/tools.js';
 import { recipeView, cookView } from '../domains/food/lib.js';
 import { MEALS } from '../domains/kitchen/lib.js';
-import { kitchenReads, mealPlanReport, groceryState, groceryLists, dealsReport, requestsReport, RECIPE_PAGE } from '../domains/kitchen/index.js';
+import { kitchenReads, mealPlanReport, groceryState, groceryLists, groceryBudget, dealsReport, requestsReport, RECIPE_PAGE } from '../domains/kitchen/index.js';
+import { useSoon, amountText, money } from '../domains/kitchen/pantry.js';
 import { call, text, num, ratingSelect, hidden, fmtDay, meta, act, sectionHead, emptyState, saleTag, dateBlock, hue } from './shell.js';
 import { byAisle } from './aisles.js';
 import { createGrant, revokeGrants } from '../core/grants.js';
@@ -73,31 +74,73 @@ ${count ? `<form method="post" style="margin-top:.75rem">${hidden({ action: 'gro
 </section>`;
 }
 
-function groceryRow(item, done, back) {
+/** What an item costs: the owner's price, or "about" the estimate from its deal. */
+function costText(item, costs) {
+  const c = costs?.get(item.id);
+  if (!c) return '';
+  return c.from === 'yours' ? money(c.cost) : `about ${money(c.cost)}`;
+}
+
+function groceryRow(item, done, back, costs) {
   const sub = [
     item.for?.length && `for ${item.for.join(', ')}`,
     item.added_by && `added by ${item.added_by}`,
   ];
+  const cost = costText(item, costs);
   return `<li class="${done ? 'done' : ''}">
 <form method="post" class="what">${hidden({ action: done ? 'grocery_uncheck' : 'grocery_check', id: item.id, back })}
-<button class="check" aria-label="${done ? 'Put back' : 'Picked up'}: ${esc(item.name)}"><span class="box"></span><span><b>${esc(item.name)}</b>${item.quantity ? `<span class="qty">${esc(item.quantity)}</span>` : ''}${sub.some(Boolean) ? `<br><span class="meta">${meta(...sub)}</span>` : ''}${(item.on_sale || []).length ? `<br>${item.on_sale.map(saleTag).join('')}` : ''}</span></button></form>
+<button class="check" aria-label="${done ? 'Put back' : 'Picked up'}: ${esc(item.name)}"><span class="box"></span><span><b>${esc(item.name)}</b>${item.quantity ? `<span class="qty">${esc(item.quantity)}</span>` : ''}${cost ? `<span class="qty">${esc(cost)}</span>` : ''}${sub.some(Boolean) ? `<br><span class="meta">${meta(...sub)}</span>` : ''}${(item.on_sale || []).length ? `<br>${item.on_sale.map(saleTag).join('')}` : ''}</span></button></form>
 ${act('grocery_remove', { id: item.id, back }, '✕', { cls: 'ghost x', label: `Remove ${item.name}` })}</li>`;
 }
 
-function grocerySection(g, back) {
+/** The list's estimate against the weekly budget, saying how much of the list has no price. */
+function budgetLine(b) {
+  const e = b.estimate;
+  if (!e.items || (!e.priced && !b.weekly)) return '';
+  const unpriced = e.items - e.priced;
+  const left = b.weekly ? Math.round((b.weekly - e.total) * 100) / 100 : undefined;
+  const pct = b.weekly ? Math.min(100, Math.round((e.total / b.weekly) * 100)) : undefined;
+  const parts = [
+    `Estimate <b>${esc(money(e.total))}</b>${unpriced ? ` for ${e.priced} of ${plural(e.items, 'item')}` : ''}`,
+    b.weekly && `budget ${esc(money(b.weekly))} a week, ${left >= 0 ? `${esc(money(left))} left` : `<b>${esc(money(-left))} over</b>`}`,
+  ].filter(Boolean);
+  return `<div class="budget" style="margin-bottom:.75rem"><p style="margin:0">${parts.join(' · ')}</p>
+${pct !== undefined ? `<div class="progress"><div class="bar" aria-hidden="true"><span style="width:${pct}%"></span></div><span class="pct" aria-hidden="true">${pct}%</span></div>` : ''}
+${unpriced ? `<p class="muted" style="margin:.25rem 0 0">${plural(unpriced, 'item has', 'items have')} no price yet, so the total will be higher. Prices come from this week's deals where the amounts allow, or from you.</p>` : ''}</div>`;
+}
+
+/** Folded away: the weekly budget, and a price for one item. */
+function pricesForm(toBuy, b, back) {
+  return `<details class="more" style="margin-top:.75rem"><summary>Prices and budget</summary>
+<form class="inline" method="post">${hidden({ action: 'grocery_price', back })}
+  <input name="item" list="grocery-names" placeholder="Item" maxlength="120" required aria-label="Item to price" style="flex:1 1 9rem">
+  <input name="price" type="number" min="0" step="0.01" inputmode="decimal" placeholder="$" required aria-label="Price in dollars" class="small" style="max-width:6rem">
+  <button>Set price</button></form>
+<datalist id="grocery-names">${toBuy.map((i) => `<option value="${esc(i.name)}">`).join('')}</datalist>
+<form class="inline" method="post" style="margin-top:.5rem">${hidden({ action: 'budget_set', back })}
+  <label for="budget-weekly">Weekly budget</label>
+  <input id="budget-weekly" name="weekly" type="number" min="0" step="1" inputmode="decimal" value="${esc(b.weekly ?? '')}" placeholder="$" class="small" style="max-width:7rem">
+  <button>Save</button></form>
+<p class="muted">Leave the budget empty or 0 to remove it.</p></details>`;
+}
+
+function grocerySection(g, back, b) {
   const toBuy = g.to_buy || [];
   const inCart = g.in_cart || [];
   const onSale = toBuy.filter((i) => i.on_sale?.length).length;
+  const costs = b.estimate.costs;
   return `<section class="card" id="groceries">
 ${sectionHead('Grocery list', { count: `${toBuy.length} to buy` })}
 <p class="sec-sub">Grouped by store section.${onSale ? ` ${plural(onSale, 'item')} on sale.` : ''} Tap an item when it's in the cart.</p>
+${budgetLine(b)}
 <form class="addbar" method="post" style="margin-bottom:.75rem">${hidden({ action: 'grocery_add', back })}
   <input name="item" placeholder="Add an item, e.g. 2 lb chicken thighs" maxlength="120" required aria-label="Item to buy"><button class="primary">Add</button></form>
 ${toBuy.length
-    ? byAisle(toBuy).map((grp) => `<div class="group"><h3 class="group-h"><span>${esc(grp.aisle)}</span><span>${grp.items.length}</span></h3><ul class="rows">${grp.items.map((i) => groceryRow(i, false, back)).join('')}</ul></div>`).join('')
+    ? byAisle(toBuy).map((grp) => `<div class="group"><h3 class="group-h"><span>${esc(grp.aisle)}</span><span>${grp.items.length}</span></h3><ul class="rows">${grp.items.map((i) => groceryRow(i, false, back, costs)).join('')}</ul></div>`).join('')
     : emptyState('Nothing to buy', '<p>Add items above, or plan some meals and add their ingredients.</p>')}
-${inCart.length ? `<div class="group" style="margin-top:1.25rem"><h3 class="group-h">Picked up</h3><ul class="rows">${inCart.map((i) => groceryRow(i, true, back)).join('')}</ul>
-${act('grocery_clear', { back }, `Clear ${plural(inCart.length, 'picked-up item')}`)}</div>` : ''}
+${inCart.length ? `<div class="group" style="margin-top:1.25rem"><h3 class="group-h">Picked up</h3><ul class="rows">${inCart.map((i) => groceryRow(i, true, back, costs)).join('')}</ul>
+<div class="acts">${act('grocery_clear', { back }, `Clear ${plural(inCart.length, 'picked-up item')}`)}${act('grocery_clear', { back, stock: '1' }, 'Clear and add to the pantry', { cls: 'ghost' })}</div></div>` : ''}
+${pricesForm(toBuy, b, back)}
 </section>`;
 }
 
@@ -226,13 +269,49 @@ ${links.length ? `<ul class="rows">${links.map(row).join('')}</ul>` : ''}
 </section>`;
 }
 
-function pantrySection(pantry, back) {
+/** "use by Thu, Dec 3" / "expired Mon, Nov 30" / "use by today", from the tools' wording. */
+function expiryLabel(p, today) {
+  if (!p.expires) return '';
+  if (p.expires === today) return 'use by today';
+  return `${p.expires < today ? 'expired' : 'use by'} ${fmtDay(p.expires)}`;
+}
+
+/** One stocked item: what is left and its use-by day, "Used up", and a fold to change them. */
+function pantryRow(p, today, back) {
+  const left = p.qty !== undefined ? `${amountText(p.qty, p.unit)} left` : '';
+  const f = (k) => `p-${k}-${esc(p.id)}`;
+  return `<li><div class="what"><b>${esc(p.name)}</b>${left ? `<span class="qty">${esc(left)}</span>` : ''}
+<div class="meta">${meta(expiryLabel(p, today), p.opened && `opened ${fmtDay(p.opened)}`)}</div>
+<details class="more"><summary>Change<span class="sr"> ${esc(p.name)}</span></summary>
+<form class="inline" method="post">${hidden({ action: 'pantry_set', id: p.id, name: p.name, unit: p.unit ?? '', back })}
+  <label for="${f('qty')}">Left${p.unit ? ` (${esc(p.unit)})` : ''}</label><input id="${f('qty')}" name="qty" type="number" min="0" step="any" inputmode="decimal" value="${esc(p.qty ?? '')}" class="small" style="max-width:6rem">
+  <label for="${f('exp')}">Use by</label><input id="${f('exp')}" name="expires" type="date" value="${esc(p.expires ?? '')}" class="small">
+  <button>Save</button></form></details></div>
+<div class="acts">${act('pantry_use', { name: p.name, back }, 'Used up', { label: `${p.name} is used up: put it on the grocery list` })}${act('pantry_remove', { id: p.id, back }, '✕', { cls: 'ghost x', label: `Remove ${p.name} from the pantry` })}</div></li>`;
+}
+
+function pantrySection(pantry, today, back) {
+  const soon = useSoon(pantry, today);
+  const soonIds = new Set(soon.map((p) => p.id));
+  const out = pantry.filter((p) => p.out);
+  const stocked = pantry.filter((p) => !p.out && !soonIds.has(p.id) && (p.qty !== undefined || p.expires));
+  const staples = pantry.filter((p) => !p.out && p.qty === undefined && !p.expires);
   return `<section class="card" id="pantry">
-${sectionHead('Pantry staples', { count: pantry.length })}
-<p class="sec-sub">Things you always have. They're left off grocery lists built from the meal plan.</p>
-${pantry.length ? `<ul class="chips">${pantry.map((p) => `<li>${esc(p.name)}${act('pantry_remove', { id: p.id, back }, '✕', { cls: 'ghost x', label: `Remove ${p.name}` })}</li>`).join('')}</ul>` : ''}
+${sectionHead('Pantry', { count: pantry.length })}
+<p class="sec-sub">What's in the kitchen. It's left off grocery lists built from the meal plan; when something is used up, it goes on the list.</p>
+${soon.length ? `<h3 id="use-soon">Use soon</h3><p class="sec-sub">Near or past the use-by day: worth planning a meal around.</p><ul class="rows">${soon.map((p) => pantryRow(p, today, back)).join('')}</ul>` : ''}
+${stocked.length ? `<h3 style="margin-top:1rem">In stock</h3><ul class="rows">${stocked.map((p) => pantryRow(p, today, back)).join('')}</ul>` : ''}
+${out.length ? `<h3 style="margin-top:1rem">Used up</h3><p class="sec-sub">On the grocery list. Ticking one off there puts it back in stock.</p>
+<ul class="chips">${out.map((p) => `<li>${esc(p.name)}${act('pantry_remove', { id: p.id, back }, '✕', { cls: 'ghost x', label: `Remove ${p.name} from the pantry` })}</li>`).join('')}</ul>` : ''}
+${staples.length ? `<h3 style="margin-top:1rem">Staples</h3><p class="sec-sub">Things you always have.</p>
+<ul class="chips">${staples.map((p) => `<li>${esc(p.name)}${act('pantry_remove', { id: p.id, back }, '✕', { cls: 'ghost x', label: `Remove ${p.name}` })}</li>`).join('')}</ul>
+<form class="addbar" method="post" style="margin-bottom:.75rem">${hidden({ action: 'pantry_use', back })}
+<input name="name" list="staple-names" placeholder="Ran out of something?" maxlength="120" required aria-label="Staple you ran out of"><button>Out</button></form>
+<datalist id="staple-names">${staples.map((p) => `<option value="${esc(p.name)}">`).join('')}</datalist>` : ''}
 <form class="addbar" method="post">${hidden({ action: 'pantry_add', back })}
-<input name="items" placeholder="salt, olive oil, rice, garlic" maxlength="300" required aria-label="Pantry staples, separated by commas"><button>Add</button></form>
+<input name="items" placeholder="salt, olive oil, 12 eggs, 2 lb chicken" maxlength="300" required aria-label="Pantry items, separated by commas">
+<input name="expires" type="date" aria-label="Use by (optional)" class="small" style="max-width:10rem"><button>Add</button></form>
+<p class="muted">Amounts and a use-by day are optional; without them an item is a staple.</p>
 </section>`;
 }
 
@@ -243,6 +322,8 @@ function summary(plan, today, groceries, openCount) {
   const parts = [];
   if (day) parts.push(tonight ? `Tonight: <b>${esc(tonight.name)}</b>` : 'Nothing planned for tonight');
   parts.push(`<a href="#groceries">${(groceries.to_buy || []).length} to buy</a>`);
+  const soon = useSoon(groceries.pantry || [], today).length;
+  if (soon) parts.push(`<a href="#use-soon">${soon} to use soon</a>`);
   if (openCount) parts.push(`<a href="#requests">${plural(openCount, 'request')}</a>`);
   return `<p class="lede">${parts.join(' · ')}</p>`;
 }
@@ -256,15 +337,18 @@ export default {
     // The same reports the kitchen tools answer with, sharing one set of reads: recipes, deals,
     // the pantry and the grocery list are each loaded once.
     const reads = kitchenReads(ctx, { recipeFields: RECIPE_PAGE, catalog: true });
-    const [plan, groceries, recipes, cooks, deals, requests, links] = await Promise.all([
+    const [plan, state, budgetRec, recipes, cooks, deals, requests, links] = await Promise.all([
       mealPlanReport(ctx, { since: from, until: addDays(from, 6) }, reads),
-      groceryState(ctx, reads).then(groceryLists),
+      groceryState(ctx, reads),
+      reads.budget(),
       reads.recipes(),
       ctx.store.list('food', { type: 'cook', since: addDays(today, -30), limit: 10 }),
       dealsReport(ctx, { limit: 8 }, reads),
       requestsReport(ctx),
       grantsWithHistory(ctx, { scope: 'kitchen' }),
     ]);
+    const groceries = groceryLists(state);
+    const budget = groceryBudget(state, budgetRec); // owner only: never on a share link
     const recipesById = new Map(recipes.map((r) => [r.id, r]));
     const openCount = requests.open?.length || 0;
     const hasRequests = openCount || requests.recently_resolved?.length;
@@ -274,10 +358,10 @@ ${summary(plan, today, groceries, openCount)}
 <datalist id="recipe-names">${recipes.map((r) => `<option value="${esc(r.name)}">`).join('')}</datalist>
 ${openCount ? requestsSection(requests, back) : ''}
 ${planSection(plan, back, today, recipesById)}
-${grocerySection(groceries, back)}
+${grocerySection(groceries, back, budget)}
 ${dealsSection(deals)}
 ${recipesSection(recipes, cooks.map((c) => cookView(c, recipesById.get(c.recipe_id))), today, back)}
-${pantrySection(groceries.pantry || [], back)}
+${pantrySection(groceries.pantry || [], today, back)}
 ${sharingSection(links, back)}
 ${openCount ? '' : requestsSection(requests, back)}
 ${COPY_SCRIPT}`;
@@ -312,11 +396,31 @@ ${COPY_SCRIPT}`;
       return 'groceries';
     },
     async grocery_clear(form, ctx) {
-      await call(ctx, 'kitchen_groceries', { clear_checked: true });
+      await call(ctx, 'kitchen_groceries', { clear_checked: true, stock: form.get('stock') === '1' || undefined });
+      return 'groceries';
+    },
+    async grocery_price(form, ctx) {
+      await call(ctx, 'kitchen_groceries', { price: { [text(form, 'item') ?? '']: num(form, 'price') ?? null } });
+      return 'groceries';
+    },
+    async budget_set(form, ctx) {
+      await call(ctx, 'kitchen_groceries', { budget: num(form, 'weekly') ?? 0 });
       return 'groceries';
     },
     async pantry_add(form, ctx) {
-      await call(ctx, 'kitchen_groceries', { pantry_add: text(form, 'items') });
+      const expires = text(form, 'expires');
+      const items = text(form, 'items');
+      await call(ctx, 'kitchen_groceries', { pantry_add: expires ? listOf(items).map((name) => ({ name, expires })) : items });
+      return 'pantry';
+    },
+    async pantry_set(form, ctx) {
+      const expires = text(form, 'expires');
+      const qty = num(form, 'qty');
+      await call(ctx, 'kitchen_groceries', { pantry_add: [{ id: text(form, 'id'), name: text(form, 'name'), qty, unit: qty !== undefined ? text(form, 'unit') || undefined : undefined, expires: expires || null }] });
+      return 'pantry';
+    },
+    async pantry_use(form, ctx) {
+      await call(ctx, 'kitchen_groceries', { pantry_use: [text(form, 'name') ?? ''] });
       return 'pantry';
     },
     async pantry_remove(form, ctx) {

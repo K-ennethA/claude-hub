@@ -4,8 +4,10 @@
 //
 // Records (domain 'kitchen'):
 //   plan     { date, meal: breakfast|lunch|dinner|snack, name, recipe_id?, servings?, notes? }
-//   grocery  { name, key, quantity?, checked?, for[] (recipe names it is needed for), added_by? (a share link's name) }
-//   pantry   { name, key }
+//   grocery  { name, key, quantity?, checked?, for[] (recipe names it is needed for), added_by? (a share link's name), price? (the owner's),
+//            stocked? (already put in the pantry when bought) }
+//   pantry   { name, key, qty?, unit?, expires?, opened?, out? } a staple when it has no qty; see pantry.js
+//   budget   { weekly } one record (kb_budget): the weekly grocery budget the list's estimate is held against
 //   deal     { date (first day), valid_until, store, item, deal, price?, unit?, keys[] } from a store's weekly ad
 //   sale     { store, date, valid_until, count, deals[{item, deal, price?, unit?, until?}], index{key: [i]} }
 //            one per store, written with its deals: the current deals read in one row per store
@@ -28,6 +30,10 @@ import {
   saleRecord, matcherFromSales, storeKey, meatKind,
 } from './deals.js';
 import { recap } from './recap.js';
+import {
+  BUDGET_ID, SOON_SHOWN, stockKeys, findPantry, useSoon, useSoonLines, pantryLine, pantryItem, usedFrom, boughtAmount, amountText,
+  listEstimate, estimateText, budgetText, money,
+} from './pantry.js';
 
 const D = 'kitchen';
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -93,9 +99,11 @@ export function kitchenReads(ctx, { recipeFields = RECIPE_MATCH, catalog = false
   const reads = {
     today,
     deals: () => once('deals', () => currentDeals(ctx, today)),
-    pantry: () => once('pantry', () => ctx.store.list(D, { type: 'pantry', fields: ['name', 'key'], all: true })),
-    staples: async () => (await reads.pantry()).map((p) => p.key),
+    pantry: () => once('pantry', () => ctx.store.list(D, { type: 'pantry', all: true })),
+    // What is in stock keeps items off the list; something used up (out) does not.
+    staples: async () => stockKeys(await reads.pantry()),
     groceries: () => once('groceries', () => ctx.store.list(D, { type: 'grocery', all: true })),
+    budget: () => once('budget', () => ctx.store.get(D, BUDGET_ID)),
     recipes: () => once('recipes', () => ctx.store.list('food', { type: 'recipe', fields: recipeFields, all: true })),
     recipesById: async (ids, fields) => {
       if (catalog) {
@@ -237,12 +245,14 @@ const swapLine = (w) => `${w.id} ${weekday(w.date).slice(0, 3)} ${w.date}${w.mea
 
 /** The meal plan for since..until, as kitchen_meal_plan returns it. Used by the pages too. */
 export async function mealPlanReport(ctx, { since, until }, reads = kitchenReads(ctx)) {
-  const [{ days, plans }, requests, swaps] = await Promise.all([weekPlan(ctx, since, until), openRequests(ctx), openSwaps(ctx, since, until)]);
+  const [{ days, plans }, requests, swaps, pantry] = await Promise.all([weekPlan(ctx, since, until), openRequests(ctx), openSwaps(ctx, since, until), reads.pantry()]);
   const ids = [...new Set(plans.map((p) => p.recipe_id).filter(Boolean))];
   const recipes = {};
   let shared;
+  let planned = [];
   if (ids.length) {
-    const [planned, deals, staples] = await Promise.all([reads.recipesById(ids, RECIPE_PLAN), reads.deals(), reads.staples()]);
+    let deals, staples;
+    [planned, deals, staples] = await Promise.all([reads.recipesById(ids, RECIPE_PLAN), reads.deals(), reads.staples()]);
     for (const r of planned) {
       const onSale = recipeOnSale(r, deals, staples);
       recipes[r.id] = clean({
@@ -252,6 +262,10 @@ export async function mealPlanReport(ctx, { since, until }, reads = kitchenReads
     }
     shared = sharedAcross(planned, staples);
   }
+  // Pantry items near their use-by day, with the planned meals that use them (pantry.js).
+  const soon = useSoon(pantry, reads.today);
+  const byRecipe = new Map(planned.map((r) => [r.id, r]));
+  const meals = plans.filter((p) => byRecipe.has(p.recipe_id)).sort((a, b) => a.date.localeCompare(b.date)).map((p) => ({ recipe: byRecipe.get(p.recipe_id), date: p.date }));
   return clean({
     since,
     until,
@@ -261,10 +275,13 @@ export async function mealPlanReport(ctx, { since, until }, reads = kitchenReads
     shared_ingredients: shared,
     open_requests: requests.map(requestView),
     swap_ideas: swaps.map(swapLine),
+    use_soon: useSoonLines(soon.slice(0, SOON_SHOWN), meals, reads.today),
+    use_soon_total: soon.length > SOON_SHOWN ? soon.length : undefined,
     swaps, // for the page (not in the tool's answer)
     note: [
       requests.length && 'open_requests come from people the owner shared the plan with: mention them, and resolve them with kitchen_requests once handled.',
       swaps.length && 'swap_ideas are suggestions only: change the plan only if the owner asks.',
+      soon.length && 'use_soon: pantry items near their use-by day; suggest meals for the ones not in the plan.',
     ].filter(Boolean).join(' ') || undefined,
   });
 }
@@ -272,7 +289,7 @@ export async function mealPlanReport(ctx, { since, until }, reads = kitchenReads
 const mealPlan = defineTool({
   name: 'kitchen_meal_plan',
   description:
-    'The owner\'s meal plan: what is planned for each day ("what\'s for dinner this week?", "what am I cooking tonight?"), with each planned recipe\'s time and ingredients, and which days are still open. ' +
+    'The owner\'s meal plan: what is planned for each day ("what\'s for dinner this week?", "what am I cooking tonight?"), with each planned recipe\'s time and ingredients, which days are still open, and pantry items to use soon (use_soon). ' +
     'Default: today and the next 6 days. since/until accept YYYY-MM-DD, "today", "tomorrow" or weekday names.',
   input: {
     since: { type: 'string', description: 'First day. Default today.' },
@@ -289,7 +306,7 @@ const mealPlan = defineTool({
 
 function groceryView(g, deals) {
   return clean({
-    id: g.id, name: g.name, quantity: g.quantity, checked: g.checked || undefined, for: g.for, added_by: g.added_by,
+    id: g.id, name: g.name, quantity: g.quantity, checked: g.checked || undefined, for: g.for, added_by: g.added_by, price: g.price,
     on_sale: g.checked || !deals ? undefined : dealsFor(g.key, deals).slice(0, 2).map((d) => `${dealLabel(d)} (${d.item})`),
   });
 }
@@ -313,24 +330,42 @@ export function groceryLists({ items, pantryRecs, deals }) {
   return {
     to_buy: items.filter((g) => !g.checked).sort(byName).map((g) => groceryView(g, deals)),
     in_cart: items.filter((g) => g.checked).sort(byName).map((g) => groceryView(g)),
-    pantry: [...pantryRecs].sort(byName).map((p) => ({ id: p.id, name: p.name })),
+    pantry: [...pantryRecs].sort(byName).map((p) => clean({ id: p.id, name: p.name, qty: p.qty, unit: p.unit, expires: p.expires, opened: p.opened, out: p.out })),
   };
+}
+
+/**
+ * The list's estimated cost and the weekly budget, for the owner (never on a share link):
+ * { estimate (listEstimate), weekly?, text, budget? }. The pages show each item's cost from `estimate.costs`.
+ */
+export function groceryBudget({ items, deals }, budgetRec) {
+  const estimate = listEstimate(items, deals);
+  return { estimate, weekly: budgetRec?.weekly, text: estimateText(estimate), budget: budgetText(budgetRec?.weekly, estimate) };
 }
 
 /** The list as kitchen_groceries returns it: short rows, with the best current deal as `sale`. */
-function groceryAnswer({ items, pantryRecs, deals }) {
+function groceryAnswer({ items, pantryRecs, deals }, today, budgetRec) {
   const row = (g) => {
     const [d] = dealsFor(g.key, deals);
-    return clean({ id: g.id, name: g.name, qty: g.quantity, sale: d ? dealLabel(d) : undefined });
+    return clean({ id: g.id, name: g.name, qty: g.quantity, price: g.price, sale: d ? dealLabel(d) : undefined });
   };
+  const b = groceryBudget({ items, deals }, budgetRec);
   return {
     to_buy: items.filter((g) => !g.checked).sort(byName).map(row),
     in_cart: items.filter((g) => g.checked).sort(byName).map((g) => g.name),
-    pantry: [...pantryRecs].sort(byName).map((p) => p.name),
+    estimate: b.text,
+    budget: b.budget,
+    pantry: [...pantryRecs].sort(byName).map((p) => pantryLine(p, today)),
   };
 }
 
-const WRITE_ARGS = ['add', 'from_plan', 'check', 'uncheck', 'remove', 'clear_checked', 'pantry_add', 'pantry_remove'];
+const WRITE_ARGS = ['add', 'from_plan', 'check', 'uncheck', 'remove', 'clear_checked', 'pantry_add', 'pantry_remove', 'pantry_use', 'price', 'budget'];
+// Only the owner changes these; a share link (ctx.grant) may only add, check and uncheck.
+const OWNER_ARGS = ['pantry_add', 'pantry_remove', 'pantry_use', 'stock', 'price', 'budget'];
+
+/** A list argument whose items may be objects: an array as given, or a comma-separated string. */
+const asItems = (v) => (Array.isArray(v) ? v.filter((x) => x && (typeof x === 'object' || String(x).trim())).map((x) => (typeof x === 'object' ? x : String(x).trim())) : asList(v));
+const dollars = (v) => Number(String(v).trim().replace(/^\$/, ''));
 
 const groceries = defineTool({
   name: 'kitchen_groceries',
@@ -338,8 +373,10 @@ const groceries = defineTool({
     'The owner\'s grocery list and pantry staples. With no arguments, returns the list. ' +
     'from_plan: true adds the ingredients of every saved recipe on the meal plan (default today + 6 days, or since/until), grouping the same ingredient and skipping pantry staples and things already on the list. ' +
     'add: items to buy ("milk", "2 lb chicken thighs"). check / uncheck: items picked up (names or ids). remove: take items off. clear_checked: true removes picked-up items after shopping. ' +
-    'pantry_add / pantry_remove: staples they always have (salt, olive oil, rice), which are left off lists built from the plan. ' +
-    'With no arguments it returns the list: to_buy ({id, name, qty, sale: the best current store deal}), in_cart (names) and pantry (names); kitchen_deals shows the deals\' ad text. ' +
+    'pantry_add: what is in the kitchen, left off lists built from the plan: staples ("salt") or stock with an amount and use-by day ("12 eggs", {name, qty, unit, expires, opened}); adding one again updates or restocks it (qty 0: used up). pantry_remove takes it out of the pantry. ' +
+    'pantry_use: "we\'re out of eggs" ("eggs": used up, goes on the list) or "3 eggs" (used some; at 0 it is out). Checking off an item that was out restocks it; stock: true with check or clear_checked puts every picked-up item in the pantry. ' +
+    'price: {"milk": 3.49} what an item costs (null clears); budget: dollars a week (0 removes). ' +
+    'With no arguments it returns the list: to_buy ({id, name, qty, price, sale: the best current store deal}), in_cart (names), estimate (from your prices and deal prices where units allow; it says how many items have no price), budget, and pantry (amount left, use-by, out); kitchen_deals shows the deals\' ad text. ' +
     'With changes it returns what changed and the list\'s counts (call again with no arguments to show the list). check/uncheck/remove take names or ids.',
   input: {
     add: { type: ['array', 'string'], items: { type: 'string' }, description: 'Items to buy, with amounts if known' },
@@ -350,13 +387,20 @@ const groceries = defineTool({
     uncheck: { type: ['array', 'string'], items: { type: 'string' } },
     remove: { type: ['array', 'string'], items: { type: 'string' }, description: 'Items to take off the list' },
     clear_checked: { type: 'boolean', description: 'Remove every picked-up item' },
-    pantry_add: { type: ['array', 'string'], items: { type: 'string' }, description: 'Staples they always have' },
+    pantry_add: { type: ['array', 'string'], items: { type: ['string', 'object'] }, description: 'Staples or stock: "salt", "12 eggs", or { name, qty?, unit?, expires? (YYYY-MM-DD, a weekday, "in 5 days"), opened? }' },
     pantry_remove: { type: ['array', 'string'], items: { type: 'string' } },
+    pantry_use: { type: ['array', 'string'], items: { type: ['string', 'object'] }, description: 'Used up ("eggs") or used some ("3 eggs", { name, qty, unit? })' },
+    stock: { type: 'boolean', description: 'With check or clear_checked: put the picked-up items in the pantry' },
+    price: { type: 'object', description: 'Item name -> what it costs in dollars, e.g. {"milk": 3.49}; null clears' },
+    budget: { type: 'number', minimum: 0, description: 'Weekly grocery budget in dollars; 0 removes it' },
   },
   handler: async (args, ctx) => {
     const changes = {};
     const reads = kitchenReads(ctx);
-    const state = await groceryState(ctx, reads);
+    const today = reads.today;
+    const owner = !ctx.grant;
+    if (!owner && OWNER_ARGS.some((k) => args[k] !== undefined)) throw new ToolError('A share link can only add, check and uncheck items.');
+    const [state, budgetRec] = await Promise.all([groceryState(ctx, reads), reads.budget()]);
     // Changes are made in memory and written at the end in two batched queries, so a long
     // list (a week of recipes) stays inside D1's per-request query limit. The answer is built
     // from the same in-memory state, so nothing is read twice.
@@ -372,11 +416,35 @@ const groceries = defineTool({
       removes.add(id);
     };
 
-    for (const name of asList(args.pantry_add)) {
-      const key = ingredientKey(name);
-      if (!key || state.pantryRecs.some((p) => p.key === key)) continue;
-      state.pantryRecs.push(stage({ id: newId('pn_'), type: 'pantry', name: name.trim(), key }));
-      (changes.pantry_added ||= []).push(name.trim());
+    const replacePantry = (old, next) => {
+      state.pantryRecs[state.pantryRecs.indexOf(old)] = stage(next);
+      return next;
+    };
+    const zeroed = []; // set to 0 left: used up, with pantry_use below
+    for (const [i, x] of asItems(args.pantry_add).entries()) {
+      const it = pantryItem(x, parseIngredient, today, `pantry_add[${i}]`);
+      if (!it.key) continue;
+      const p = (x?.id && state.pantryRecs.find((r) => r.id === x.id)) || state.pantryRecs.find((r) => r.key === it.key);
+      if (it.qty === 0) {
+        if (p) zeroed.push({ id: p.id, name: p.name });
+        continue;
+      }
+      if (!p) {
+        const rec = stage(clean({ id: newId('pn_'), type: 'pantry', name: it.name, key: it.key, qty: it.qty, unit: it.unit, expires: it.expires, opened: it.opened }));
+        state.pantryRecs.push(rec);
+        (changes.pantry_added ||= []).push(pantryLine(rec, today));
+        continue;
+      }
+      // Already there: new amounts and days replace the old; one that was out is restocked (its old days dropped).
+      const next = { out: null };
+      if (it.qty !== undefined) Object.assign(next, { qty: it.qty, unit: it.unit ?? null });
+      else if (p.out) next.qty = null;
+      if (it.expires !== undefined) next.expires = it.expires;
+      else if (p.out) next.expires = null;
+      if (it.opened !== undefined) next.opened = it.opened;
+      else if (p.out) next.opened = null;
+      if (!p.out && Object.keys(next).length === 1) continue; // a staple named again: nothing to change
+      (changes.pantry_updated ||= []).push(pantryLine(replacePantry(p, mergeRecord(p, next)), today));
     }
     for (const name of asList(args.pantry_remove)) {
       const key = ingredientKey(name);
@@ -386,7 +454,7 @@ const groceries = defineTool({
       state.pantryRecs = state.pantryRecs.filter((x) => x !== p);
       (changes.pantry_removed ||= []).push(p.name);
     }
-    const staples = () => state.pantryRecs.map((p) => p.key);
+    const staples = () => stockKeys(state.pantryRecs);
 
     const replaceItem = (old, next) => {
       state.items[state.items.indexOf(old)] = stage(next);
@@ -396,7 +464,7 @@ const groceries = defineTool({
       if (existing) {
         if (forRecipe && (existing.for || []).includes(forRecipe)) return 'skipped';
         // Needed again, so it goes back on the list even if it was already picked up.
-        const next = { quantity: addQuantity(existing.quantity, parsed.quantity) || null, checked: null };
+        const next = { quantity: addQuantity(existing.quantity, parsed.quantity) || null, checked: null, stocked: null };
         if (forRecipe) next.for = [...(existing.for || []), forRecipe];
         replaceItem(existing, mergeRecord(existing, next));
         return 'merged';
@@ -446,6 +514,75 @@ const groceries = defineTool({
       (changes.added ||= []).push(line);
     }
 
+    // Used some or used up: what is left, or out and back on the list.
+    for (const [i, x] of [...asItems(args.pantry_use), ...zeroed].entries()) {
+      const it = pantryItem(x, parseIngredient, today, `pantry_use[${i}]`);
+      if (!it.key) continue;
+      const p = findPantry(state.pantryRecs, typeof x === 'object' ? x.id ?? x.name : x, it.key);
+      if (it.qty !== undefined && it.qty > 0) {
+        if (!p) {
+          (changes.not_in_pantry ||= []).push(it.name);
+          continue;
+        }
+        if (p.qty === undefined) {
+          (changes.pantry_used ||= []).push(`${p.name}: no amount kept, still in stock`);
+          continue;
+        }
+        const { left, mismatch } = usedFrom(p, it);
+        if (mismatch) {
+          (changes.pantry_used ||= []).push(`${p.name}: has ${amountText(p.qty, p.unit)}, used ${amountText(it.qty, it.unit)}; unchanged, give what is left with pantry_add`);
+          continue;
+        }
+        if (left > 0) {
+          (changes.pantry_used ||= []).push(pantryLine(replacePantry(p, mergeRecord(p, { qty: left })), today));
+          continue;
+        }
+      }
+      if (p) replacePantry(p, mergeRecord(p, { out: true, qty: null, expires: null, opened: null }));
+      upsert({ name: p?.name ?? it.name, key: p?.key ?? it.key });
+      (changes.out_now_on_list ||= []).push(p ? p.name : it.name);
+    }
+
+    if (args.price !== undefined) {
+      if (!args.price || typeof args.price !== 'object' || Array.isArray(args.price)) throw new ToolError('price is an object of item -> dollars, e.g. {"milk": 3.49}.');
+      for (const [name, v] of Object.entries(args.price)) {
+        const g = findItem(state.items, name);
+        if (!g) {
+          (changes.not_found ||= []).push(name);
+          continue;
+        }
+        const price = v === null || v === '' ? null : Math.round(dollars(v) * 100) / 100;
+        if (price !== null && !(price >= 0)) throw new ToolError(`price of ${name} must be dollars, e.g. 3.49 (null clears it)`);
+        replaceItem(g, mergeRecord(g, { price }));
+        (changes.priced ||= []).push(price === null ? `${g.name}: cleared` : `${g.name}: ${money(price)}`);
+      }
+    }
+
+    // Bought: an item the pantry has as out is restocked (the owner only: a share link changes the
+    // list alone). stock: true also puts the other picked-up items in the pantry.
+    // An item already put in the pantry is marked `stocked`, so it is never counted twice.
+    const toPantry = (g) => {
+      if (!owner || g.stocked) return;
+      const mark = () => replaceItem(g, mergeRecord(g, { stocked: true }));
+      const p = findPantry(state.pantryRecs, '', g.key);
+      const amount = boughtAmount(g);
+      if (p?.out) {
+        replacePantry(p, mergeRecord(p, { out: null, qty: amount.qty ?? null, unit: amount.unit ?? null }));
+        (changes.restocked ||= []).push(p.name);
+        mark();
+      } else if (args.stock && p) {
+        if (p.qty !== undefined && amount.qty !== undefined && (p.unit || '') === (amount.unit || '')) {
+          replacePantry(p, mergeRecord(p, { qty: Math.round((p.qty + amount.qty) * 100) / 100 }));
+          (changes.restocked ||= []).push(p.name);
+        }
+        mark();
+      } else if (args.stock) {
+        state.pantryRecs.push(stage(clean({ id: newId('pn_'), type: 'pantry', name: g.name, key: g.key, qty: amount.qty, unit: amount.unit })));
+        (changes.stocked ||= []).push(g.name);
+        mark();
+      }
+    };
+
     const setChecked = (names, checked, label) => {
       for (const name of asList(names)) {
         const g = findItem(state.items, name);
@@ -453,8 +590,10 @@ const groceries = defineTool({
           (changes.not_found ||= []).push(name);
           continue;
         }
-        replaceItem(g, mergeRecord(g, { checked: checked || null }));
+        const next = mergeRecord(g, { checked: checked || null });
+        replaceItem(g, next);
         (changes[label] ||= []).push(g.name);
+        if (checked) toPantry(next);
       }
     };
     setChecked(args.check, true, 'checked');
@@ -472,20 +611,34 @@ const groceries = defineTool({
     }
     if (args.clear_checked) {
       for (const g of state.items.filter((x) => x.checked)) {
+        toPantry(g);
         drop(g.id);
         (changes.cleared ||= []).push(g.name);
       }
       state.items = state.items.filter((x) => !x.checked);
     }
 
+    let weekly = budgetRec?.weekly;
+    if (args.budget !== undefined) {
+      const b = Math.round(dollars(args.budget) * 100) / 100;
+      if (!(b >= 0)) throw new ToolError('budget is dollars a week, e.g. 150 (0 removes it).');
+      if (b > 0) stage({ id: BUDGET_ID, type: 'budget', weekly: b });
+      else if (budgetRec) drop(BUDGET_ID);
+      weekly = b || undefined;
+      changes.budget_set = b ? `${money(b)} a week` : 'removed';
+    }
+
     await ctx.store.putMany(D, [...writes.values()]);
     await ctx.store.removeMany(D, [...removes]);
-    const list = groceryAnswer(state);
+    const list = groceryAnswer(state, today, weekly ? { weekly } : null);
     if (!WRITE_ARGS.some((k) => args[k] !== undefined)) return clean(list);
     // A change answers with what changed and the list's size, not the whole list again.
+    const priced = args.price !== undefined || args.budget !== undefined;
     return clean({
       ...changes,
       list: { to_buy: list.to_buy.length, on_sale: list.to_buy.filter((g) => g.sale).length, in_cart: list.in_cart.length },
+      estimate: priced ? list.estimate : undefined,
+      budget: priced ? list.budget : undefined,
     });
   },
 });
