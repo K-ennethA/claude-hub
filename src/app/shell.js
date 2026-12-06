@@ -277,7 +277,11 @@ export function int(form, name) {
 
 export function ratingSelect(name = 'rating', value, placeholder = 'Rating', label = placeholder) {
   const opts = [`<option value="">${esc(placeholder)}</option>`];
-  for (let i = 10; i >= 0; i--) opts.push(`<option value="${i}"${value === i ? ' selected' : ''}>${i}/10</option>`);
+  for (let i = 10; i >= 0; i--) {
+    // A rating with a decimal (an imported 4.25 stars is 8.5) keeps its own option, so saving the row keeps it.
+    if (typeof value === 'number' && !Number.isInteger(value) && value > i && value < i + 1) opts.push(`<option value="${value}" selected>${value}/10</option>`);
+    opts.push(`<option value="${i}"${value === i ? ' selected' : ''}>${i}/10</option>`);
+  }
   return `<select class="small" name="${esc(name)}" aria-label="${esc(label)}">${opts.join('')}</select>`;
 }
 

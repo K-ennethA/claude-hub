@@ -203,17 +203,27 @@ export async function recommendedBy(store, from, name) {
 /**
  * Records of one domain written with their people in one batch (one query): new people first,
  * then the records, then the old links removed, then the new ones. `changes` are withPeople() /
- * recommendedBy() results. Returns the stored records of `domain`, in order.
+ * recommendedBy() results, or any change of the same shape that also carries other records to
+ * write (`put: { domain: [records] }`, e.g. new creators or series) and outside ids (`ids`).
+ * Returns the stored records of `domain`, in order.
  */
 export async function putWithPeople(store, domain, records, ...changes) {
   const people = new Map();
-  for (const c of changes) for (const p of c?.resolved?.put || []) people.set(p.id, p);
+  const extra = {};
+  for (const c of changes) {
+    for (const p of c?.resolved?.put || []) people.set(p.id, p);
+    for (const [d, recs] of Object.entries(c?.put || {})) for (const r of recs) (extra[d] ||= new Map()).set(r.id, r);
+  }
+  if (people.size) extra[PEOPLE] = new Map([...(extra[PEOPLE] || []), ...people]);
+  const put = Object.fromEntries(Object.entries(extra).map(([d, m]) => [d, [...m.values()]]));
+  put[domain] = [...records, ...(put[domain] || [])];
   const out = await store.commit({
-    put: { ...(people.size ? { [PEOPLE]: [...people.values()] } : {}), [domain]: records },
+    put,
     unlink: changes.flatMap((c) => c?.unlink || []),
     link: changes.flatMap((c) => c?.link || []),
+    ids: changes.flatMap((c) => c?.ids || []),
   });
-  return out.put[domain];
+  return out.put[domain].slice(0, records.length);
 }
 
 /** Names of resolved people, for the old JSON fields and for answers. */

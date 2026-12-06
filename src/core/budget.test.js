@@ -55,10 +55,13 @@ function cases(S) {
     ['fitness_delete_entry', { id: 'last', type: 'weight' }],
     // media
     ['media_add_title', { title: 'Andor', kind: 'tv', year: 2022, genres: ['sci-fi', 'drama'], platform: 'Disney+' }],
+    ['media_add_title', { title: 'Glass Harbor', kind: 'movie', year: 2021, genres: ['drama'], creators: ['Ida Director'], tmdb_id: 990001, based_on: `${S.bookReading.title} by ${S.bookReading.author}`, series: 'Hollow Gate', series_position: 4 }, 'tmdb id, based_on, series'],
+    ['media_add_title', { title: 'Some Other Name', kind: 'movie', tmdb_id: 100001, rating: 8.5 }, 'known tmdb id'],
     ['media_log_watch', { title: tvW.name, season: tvW.progress?.season || 1, episode: (tvW.progress?.episode || 0) + 1 }],
     ['media_log_watch', { title: S.movieFinished.name, with: ['sam', 'Zoe', 'Riley'] }, 'with people, one new'],
     ['media_rate', { title: S.movieFinished.name, rating: 8 }],
     ['media_update_title', { title: S.tvFinished.name, platform: 'Netflix' }],
+    ['media_update_title', { title: S.movieFinished.name, based_on: `${S.bookToRead.title} by ${S.bookToRead.author}`, creators: ['Ida Director'] }, 'based_on, creators'],
     ['media_remove', { title: S.tvFinished.name }, 'show with history'],
     ['media_search', { query: S.tvFinished.name.split(/[ :]/).filter((w) => w.length > 3)[0] }],
     ['media_search', { genre: 'sci-fi', min_rating: 8 }, 'genre filter'],
@@ -67,15 +70,29 @@ function cases(S) {
     ['media_history', { since: '2025-12-01' }, '1 year'],
     ['media_history', { title: S.tvFinished.name }, 'one show'],
     ['media_history', { with_whom: 'Sam', since: '2025-12-01' }, 'with Sam, 1 year'],
+    ['media_history', { genre: 'comedy', since: '2025-12-01' }, 'genre, 1 year'],
+    ['media_history', { min_rating: 8, since: '2023-12-01' }, 'min_rating, all'],
+    ['media_history', { with_whom: 'Sam', genre: 'drama', since: '2023-12-01' }, 'with Sam, genre, all'],
     ['media_stats', {}],
     ['media_recommend', { mood: 'something funny' }],
     ['media_recommend', { with_whom: 'Alex' }, 'with Alex'],
     // books
     ['books_add', { title: 'Piranesi', author: 'Susanna Clarke', pages: 272, genres: ['fantasy'], recommended_by: 'Sam' }],
+    ['books_add', { title: 'Clockwork Tide', author: 'Ann Example', isbn: '9780000000019', series: 'Ember Cycle', series_position: 4, pages: 300, genres: ['fantasy'] }, 'isbn and series'],
+    ['books_add', { title: 'A Different Title', isbn: S.isbn, status: 'finished', rating: 8.5 }, 'known isbn'],
     ['books_update', { book: S.bookReading.title, page: (S.bookReading.page || 50) + 20 }],
+    ['books_update', { book: S.bookReading.title, status: 'dropped', page: 99 }, 'dropped at a page'],
+    ['books_update', { book: S.bookReading.title, author: 'Ann Example', series: 'Starlight Saga', series_position: 4 }, 'author and series'],
     ['books_list', {}],
+    ['books_list', { genre: 'fantasy' }, 'genre'],
+    ['books_list', { author: 'Le Guin', status: 'all' }, 'author'],
+    ['books_list', { min_rating: 8, sort: 'rating', status: 'finished', limit: 100 }, 'min_rating by rating, 100'],
+    ['books_list', { query: 'glass' }, 'text query'],
+    ['books_list', { status: 'finished', since: '2026-01-01', sort: 'pages' }, 'this year by pages'],
+    ['books_list', { status: 'to_read', sort: 'title' }, 'to read by title'],
     ['books_remove', { book: S.bookToRead.title }],
     ['books_recommend', {}],
+    ['books_recommend', { mood: 'something cozy', genre: 'fantasy', max_pages: 400 }, 'mood, genre, short'],
     // food
     ['food_log_visit', { place: S.place.name, dishes: [{ name: S.placeDish.name, rating: 9, would_order_again: true }], rating: 8 }],
     ['food_log_visit', { place: S.place.name, with: ['Sam', 'zoe', 'my mom'], rating: 7 }, 'with people'],
@@ -179,4 +196,41 @@ test('every tool stays inside its budgets with three years of history', { timeou
     for (const r of show) console.log(`${pad(r.tool, 44)}${pad(r.kind, 6)}${pad(r.queries, 4)}${pad(r.rows, 6)}${pad(r.tokens, 7)}${pad(r.ms, 5)}${r.problems.join('; ')}`);
   }
   assert.equal(failing.length, 0, `${failing.length} of ${rows.length} cases over budget`);
+});
+
+// The import pages (src/app/imports.js) are not tools, but each request imports one piece of a
+// file in the same Worker, so a piece has the same budgets as a write: rows and queries.
+test('one piece of an import stays inside the budgets, half of it already in the library', { timeout: 60_000 }, async () => {
+  const { importBooks } = await import('../domains/books/import.js');
+  const { importTitles } = await import('../domains/media/import.js');
+  const { ROWS_PER_REQUEST } = await import('../app/imports.js');
+  const { ctx } = await historyContext();
+  const books = await ctx.store.list('books', { type: 'book', all: true, fields: ['title', 'author'] });
+  const titles = await ctx.store.list('media', { type: 'title', where: { kind: 'movie' }, all: true, fields: ['name', 'year'] });
+  const half = ROWS_PER_REQUEST / 2;
+  const bookRows = Array.from({ length: ROWS_PER_REQUEST }, (_, i) => {
+    const known = books[i % books.length];
+    return i < half
+      ? { 'Book Id': String(5000 + i), Title: known.title, Author: known.author, 'My Rating': '4', 'Exclusive Shelf': 'read', Bookshelves: 'favourites', 'Date Read': '2024/05/01' }
+      : { 'Book Id': String(5000 + i), Title: `Imported Book ${i} (Imported Series, #${i})`, Author: `Writer ${i % 30}`, ISBN13: '', 'My Rating': String(i % 6), 'Exclusive Shelf': i % 3 ? 'read' : 'to-read', Bookshelves: 'fantasy, owned', 'Number of Pages': '320' };
+  });
+  const diaryRows = Array.from({ length: ROWS_PER_REQUEST }, (_, i) => {
+    const known = titles[i % titles.length];
+    return i < half
+      ? { Name: known.name, Year: String(known.year || ''), 'Letterboxd URI': `https://boxd.it/x${i}`, Rating: '4', Rewatch: 'Yes', Tags: 'cinema', 'Watched Date': '2025-03-01' }
+      : { Name: `Imported Film ${i}`, Year: '2019', 'Letterboxd URI': `https://boxd.it/x${i}`, Rating: '3.5', Rewatch: '', Tags: 'sci-fi', 'Watched Date': '2025-03-02' };
+  });
+  for (const [what, run] of [['books (Goodreads)', () => importBooks(ctx, bookRows, 'goodreads')], ['films (Letterboxd diary)', () => importTitles(ctx, diaryRows, 'diary')]]) {
+    for (const pass of ['first', 'again']) {
+      const q0 = ctx.queries();
+      const r0 = ctx.rows();
+      const counts = await run();
+      const queries = ctx.queries() - q0;
+      const rows = ctx.rows() - r0;
+      if (process.env.BUDGET_REPORT) console.log(`import ${what}, ${pass}: ${queries} queries, ${rows} rows`, JSON.stringify(counts));
+      assert.ok(queries <= FREE_QUERY_LIMIT, `${what} ${pass}: ${queries} queries`);
+      assert.ok(rows <= MAX_ROWS, `${what} ${pass}: ${rows} rows`);
+      if (pass === 'again') assert.equal(counts.added + counts.updated, 0, `${what}: importing again changes nothing`);
+    }
+  }
 });

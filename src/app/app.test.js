@@ -205,3 +205,56 @@ test('sharing: a private link shows the plan and list, takes requests, and can b
   assert.equal((await get(e, path)).status, 404);
   assert.equal((await post(e, path, { action: 'add', item: 'x' })).status, 404);
 });
+
+test('imports: a big export goes in pieces, each inside the query budget, and the page continues without JavaScript', async () => {
+  const { ROWS_PER_REQUEST } = await import('./imports.js');
+  const { Store } = await import('../core/store.js');
+  const e = env();
+  const { cookie } = await signIn(e);
+  const html = await (await get(e, '/books/import', cookie)).text();
+  assert.match(html, /enctype="multipart\/form-data"/);
+  assert.match(html, /Goodreads/);
+  assert.match(await (await get(e, '/media/import', cookie)).text(), /diary\.csv/);
+
+  const header = 'Book Id,Title,Author,ISBN,ISBN13,My Rating,Binding,Number of Pages,Original Publication Year,Date Read,Date Added,Bookshelves,Exclusive Shelf,Read Count';
+  const lines = [header];
+  const n = ROWS_PER_REQUEST * 2 + 30;
+  for (let i = 1; i <= n; i++) lines.push(`${i},"Generic Book ${i}, Part ${i % 7}",Author ${i % 40},,,${i % 6},Paperback,${200 + i},${1950 + (i % 70)},2024/01/${String(1 + (i % 28)).padStart(2, '0')},2023/12/01,"${i % 3 ? 'fantasy' : 'mystery, owned'}",${i % 4 ? 'read' : 'to-read'},1`);
+  const file = new File([lines.join('\n')], 'goodreads_library_export.csv', { type: 'text/csv' });
+  const send = (fields) => {
+    const body = new FormData();
+    for (const [k, v] of Object.entries(fields)) body.set(k, v);
+    body.set('file', file);
+    return handleApp(new Request(`${ORIGIN}/books/import`, { method: 'POST', headers: { Origin: ORIGIN, Cookie: cookie }, body }), e);
+  };
+
+  let fields = { action: 'import', offset: '0' };
+  let pieces = 0;
+  for (;;) {
+    const q0 = e.DB.queries;
+    const res = await send(fields);
+    assert.equal(res.status, 200);
+    assert.ok(e.DB.queries - q0 <= 25, `${e.DB.queries - q0} queries in one piece`);
+    const page = await res.text();
+    pieces++;
+    if (/data-done="1"/.test(page)) {
+      assert.equal(/Import finished.<\/b> ([^<]*?) <a/.exec(page)?.[1], `${n} books: ${n} added.`);
+      break;
+    }
+    // The next piece's form works without JavaScript: the same fields, plus the file again.
+    assert.match(page, /Pick the same file again/);
+    const state = /data-state="([^"]+)"/.exec(page)[1].replace(/&#(\d+);/g, (_, c) => String.fromCharCode(c));
+    fields = { action: 'import', ...Object.fromEntries(new URLSearchParams(state)) };
+  }
+  assert.equal(pieces, 3);
+  const store = new Store(e.DB);
+  assert.equal((await store.list('books', { type: 'book', all: true, fields: [] })).length, n);
+
+  // A file that is not an export is refused on the page.
+  const bad = new FormData();
+  bad.set('action', 'import');
+  bad.set('file', new File(['Name,Calories\nToast,90\n'], 'food.csv'));
+  const res = await handleApp(new Request(`${ORIGIN}/books/import`, { method: 'POST', headers: { Origin: ORIGIN, Cookie: cookie }, body: bad }), e);
+  assert.equal(res.status, 400);
+  assert.match(await res.text(), /doesn&#39;t look like|doesn't look like/);
+});

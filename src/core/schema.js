@@ -71,6 +71,19 @@ CREATE TABLE IF NOT EXISTS links (
 );
 CREATE INDEX IF NOT EXISTS idx_links_to ON links (to_domain, to_id, rel);`,
   },
+  {
+    name: '0007_external_ids.sql',
+    sql: `
+CREATE TABLE IF NOT EXISTS external_ids (
+  source TEXT NOT NULL,
+  ext_id TEXT NOT NULL,
+  domain TEXT NOT NULL,
+  id     TEXT NOT NULL,
+  PRIMARY KEY (source, ext_id),
+  FOREIGN KEY (domain, id) REFERENCES records (domain, id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_external_ids_record ON external_ids (domain, id);`,
+  },
 ];
 
 /** Statements of a migration file: comments removed, split on `;`. Enough for our plain DDL. */

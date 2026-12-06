@@ -21,7 +21,7 @@ function addForm(open) {
 </form>
 <p class="muted">Tip: ask Claude to <q>fill in authors, page counts and genres for my books</q> so progress and recommendations work better.</p>
 </details>
-<p><a class="btn" href="/books/intake">Quick add from popular books</a></p></section>`;
+<p><a class="btn" href="/books/intake">Quick add from popular books</a> <a class="btn" href="/books/import">Import from Goodreads or StoryGraph</a></p></section>`;
 }
 
 function readingRow(b) {

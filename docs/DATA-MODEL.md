@@ -463,12 +463,47 @@ Each phase is shippable on its own and leaves every hub working.
   the same call. Repeated home meals become recipe suggestions in `food_recommend`.
 - Migration `0006_food.sql`.
 
-**Phase 4: across books, shows and movies (medium)**
-- `external_ids`. `adaptation_of`, `in_series`, `by` links.
-- Shared tag vocabulary; one taste profile used by both recommenders.
-- "Read before you watch" and "the movie of the book you loved" in recommendations.
-- Import tools for Goodreads, StoryGraph and Letterboxd CSV exports, de-duplicated by ISBN or
-  TMDB id.
+**Phase 4: across books, shows and movies (medium). Done.**
+- `external_ids` as above (sources `isbn` as ISBN-13, `goodreads`, `storygraph`, `tmdb` as
+  "movie/603" or "tv/1399", `imdb`, `letterboxd`). An id that already names a record keeps it
+  (first wins), so an import never moves one. `Store`: `commit({ ids })`, `findExternal` (many
+  ids in one query), `externalIdsOf`. `books_add` / `books_update` take `isbn`,
+  `media_add_title` / `media_update_title` take `tmdb_id`: the same id never makes two records.
+- Links (`src/core/works.js`): `by` (book or title → a `creator` record in a new `creators`
+  domain, `data.role` author, director or creator; creators are not people, so an author never
+  matches a dinner guest), `in_series` (→ a `series` record in the member's domain, with a
+  position), `adaptation_of` (title → book). A title keeps the book it adapts as `based_on`
+  ("Dune by Frank Herbert") and `based_on_key`; books and titles keep a `key` (normalised
+  title), so adaptations and imports match in SQL without loading a catalog. The link is made
+  from whichever side is saved second. `Store.linksOf` reads every link of one relation (with
+  the linked record's fields) in one query.
+- One genre vocabulary for both domains (`src/core/genres.js`): "Science Fiction", "sci fi"
+  and "SF" are all "sci-fi"; a shelf or tag that names a genre becomes one.
+- One taste profile (`src/core/taste.js`) from both catalogs: genre affinity weighted by
+  rating, loved creators, and the adaptation pairs. `books_recommend` returns `taste` (top
+  genres and creators across books and screen), `next_in_series`, `read_before_watching`
+  (books whose adaptation is on the watchlist) and `from_screen` (books behind shows they
+  loved); candidates are scored with those. `media_recommend` adds `from_books` (the movie or
+  show of a book they loved), `next_in_series` for franchises, `read_first` on candidates whose
+  book is unread, and `taste.top_creators` / `taste.loved_books`.
+- Filters as arguments, not tools: `books_list` takes `genre`, `author`, `min_rating`, `query`,
+  `sort` (rating, title, added, pages, finished) and `limit`, filtered and sorted in SQL
+  (`Store`: `contains` and `has_contains` conditions, ranked orders such as high priority
+  first). `media_history` takes `genre` and `min_rating`, applied to the watch's title in SQL
+  (`parentWhere`).
+- Ratings keep one decimal everywhere in books and media (StoryGraph's 4.25 stars is 8.5). A
+  book set to `dropped` keeps the page reached and `dropped_date`.
+- Imports from Goodreads, StoryGraph and Letterboxd CSV exports at `/books/import` and
+  `/media/import` (`src/core/csv.js`, `src/domains/*/import.js`, `src/app/imports.js`): 100
+  rows per request, parsed from where the last piece stopped, matched by outside id then by
+  key and author or year, merged without duplicates (status only moves forward, ratings fill
+  gaps), so importing a file twice changes nothing. A piece costs at most about ten queries.
+  Letterboxd diary rows become watch logs with their dates, rewatch flags, tags and ratings.
+- Backfills: `books-keys`, `books-genres`, `books-creators`, `books-adaptations`, `media-keys`,
+  `media-genres`, `media-creators`.
+- Different from the plan: no `openlibrary` source and no outside lookups (Claude passes ids it
+  knows). Imports are owner web pages, not tools: a CSV is a file upload, not something Claude
+  should carry through its context.
 - Migration `0007_external_ids.sql`.
 
 **Phase 5: occasions, lists and goals (medium)**
