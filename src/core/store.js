@@ -314,12 +314,13 @@ export class Store {
   /**
    * Text search, first pass: records containing any word of `text` (ignoring case and accents,
    * plurals trimmed), newest first, up to `limit` (default 200). Rank them in code with search().
+   * `every: true` keeps only records containing every word (a name looked up exactly).
    */
-  async find(domain, { text, limit = 200, ...q } = {}) {
+  async find(domain, { text, limit = 200, every = false, ...q } = {}) {
     const words = searchWords(text);
     if (!words.length) return this.list(domain, { ...q, limit });
     const base = this.#query(domain, q);
-    base.where.push(`(${words.map(() => 'instr(lower(data), ?) > 0').join(' OR ')})`);
+    base.where.push(`(${words.map(() => 'instr(lower(data), ?) > 0').join(every ? ' AND ' : ' OR ')})`);
     base.args.push(...words);
     const { results } = await this.db
       .prepare(`SELECT ${selectSql(q.fields)} FROM records WHERE ${base.where.join(' AND ')} ORDER BY ${orderSql(q.order)} LIMIT ?`)
@@ -438,14 +439,16 @@ export class Store {
   }
 
   // ---------- links and writes across domains ----------
-  // A link is { from: [domain, id], rel, to: [domain, id], position?, data? }; `rel` is one of
-  // RELS (src/core/links.js). Both ends must exist when it is written (foreign keys), so write
-  // new records and their links together with commit(), which puts records first.
+  // A link is { from: [domain, id], rel, to: [domain, id], position?, data?, keep? }; `rel` is one
+  // of RELS (src/core/links.js). Both ends must exist when it is written (foreign keys), so write
+  // new records and their links together with commit(), which puts records first. Writing a link
+  // that exists replaces its position and data, unless `keep: true`: then it is left as it is
+  // (putting something on a list again keeps its place and note).
 
   #linkStmt(l, ts) {
     const [fd, fi] = linkEnd(l.from, 'from');
     const [td, ti] = linkEnd(l.to, 'to');
-    return this.db.prepare(LINK_UPSERT).bind(fd, fi, checkRel(l.rel), td, ti, l.position ?? null, JSON.stringify(l.data ?? {}), ts);
+    return this.db.prepare(l.keep ? LINK_INSERT : LINK_UPSERT).bind(fd, fi, checkRel(l.rel), td, ti, l.position ?? null, JSON.stringify(l.data ?? {}), ts);
   }
 
   /** { from?, to?, rel? }: the links of one record (either end), optionally of one relation. */
@@ -561,6 +564,7 @@ export class Store {
       }
       parts.push(
         `SELECT '${d}' AS dir, l.${self}_domain AS of_domain, l.${self}_id AS of_id, l.rel AS rel, l.position AS position, l.data AS link_data, ` +
+          `COALESCE(l.position, 9e15) AS sort_pos, l.created_at AS linked_at, ` +
           `r.domain AS domain, ${R_WHEN} AS sort_when, ${selectSql(fields, 'r')} ` +
           `FROM links l JOIN records r ON r.domain = l.${other}_domain AND r.id = l.${other}_id WHERE ${where.join(' AND ')}`
       );
@@ -575,10 +579,13 @@ export class Store {
    *   rel      a relation or array of them      dir     'out' | 'in' | 'both' (default)
    *   domains  the other record's domain(s)     type    its type(s)
    *   since, until, fields, limit (default 50)  as in list()
+   *   order    'position': in the links' order instead (a list's items: by position, then the
+   *            ones without a position in the order they were linked)
    */
-  async related(domain, id, { limit = 50, ...q } = {}) {
+  async related(domain, id, { limit = 50, order, ...q } = {}) {
     const { sql, args } = this.#relatedSql(domain, [String(id)], q);
-    const { results } = await this.db.prepare(`${sql} ORDER BY sort_when DESC, created_at DESC LIMIT ?`).bind(...args, limit).all();
+    const by = order === 'position' ? 'sort_pos, linked_at, sort_when' : 'sort_when DESC, created_at DESC';
+    const { results } = await this.db.prepare(`${sql} ORDER BY ${by} LIMIT ?`).bind(...args, limit).all();
     return results.map((row) => relatedRecord(row, q.fields));
   }
 
@@ -664,8 +671,12 @@ export class Store {
     return results.flat().filter((row) => row.n > 0).map(({ n, last, ...k }) => ({ ...k, count: n, last }));
   }
 
-  /** WHERE for timeline(): a date range over chosen [domain, type] pairs of every domain. */
-  #timelineWhere(kinds, since, until) {
+  /**
+   * WHERE for timeline(): a date range over chosen [domain, type] pairs of every domain.
+   * `unlinked: { rel, to: [domain, id] }` leaves out records that already have that link (with
+   * `to` omitted: that relation to anything), e.g. what happened during a trip but isn't on it.
+   */
+  #timelineWhere(kinds, since, until, unlinked) {
     if (!kinds?.length) throw new Error('timeline needs kinds: [[domain, type], ...]');
     const where = [`(domain, type) IN (VALUES ${kinds.map(() => '(?, ?)').join(', ')})`];
     const args = [];
@@ -681,16 +692,26 @@ export class Store {
       where.splice(since ? 1 : 0, 0, `${WHEN} < ?`);
       args.splice(since ? 1 : 0, 0, after(until));
     }
+    if (unlinked) {
+      const cond = ['l.from_domain = records.domain', 'l.from_id = records.id', 'l.rel = ?'];
+      args.push(checkRel(unlinked.rel));
+      if (unlinked.to) {
+        const [td, ti] = linkEnd(unlinked.to, 'unlinked.to');
+        cond.push('l.to_domain = ?', 'l.to_id = ?');
+        args.push(td, ti);
+      }
+      where.push(`NOT EXISTS (SELECT 1 FROM links l WHERE ${cond.join(' AND ')})`);
+    }
     return { where, args };
   }
 
   /**
    * Records of several domains in a date range, newest first: the timeline. One query, on the
    * idx_records_timeline index. `kinds` is a list of [domain, type]; each record also gets
-   * `domain`. fields and limit (default 50) as in list().
+   * `domain`. fields and limit (default 50) as in list(); `unlinked` as in #timelineWhere.
    */
-  async timeline({ kinds, since, until, fields, limit = 50 } = {}) {
-    const q = this.#timelineWhere(kinds, since, until);
+  async timeline({ kinds, since, until, unlinked, fields, limit = 50 } = {}) {
+    const q = this.#timelineWhere(kinds, since, until, unlinked);
     const { results } = await this.db
       .prepare(`SELECT domain, ${selectSql(fields)} FROM records WHERE ${q.where.join(' AND ')} ORDER BY ${orderSql()} LIMIT ?`)
       .bind(...q.args, limit)
@@ -699,8 +720,8 @@ export class Store {
   }
 
   /** How many records of each [domain, type] fall in a date range. One query. Returns [{ domain, type, count }]. */
-  async timelineTotals({ kinds, since, until } = {}) {
-    const q = this.#timelineWhere(kinds, since, until);
+  async timelineTotals({ kinds, since, until, unlinked } = {}) {
+    const q = this.#timelineWhere(kinds, since, until, unlinked);
     const { results } = await this.db
       .prepare(`SELECT domain, type, COUNT(*) AS n FROM records WHERE ${q.where.join(' AND ')} GROUP BY domain, type`)
       .bind(...q.args)
@@ -714,6 +735,8 @@ export class Store {
 const LINK_UPSERT = `INSERT INTO links (from_domain, from_id, rel, to_domain, to_id, position, data, created_at)
   VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   ON CONFLICT (from_domain, from_id, rel, to_domain, to_id) DO UPDATE SET position = excluded.position, data = excluded.data`;
+const LINK_INSERT = `INSERT INTO links (from_domain, from_id, rel, to_domain, to_id, position, data, created_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`;
 
 // WHEN for the records table joined as `r`.
 const R_WHEN = 'COALESCE(r.date, r.created_at)';

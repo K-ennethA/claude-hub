@@ -12,7 +12,7 @@ const linked = async (ctx, domain, id, rel = 'with') => (await ctx.store.related
 
 test('module shape', () => {
   assert.equal(hub.name, 'hub');
-  assert.deepEqual(hub.tools.map((t) => t.name), ['hub_timeline', 'hub_people']);
+  assert.deepEqual(hub.tools.map((t) => t.name), ['hub_timeline', 'hub_people', 'hub_lists', 'hub_goals']);
   assert.equal(TOOLS.get('hub_timeline').annotations.readOnlyHint, true);
   assert.equal(TOOLS.get('hub_people').annotations.readOnlyHint, false);
 });

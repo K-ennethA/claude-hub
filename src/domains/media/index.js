@@ -21,6 +21,7 @@ import { defineTool, ToolError, localDate } from '../../core/tools.js';
 import { search, fold } from '../../core/search.js';
 import { newId, mergeRecord } from '../../core/store.js';
 import { withInput, withPeople, recommendedBy, putWithPeople, newPeople, recordsWith, peopleBackfill, splitNames } from '../../core/people.js';
+import { tripInput, onTrip, listInput, onLists, addedTo } from '../../core/lists.js';
 import {
   resolveTitle, nameScore, canonGenre, toList, genreMatches, platformKey, parseDay, addDays, daysBetween,
   checkRating, checkYear, prune, progressKey, progressLabel, nextUp, normalizeName, AUTO_MATCH,
@@ -220,6 +221,7 @@ const addTitle = defineTool({
     status: { type: 'string', enum: STATUSES, description: 'Default "watchlist" for new titles.' },
     rating: { type: 'number', description: '0-10, only if they already watched it.' },
     new_title: { type: 'boolean', description: 'Force a separate new title even if a similar name exists (e.g. a remake). Use after an ambiguity error.' },
+    list: listInput(),
   },
   required: ['title'],
   handler: async (args, ctx) => {
@@ -239,8 +241,9 @@ const addTitle = defineTool({
         started_date: status === 'watching' ? today : undefined,
       }));
       const rb = await recommendedBy(ctx.store, [D, rec.id], args.recommended_by);
-      const [saved] = await putWithPeople(ctx.store, D, [rec], rb);
-      return prune({ action: 'created', title: view(saved), new_people: newPeople(rb) });
+      const lists = await onLists(ctx.store, [D, rec.id], args.list);
+      const [saved] = await putWithPeople(ctx.store, D, [rec], rb, lists);
+      return prune({ action: 'created', title: view(saved), new_people: newPeople(rb), added_to: addedTo(lists) });
     }
 
     const changes = fillChanges(existing, meta);
@@ -258,9 +261,10 @@ const addTitle = defineTool({
     }
     if (rating !== undefined && rating !== existing.rating) changes.rating = rating;
     const rb = await recommendedBy(ctx.store, [D, existing.id], args.recommended_by);
-    if (!Object.keys(changes).length && !rb.link.length) return prune({ action: 'unchanged', title: view(existing), note });
-    const [saved] = await putWithPeople(ctx.store, D, [mergeRecord(existing, changes)], rb);
-    return prune({ action: 'updated', title: view(saved), changed: Object.keys(changes), recommended_by: rb.names[0], new_people: newPeople(rb), note });
+    const lists = await onLists(ctx.store, [D, existing.id], args.list);
+    if (!Object.keys(changes).length && !rb.link.length && !lists.link.length) return prune({ action: 'unchanged', title: view(existing), note });
+    const [saved] = await putWithPeople(ctx.store, D, [mergeRecord(existing, changes)], rb, lists);
+    return prune({ action: 'updated', title: view(saved), changed: Object.keys(changes), recommended_by: rb.names[0], new_people: newPeople(rb), added_to: addedTo(lists), note });
   },
 });
 
@@ -383,6 +387,7 @@ const logWatch = defineTool({
     rewatch: { type: 'boolean', description: 'Override automatic rewatch detection.' },
     with: withInput('they watched with'),
     with_whom: str('Older name for with.'),
+    trip: tripInput(),
     notes: str('Thoughts on this viewing.'),
     platform: META_INPUT.platform,
     genres: META_INPUT.genres,
@@ -412,6 +417,7 @@ const logWatch = defineTool({
     const changes = created ? {} : fillChanges(title, meta);
     const watch = { id: newId('w_'), type: 'watch', date, parent: title.id, title_id: title.id, title_name: title.name, kind: title.kind };
     const people = await withPeople(ctx.store, [D, watch.id], [...splitNames(args.with), ...splitNames(args.with_whom)]);
+    const trip = await onTrip(ctx.store, [D, watch.id], args.trip, { day: date });
     let hint;
 
     if (title.kind === 'movie') {
@@ -456,7 +462,7 @@ const logWatch = defineTool({
     changes.watch_count = (title.watch_count || 0) + 1;
     if (!title.last_watched || date > title.last_watched) changes.last_watched = date;
 
-    const [updated, saved] = await putWithPeople(ctx.store, D, [mergeRecord(title, changes), watch], people);
+    const [updated, saved] = await putWithPeople(ctx.store, D, [mergeRecord(title, changes), watch], people, trip);
     const newStatus = updated.status;
     return prune({
       logged: watchView(saved),
@@ -465,6 +471,7 @@ const logWatch = defineTool({
       status_change: prevStatus !== newStatus ? `${prevStatus ?? 'new'} -> ${newStatus}` : undefined,
       previous_rating: rating !== undefined && title.rating !== undefined && title.rating !== rating ? title.rating : undefined,
       new_people: newPeople(people),
+      added_to: addedTo(trip),
       hint,
     });
   },
@@ -1272,4 +1279,5 @@ export default {
   tools: [addTitle, logWatch, rate, updateTitle, remove, searchTool, watchlist, history, stats, recommend],
   backfills: [watchParentBackfill, titleTotalsBackfill, foldBackfill('media-search-fold', D), watchPeopleBackfill, titlePeopleBackfill],
   timeline: timelineEntries,
+  listable: ['title'], // what hub_lists can find by name to put on a list or a trip
 };

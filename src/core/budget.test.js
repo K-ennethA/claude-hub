@@ -20,9 +20,9 @@ export const MAX_READ_QUERIES = 15;
 
 // Reads that summarise or plan get the larger answer budget.
 const BIG = /_recommend$|_stats$|^kitchen_meal_plan$|^kitchen_groceries$|^kitchen_deals$|^fitness_suggest_workout$/;
-// Writes that report what they matched, so they answer like a read. hub_people lists people
-// and only writes when asked to edit one.
-const REPORTING_WRITES = new Set(['kitchen_save_deals', 'kitchen_groceries', 'hub_people']);
+// Writes that report what they matched, so they answer like a read. hub_people, hub_lists and
+// hub_goals list things and only write when asked to change one.
+const REPORTING_WRITES = new Set(['kitchen_save_deals', 'kitchen_groceries', 'hub_people', 'hub_lists', 'hub_goals']);
 
 function kindOf(tool) {
   if (BIG.test(tool.name)) return 'big';
@@ -40,6 +40,7 @@ function cases(S) {
     ['fitness_log_meal', { items: [{ name: 'turkey sandwich', quantity: '1', calories: 450, protein_g: 30, carbs_g: 42, fat_g: 16, estimated: true }], meal: 'lunch' }],
     ['fitness_log_workout', { kind: 'strength', duration_min: 60, exercises: [{ name: 'bench press', sets: 3, reps: 8, weight: 185, unit: 'lb' }, { name: 'back squat', sets: 5, reps: 5, weight: 225, unit: 'lb' }] }],
     ['fitness_log_workout', { kind: 'run', distance: 3.1, duration_min: 28, with: 'Jordan' }, 'with a person'],
+    ['fitness_log_workout', { kind: 'run', distance: 4, duration_min: 36, date: '2026-04-05', trip: 'Tokyo' }, 'on a trip'],
     ['fitness_log_weight', { weight: 181.4 }],
     ['fitness_set_goals', { calories: 2100 }],
     ['fitness_get_goals', {}],
@@ -57,6 +58,8 @@ function cases(S) {
     ['media_add_title', { title: 'Andor', kind: 'tv', year: 2022, genres: ['sci-fi', 'drama'], platform: 'Disney+' }],
     ['media_log_watch', { title: tvW.name, season: tvW.progress?.season || 1, episode: (tvW.progress?.episode || 0) + 1 }],
     ['media_log_watch', { title: S.movieFinished.name, with: ['sam', 'Zoe', 'Riley'] }, 'with people, one new'],
+    ['media_log_watch', { title: S.movieFinished.name, trip: 'Ski weekend' }, 'a new trip'],
+    ['media_add_title', { title: 'Paddington 2', kind: 'movie', year: 2017, genres: ['family', 'comedy'], list: 'comfort movies' }, 'on a list'],
     ['media_rate', { title: S.movieFinished.name, rating: 8 }],
     ['media_update_title', { title: S.tvFinished.name, platform: 'Netflix' }],
     ['media_remove', { title: S.tvFinished.name }, 'show with history'],
@@ -72,6 +75,7 @@ function cases(S) {
     ['media_recommend', { with_whom: 'Alex' }, 'with Alex'],
     // books
     ['books_add', { title: 'Piranesi', author: 'Susanna Clarke', pages: 272, genres: ['fantasy'], recommended_by: 'Sam' }],
+    ['books_add', { title: 'The Remains of the Day', author: 'Kazuo Ishiguro', pages: 258, list: ['books to gift', 'Lisbon trip'] }, 'on a list and a trip'],
     ['books_update', { book: S.bookReading.title, page: (S.bookReading.page || 50) + 20 }],
     ['books_list', {}],
     ['books_remove', { book: S.bookToRead.title }],
@@ -79,6 +83,10 @@ function cases(S) {
     // food
     ['food_log_visit', { place: S.place.name, dishes: [{ name: S.placeDish.name, rating: 9, would_order_again: true }], rating: 8 }],
     ['food_log_visit', { place: S.place.name, with: ['Sam', 'zoe', 'my mom'], rating: 7 }, 'with people'],
+    ['food_log_visit', { place: S.place.name, dishes: [S.placeDish.name], date: '2026-04-06', trip: 'Tokyo trip' }, 'on a trip'],
+    ['food_add_place', { name: 'Ramen Nagi', area: 'downtown', status: 'want_to_try', list: 'date night' }, 'on a list'],
+    ['food_save_recipe', { name: S.recipe.name, list: 'holiday menu' }, 'on a new list'],
+    ['food_log_cooked', { recipe: S.recipe.name, trip: "Mom's 60th" }, 'for an occasion'],
     ['food_add_place', { name: 'Ramen Nagi', area: 'downtown', cuisine: ['japanese', 'ramen'], status: 'want_to_try' }],
     ['food_rate_dish', { dish: S.placeDish.name, place: S.place.name, rating: 9 }],
     ['food_save_recipe', { name: 'Sheet Pan Gnocchi', cuisine: 'italian', ingredients: ['1 lb gnocchi', '1 pint cherry tomatoes', '1 red onion', '2 tbsp olive oil', '4 oz mozzarella'], steps: ['Heat oven to 425F', 'Toss everything on a sheet pan', 'Roast 25 minutes'], time_min: 35, servings: 4 }],
@@ -121,6 +129,22 @@ function cases(S) {
     ['hub_timeline', { since: '2026-01-01', until: '2026-12-31' }, 'a year'],
     ['hub_timeline', { with: 'Sam', days: 90 }, 'with Sam, 90 days'],
     ['hub_timeline', { domains: ['food', 'media'], days: 30, limit: 80 }, 'food and media, 30 days, limit 80'],
+    ['hub_timeline', { trip: 'Tokyo' }, 'a trip'],
+    ['hub_lists', {}],
+    ['hub_lists', { name: 'Tokyo trip' }, 'a trip'],
+    ['hub_lists', { name: 'comfort movies' }, 'a list'],
+    ['hub_lists', { name: 'comfort movies', limit: 500 }, 'a list, all'],
+    ['hub_lists', { name: 'Japan', add_suggested: true }, 'add suggested'],
+    ['hub_lists', { name: 'Movie night', add: [S.movieFinished.name, { item: S.tvFinished.name, note: 'season 1 only' }, `book: ${S.bookReading.title}`, S.place.name] }, 'new list, 4 items'],
+    ['hub_lists', { name: 'comfort movies', move: { item: S.listMovie, to: 1 } }, 'reorder'],
+    ['hub_lists', { name: 'date night', remove: [S.listPlace], add: [{ item: S.recipe.name, note: 'make it together' }] }, 'remove and add'],
+    ['hub_lists', { name: 'Tokyo trip', date: '2026-04-01', place: 'Tokyo and Kyoto' }, 'edit dates'],
+    ['hub_lists', { name: 'Portland weekend', delete: true }, 'delete'],
+    ['hub_goals', {}],
+    ['hub_goals', { metric: 'cooking', target: 4, period: 'week' }, 'change'],
+    ['hub_goals', { metric: 'workouts', target: 5 }, 'a fitness setting'],
+    ['hub_goals', { metric: 'weight', target: 175, milestones: [182, 178] }, 'weight'],
+    ['hub_goals', { metric: 'books', period: 'year', remove: true }, 'remove'],
     ['hub_people', {}],
     ['hub_people', { name: 'Sam' }, 'one person'],
     ['hub_people', { name: 'zoe', relation: 'friend', notes: 'vegetarian' }, 'edit'],

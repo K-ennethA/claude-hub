@@ -14,6 +14,8 @@
 import { defineTool, ToolError, localDate } from '../../core/tools.js';
 import { newId } from '../../core/store.js';
 import { recommendedBy, putWithPeople, newPeople, peopleBackfill } from '../../core/people.js';
+import { listInput, onLists, addedTo } from '../../core/lists.js';
+import { goalsFor } from '../../core/goals.js';
 
 const D = 'books';
 const STATUSES = ['to_read', 'reading', 'finished', 'dropped'];
@@ -127,6 +129,7 @@ const add = defineTool({
     status: { type: 'string', enum: STATUSES, description: 'Default to_read for a new book.' },
     rating: { type: 'number', description: '0-10, for finished books.' },
     ...BOOK_INPUT,
+    list: listInput(),
   },
   required: ['title'],
   handler: async (args, ctx) => {
@@ -142,8 +145,9 @@ const add = defineTool({
       });
       if (args.status && args.status !== 'to_read') b = withStatus(b, args.status, today);
       const rb = await recommendedBy(ctx.store, [D, b.id], args.recommended_by);
-      const [saved] = await putWithPeople(ctx.store, D, [clean(b)], rb);
-      return clean({ action: 'created', book: bookView(saved), new_people: newPeople(rb) });
+      const lists = await onLists(ctx.store, [D, b.id], args.list);
+      const [saved] = await putWithPeople(ctx.store, D, [clean(b)], rb, lists);
+      return clean({ action: 'created', book: bookView(saved), new_people: newPeople(rb), added_to: addedTo(lists) });
     }
     let b = { ...existing };
     // A recommender is only filled in when the book has none, like the other details.
@@ -160,8 +164,9 @@ const add = defineTool({
     }
     if (rating !== undefined) b.rating = rating;
     const { created_at, updated_at, device, ...rest } = b;
-    const [saved] = await putWithPeople(ctx.store, D, [clean(rest)], rb);
-    return clean({ action: 'updated', book: bookView(saved), new_people: newPeople(rb), note });
+    const lists = await onLists(ctx.store, [D, b.id], args.list);
+    const [saved] = await putWithPeople(ctx.store, D, [clean(rest)], rb, lists);
+    return clean({ action: 'updated', book: bookView(saved), new_people: newPeople(rb), added_to: addedTo(lists), note });
   },
 });
 
@@ -311,7 +316,7 @@ const list = defineTool({
   description:
     'The owner\'s books: what they are reading (with progress), their to-read list, and finished books (newest first) with ratings. ' +
     '"What am I reading?", "what\'s on my reading list?", "what did I read this year?", "how many books this year?". Optional query filters by title, author or genre. ' +
-    'Returns { counts, this_year: { finished, pages }, reading, to_read, finished, more? }: counts are full section sizes, each section ' +
+    'Returns { counts, this_year: { finished, pages }, goals? (reading goals and their pace), reading, to_read, finished, more? }: counts are full section sizes, each section ' +
     'shows up to `limit` books (default 10; "more" says which sections were cut). For one section, pass status.',
   input: {
     status: { type: 'string', enum: ['all', ...STATUSES], description: 'Default all (dropped only when asked).' },
@@ -341,6 +346,8 @@ const list = defineTool({
     const out = { counts: {} };
     const thisYear = books.filter((b) => b.status === 'finished' && String(b.finished_date || '').startsWith(year));
     out.this_year = { finished: thisYear.length, pages: thisYear.reduce((n, b) => n + (b.pages || 0), 0) };
+    const goals = await goalsFor(ctx, D, timelineEntries);
+    if (goals) out.goals = goals;
     const more = [];
     for (const s of want) {
       out.counts[s] = sections[s].length;
@@ -479,6 +486,7 @@ const timelineEntries = [
     type: 'book',
     label: 'books finished',
     when: 'finished_date',
+    measures: { pages: 'pages' }, // a reading goal in pages as well as books (src/core/goals.js)
     fields: ['title', 'author', 'rating'],
     line: (b) => `Finished reading ${b.title}${b.author ? ` by ${b.author}` : ''}${b.rating !== undefined ? `, rated ${b.rating}` : ''}`,
   },
@@ -491,4 +499,5 @@ export default {
   tools: [add, update, list, remove, recommend],
   backfills: [peopleBackfill('books-people', D, 'book', [{ field: 'recommended_by', rel: 'recommended_by' }])],
   timeline: timelineEntries,
+  listable: ['book'], // what hub_lists can find by name to put on a list or a trip
 };

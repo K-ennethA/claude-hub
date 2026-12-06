@@ -230,6 +230,9 @@ test('find(): words prefiltered in SQL, plurals trimmed', async () => {
   assert.deepEqual((await store.find('food', { type: 'place', text: 'tacos' })).map((r) => r.id), ['p1']);
   assert.deepEqual((await store.find('food', { type: 'place', text: 'PHO or tacos' })).map((r) => r.id).sort(), ['p1', 'p2']);
   assert.equal((await store.find('food', { type: 'place', text: '' })).length, 2);
+  // every: all the words, for looking a name up
+  assert.deepEqual((await store.find('food', { type: 'place', text: 'taco maria', every: true })).map((r) => r.id), ['p1']);
+  assert.deepEqual((await store.find('food', { type: 'place', text: 'pho maria', every: true })).map((r) => r.id), []);
 });
 
 test('find(): accents and case are ignored both ways, in SQL and nowhere visible', async () => {

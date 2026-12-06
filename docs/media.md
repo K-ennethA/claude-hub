@@ -60,6 +60,12 @@ lists `new_people`. The watch still stores the names in `with_whom`, and a title
 watches and titles are linked by the `media-watch-people` and `media-title-people` backfills.
 `hub_people` lists and edits people; `hub_timeline` shows watches next to everything else.
 
+**Trips and lists.** `trip` on `media_log_watch` puts the watch on a trip or occasion ("watched it
+on the plane to Tokyo"), and `list` on `media_add_title` puts the title on lists ("add Paddington 2
+to my comfort movies"); new names start new ones, and the answer says what it was `added_to`.
+`hub_lists` shows a list in order with notes, reorders it, and takes things off. A goal such as
+"two movies a week" is `hub_goals` with metric `watches` and kind `movie`.
+
 `runtime_min` is the movie's length or a typical episode's length. The hours estimate and the
 `max_runtime_min` filter both use it.
 

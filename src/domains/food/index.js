@@ -27,6 +27,8 @@ import { defineTool, ToolError, localDate } from '../../core/tools.js';
 import { search } from '../../core/search.js';
 import { newId } from '../../core/store.js';
 import { withInput, withPeople, recommendedBy, putWithPeople, newPeople, recordsWith, peopleBackfill, splitNames } from '../../core/people.js';
+import { tripInput, onTrip, listInput, onLists, addedTo } from '../../core/lists.js';
+import { goalsFor } from '../../core/goals.js';
 import {
   DOMAIN, STATUSES, toList, union, parseRating, parsePrice, parseDate, daysBetween, addDays, isHome,
   rankMatches, pickMatch, areaMatches, termMatches, textHit, cleanQuery, placeLabel, dishLabel, mean,
@@ -240,7 +242,8 @@ const logVisit = defineTool({
     date: DATE(),
     with: withInput('they ate with'),
     companions: LIST('Older name for with'),
-    occasion: { type: 'string', description: 'e.g. "date night", "birthday", "work lunch"' },
+    trip: tripInput(),
+    occasion: { type: 'string', description: 'A label, e.g. "date night", "birthday", "work lunch" (a named trip or occasion to group things under goes in trip)' },
     how: { type: 'string', enum: ['dine_in', 'takeout', 'delivery'] },
     spend: { type: 'number', description: 'Total spent, in the owner\'s currency' },
     notes: { type: 'string', description: 'Notes about this visit (service, vibe, wait...)' },
@@ -267,6 +270,7 @@ const logVisit = defineTool({
     const pool = created ? [] : await dishesOf(ctx, place.id);
     const visitId = newId('vi_');
     const people = await withPeople(ctx.store, [DOMAIN, visitId], [...splitNames(args.with), ...splitNames(args.companions)]);
+    const trip = await onTrip(ctx.store, [DOMAIN, visitId], args.trip, { day });
     const resolved = dishIn.map((di) => {
       let d = di.new_dish ? null : findDish(pool, di.name, { createHint: ` Or set new_dish: true on "${di.name}" to add it as a separate dish.` });
       const matched = d && d.name !== di.name ? d.name : undefined;
@@ -298,7 +302,7 @@ const logVisit = defineTool({
       dishes: visitDishes, rating: visitRating, companions: people.names, occasion: args.occasion,
       how: args.how, spend: args.spend, notes: args.notes,
     };
-    const saved = await putWithPeople(ctx.store, DOMAIN, [summarize(place), ...updatedDishes.values(), visitRec].map(prep), people);
+    const saved = await putWithPeople(ctx.store, DOMAIN, [summarize(place), ...updatedDishes.values(), visitRec].map(prep), people, trip);
     place = saved[0];
     const visit = saved.at(-1);
     const savedDishes = saved.slice(1, -1);
@@ -311,6 +315,7 @@ const logVisit = defineTool({
       status_change: prevStatus !== place.status ? `${prevStatus} -> ${place.status}` : undefined,
       dishes: savedDishes.map((d) => dishView(d, place)),
       new_people: newPeople(people),
+      added_to: addedTo(trip),
     });
   },
 });
@@ -336,6 +341,7 @@ const addPlace = defineTool({
     recommended_by: { type: 'string', description: 'Who or what recommended it ("Sam", "Eater list", "TikTok")' },
     url: { type: 'string' },
     new_place: { type: 'boolean', description: 'true = create a new place even if a similar name exists' },
+    list: listInput(),
   },
   required: ['name'],
   handler: async (args, ctx) => {
@@ -357,10 +363,12 @@ const addPlace = defineTool({
     if (place.status !== 'want_to_try') delete place.wishlist_added;
     if (rating !== undefined) place.history = [...(place.history || []), { date: localDate(ctx), rating, explicit: true, via: 'add' }];
     const rb = await recommendedBy(ctx.store, [DOMAIN, place.id], args.recommended_by);
-    [place] = await putWithPeople(ctx.store, DOMAIN, [prep(summarize(place))], rb);
+    const lists = await onLists(ctx.store, [DOMAIN, place.id], args.list);
+    [place] = await putWithPeople(ctx.store, DOMAIN, [prep(summarize(place))], rb, lists);
     return clean({
       place: placeView(place),
       new_people: newPeople(rb),
+      added_to: addedTo(lists),
       created,
       matched_from: !created && found.level < 3 ? args.name : undefined,
       status_change: prev && prev !== place.status ? `${prev} -> ${place.status}` : undefined,
@@ -454,6 +462,7 @@ const saveRecipe = defineTool({
     notes: { type: 'string' },
     rating: RATING('Rating, if they have made it before:'),
     new_recipe: { type: 'boolean', description: 'true = save as a new recipe even if one with the same name exists' },
+    list: listInput(),
   },
   required: ['name'],
   handler: async (args, ctx) => {
@@ -475,8 +484,9 @@ const saveRecipe = defineTool({
     if (args.steps !== undefined) rec.steps = toList(args.steps, { sep: /\n/ }).map((s) => s.replace(/^\d+[.)]\s*/, ''));
     for (const k of ['time_min', 'servings', 'source_url', 'notes']) if (args[k] !== undefined && args[k] !== '') rec[k] = args[k];
     if (rating !== undefined) rec.history = [...(rec.history || []), { date: localDate(ctx), rating, via: 'add' }];
-    rec = await save(ctx, summarize(rec));
-    return clean({ recipe: recipeView(rec, { full: true }), created, similar_existing: similar.length ? similar : undefined });
+    const lists = await onLists(ctx.store, [DOMAIN, rec.id], args.list);
+    [rec] = await putWithPeople(ctx.store, DOMAIN, [prep(summarize(rec))], lists);
+    return clean({ recipe: recipeView(rec, { full: true }), created, added_to: addedTo(lists), similar_existing: similar.length ? similar : undefined });
   },
 });
 
@@ -495,6 +505,7 @@ const logCooked = defineTool({
     notes: { type: 'string' },
     with: withInput('they cooked or ate with'),
     companions: LIST('Older name for with'),
+    trip: tripInput(),
     cuisine: LIST('Cuisine, used only when a new recipe is created'),
     new_recipe: { type: 'boolean', description: 'true = create a new recipe even if a similar name exists' },
   },
@@ -516,6 +527,7 @@ const logCooked = defineTool({
     if (!Array.isArray(rec.keys)) rec.keys = ingredientKeys(rec.ingredients);
     const cookId = newId('ck_');
     const people = await withPeople(ctx.store, [DOMAIN, cookId], [...splitNames(args.with), ...splitNames(args.companions)]);
+    const trip = await onTrip(ctx.store, [DOMAIN, cookId], args.trip, { day });
     rec = { ...rec, history: [...(rec.history || []), clean({ date: day, rating, again: args.would_make_again, cook_id: cookId, via: 'cook', notes: args.tweaks })] };
     if (args.tweaks) rec.last_tweaks = args.tweaks;
     // The recipe's totals and the cook entry in one batch.
@@ -525,8 +537,8 @@ const logCooked = defineTool({
         id: cookId, type: 'cook', date: day, recipe_id: rec.id, parent: rec.id, recipe_name: rec.name, rating, would_make_again: args.would_make_again,
         tweaks: args.tweaks, notes: args.notes, companions: people.names,
       },
-    ].map(prep), people);
-    return clean({ cooked: cookView(cook), recipe: recipeView(recipe), recipe_created: created || undefined, new_people: newPeople(people) });
+    ].map(prep), people, trip);
+    return clean({ cooked: cookView(cook), recipe: recipeView(recipe), recipe_created: created || undefined, new_people: newPeople(people), added_to: addedTo(trip) });
   },
 });
 
@@ -805,7 +817,7 @@ const history = defineTool({
   description:
     'What and where the owner ate in a period: restaurant visits and home-cooked meals, newest first, with a summary over the whole period (meals out vs home, places, top cuisines, average of the ratings given). ' +
     'Use for "what did I eat this week", "where did we go out in October", "how often did I cook last month". Default: the last 30 days up to today (owner\'s time zone). ' +
-    'entries are short rows (kind visit or cooked); `count` is the total in the period and `limit` (default 30, up to 500) shows more. Full details of one entry: food_get with its id.',
+    'entries are short rows (kind visit or cooked); `count` is the total in the period and `limit` (default 30, up to 500) shows more. `goals`: cooking and eating-out goals (hub_goals) with their pace, when set. Full details of one entry: food_get with its id.',
   input: {
     since: { type: 'string', description: 'YYYY-MM-DD, inclusive' },
     until: { type: 'string', description: 'YYYY-MM-DD, inclusive. Default today' },
@@ -863,6 +875,7 @@ const history = defineTool({
         avg_rating: ratedN ? Math.round((ratedSum / ratedN) * 10) / 10 : undefined,
       }),
       count: out + home,
+      goals: await goalsFor(ctx, DOMAIN, timelineEntries),
       entries,
       more: out + home > entries.length ? `showing ${entries.length} of ${out + home}; pass limit (up to 500) or a shorter period for more` : undefined,
     });
@@ -1445,4 +1458,5 @@ export default {
     peopleBackfill('food-place-people', DOMAIN, 'place', [{ field: 'recommended_by', rel: 'recommended_by' }]),
   ],
   timeline: timelineEntries,
+  listable: ['place', 'recipe', 'dish'], // what hub_lists can find by name to put on a list or a trip
 };
