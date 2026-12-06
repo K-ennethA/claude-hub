@@ -166,6 +166,52 @@ function fitness() {
   return recs;
 }
 
+// Phase 7 of fitness: routines, set details (warm-ups, RPE, drop sets, supersets) on the last half
+// year of lifting, body measurements about monthly, and weekend calorie targets. Added to the
+// records above with their own random numbers, so everything else in the history stays the same.
+function fitnessDetails(recs) {
+  let s = 7654321;
+  const r = () => (s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+  const five = (n) => Math.round(n / 5) * 5;
+  const NAMES = { push: 'Push day', pull: 'Pull day', legs: 'Leg day' };
+  const rid = (split) => `rt_${NAMES[split].toLowerCase().replace(' ', '-')}`;
+  const routines = Object.entries(LIFTS).map(([split, lifts]) => ({
+    id: rid(split), type: 'routine', name: NAMES[split], kind: 'strength',
+    exercises: lifts.slice(0, 4).map(([name, , hi]) => (hi ? { name, sets: 3, reps: 8, weight: five(hi * 0.8), unit: 'lb' } : { name, sets: 3, reps: 10 })),
+  }));
+  const splitOf = new Map(Object.entries(LIFTS).flatMap(([split, lifts]) => lifts.map(([n]) => [n, split])));
+  for (const w of recs) {
+    if (w.type !== 'workout' || w.kind !== 'strength' || w.date < addDays(END, -180)) continue;
+    if (r() < 0.7) w.routine = rid(splitOf.get(w.exercises[0].name));
+    const main = w.exercises.find((e) => e.weight);
+    if (main) {
+      const reps = Array.isArray(main.reps) ? main.reps : Array.from({ length: main.sets }, () => main.reps);
+      main.sets_detail = [
+        { reps: 5, weight: five(main.weight * 0.5), type: 'warmup' },
+        { reps: 3, weight: five(main.weight * 0.75), type: 'warmup' },
+        ...reps.map((n, j) => ({ reps: n, weight: main.weight, type: 'working', ...(j === reps.length - 1 ? { rpe: r() < 0.5 ? 8.5 : 9 } : {}) })),
+      ];
+      if (r() < 0.3) main.sets_detail.push({ reps: 10, weight: five(main.weight * 0.7), type: 'drop' });
+      const work = main.sets_detail.filter((x) => x.type !== 'warmup').map((x) => x.reps);
+      main.sets = work.length;
+      main.reps = work.every((n) => n === work[0]) ? work[0] : work;
+    }
+    if (w.exercises.length >= 4 && r() < 0.4) for (const e of w.exercises.slice(-2)) e.superset = 'A';
+  }
+  // Measurements in inches on the first weigh-in of each month, slowly slimming.
+  const measurements = [];
+  for (const w of recs) {
+    if (w.type !== 'weight' || measurements.at(-1)?.date.slice(0, 7) === w.date.slice(0, 7)) continue;
+    const p = days.indexOf(w.date) / days.length;
+    const m = { id: `fz_${String(measurements.length).padStart(3, '0')}seed`, type: 'measurement', date: w.date, time: w.time, unit: 'in', waist: r1(38 - 3 * p + r() * 0.4), hips: r1(42 - 1.5 * p + r() * 0.4), chest: r1(42 - p + r() * 0.4), arm: r1(14.5 + 0.7 * p + r() * 0.2) };
+    if (r() < 0.5) m.thigh = r1(24 - 0.5 * p + r() * 0.3);
+    measurements.push(m);
+  }
+  const goals = recs.find((x) => x.id === 'goals');
+  Object.assign(goals, { weekly_rate: -0.5, by_weekday: { sat: { calories: 2600 }, sun: { calories: 2600 } } });
+  return [...routines, ...measurements];
+}
+
 // ======================================================================= media
 const ADJ = ['Silent', 'Broken', 'Northern', 'Hidden', 'Last', 'Golden', 'Midnight', 'Crimson', 'Lost', 'Electric', 'Quiet', 'Burning', 'Frozen', 'Wild', 'Hollow', 'Iron', 'Velvet', 'Paper', 'Glass', 'Secret', 'Distant', 'Final', 'Bright', 'Restless', 'Savage'];
 const NOUN = ['Harbor', 'Signal', 'Kingdom', 'Protocol', 'Garden', 'Frontier', 'Station', 'Empire', 'Detective', 'Orchard', 'River', 'Mirror', 'Highway', 'Island', 'Witness', 'Season', 'Code', 'Crown', 'Engine', 'Lighthouse', 'Valley', 'Hotel', 'Diner', 'Academy', 'Heist'];
@@ -781,6 +827,7 @@ export async function historyContext() {
   const shares = people(med, fd);
   adaptations(med.titles, bks);
   foodVariety(fit);
+  fit.push(...fitnessDetails(fit));
   await ctx.store.putMany('shares', shares);
   await ctx.store.putMany('fitness', fit);
   await ctx.store.putMany('media', [...med.titles, ...med.watches]);

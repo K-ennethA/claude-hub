@@ -35,9 +35,9 @@ why owning your own data matters.
 | Nutrition for common foods without a big database | P3 bundled USDA table (~400 foods) |
 | Micronutrients (sodium, sugar, saturated fat) with targets | P3 (three, from the bundled table); more later |
 | Top contributors: which foods drive calories or protein | P3 |
-| **Adaptive TDEE**: real maintenance from intake plus trend weight | P7 |
-| Weekly target suggestions for cut, bulk or maintain at a chosen rate | P7 |
-| Different targets by weekday (training and rest days) | P7 |
+| **Adaptive TDEE**: real maintenance from intake plus trend weight | ✅ `fitness_stats` `expenditure`, with confidence |
+| Weekly target suggestions for cut, bulk or maintain at a chosen rate | ✅ `weekly_rate` goal, suggested calories in stats |
+| Different targets by weekday (training and rest days) | ✅ `fitness_set_goals` `days` |
 | Fasting window from meal times | P7 (small) |
 | Barcode scan, verified database of millions of foods | later (Open Food Facts) |
 
@@ -47,13 +47,13 @@ why owning your own data matters.
 |---|---|
 | Log strength and cardio with sets, reps, weight, distance | ✅ |
 | Automatic PRs with call-outs | ✅ `pr` records |
-| **Routines and templates**, "do push day" | P7 |
-| Estimated 1RM, best set, session volume per exercise | ◐ volume; e1RM P7 |
-| Per-exercise progress over time | ◐ `fitness_search` + charts; P7 series |
-| Set types (warm-up, drop, failure), RPE, supersets | P7 |
-| Weekly sets per muscle group | P7 (exercise-to-muscle map) |
+| **Routines and templates**, "do push day" | ✅ `routine` records, logged with last weights |
+| Estimated 1RM, best set, session volume per exercise | ✅ Epley, e1RM PRs |
+| Per-exercise progress over time | ✅ `fitness_stats` `exercise` |
+| Set types (warm-up, drop, failure), RPE, supersets | ✅ warm-ups excluded from PRs and volume |
+| Weekly sets per muscle group | ✅ `sets_per_week` in stats |
 | Warm-up and plate calculators | ⓒ |
-| Body measurements | ◐ body fat only; P7 measurements |
+| Body measurements | ✅ `measurement` records, latest and change in stats |
 | Progress photos | later (R2) |
 | Monthly report, year in review | P7 |
 | Training load and fatigue (Strava) | later |
@@ -65,8 +65,8 @@ why owning your own data matters.
 |---|---|
 | Weigh-ins in lb or kg | ✅ |
 | Change over a period | ✅ |
-| **Trend weight** (moving average that hides daily swings) | P7 |
-| Goal ETA: when you'll reach it at the current rate | P7 |
+| **Trend weight** (moving average that hides daily swings) | ✅ EMA, weekly rate |
+| Goal ETA: when you'll reach it at the current rate | ✅ |
 | Milestones along the way | P5 goals |
 
 ## Books (Goodreads, StoryGraph, Literal, Fable)

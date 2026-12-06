@@ -5,12 +5,18 @@
 //              estimated?, grams?, food?, amount?, unit?, src?}], foods: [food ids], totals, estimated?, notes? }
 //            Each item's `food` is a food record (domain food, src/domains/food/memory.js) and `amount` its
 //            amount in that food's `unit`; nutrition the owner did not give comes from that memory.
-//   workout  { date, time?, kind, duration_min?, exercises: [...], distance?, distance_unit?, calories_burned?, effort?, muscle_groups?, notes?,
-//              derived at save time: exercise_keys, groups, volume_kg?, distance_km? }
+//   workout  { date, time?, kind, duration_min?, exercises: [...], distance?, distance_unit?, calories_burned?, effort?, muscle_groups?, notes?, routine?,
+//              derived at save time: exercise_keys, groups, group_sets, volume_kg?, distance_km? }
+//            An exercise: { name, sets?, reps? (number or per set), weight? (heaviest working), unit?, rpe?, superset?, distance?, duration_min?,
+//              sets_detail?: [{ reps, weight?, type: warmup|working|drop|failure, rpe? }] }. With sets_detail, sets/reps/weight
+//              describe the working sets, so warm-ups never count toward PRs, volume or sets per muscle group.
 //   weight   { date, time?, weight, unit, body_fat_pct?, notes? }
-//   goals    id 'goals': { calories?, protein_g?, carbs_g?, fat_g?, fiber_g?, sugar_g?, sat_fat_g?, sodium_mg?, workouts_per_week?, target_weight?, weight_unit? }
+//   measurement { date, time?, unit: in|cm, waist?, hips?, chest?, neck?, shoulders?, arm?, forearm?, thigh?, calf?, body_fat_pct?, notes? }
+//   routine  id 'rt_<name slug>': a saved workout template { name, kind, exercises: [...] } (a catalog: read whole)
+//   goals    id 'goals': { calories?, protein_g?, carbs_g?, fat_g?, fiber_g?, sugar_g?, sat_fat_g?, sodium_mg?, workouts_per_week?, target_weight?, weight_unit?,
+//              weekly_rate? (weight change per week wanted, negative to lose), by_weekday?: { sat: { calories: 2600 }, ... } }
 //   pr       id 'pr_<exercise key>_<metric>': the best so far, derived from workouts
-//            { date, key, metric: weight|reps|distance, exercise, value, unit, cmp (kg/km/reps), workout_id, previous?, previous_date? }
+//            { date, key, metric: weight|e1rm|reps|distance, exercise, value, unit, cmp (kg/km/reps), workout_id, previous?, previous_date? }
 // `date` is the owner's local day (YYYY-MM-DD); `time` is local HH:MM.
 // A workout done with someone is linked `with` them (src/core/people.js); the record has no names.
 // A meal logged with a place or recipe is linked `same_event` to the visit or cook it also logged.
@@ -20,7 +26,7 @@
 // workout fields are written in the same batch as the workout, and built for existing hubs by
 // the backfills at the bottom of this file.
 import { defineTool, ToolError, localDate } from '../../core/tools.js';
-import { search } from '../../core/search.js';
+import { search, fold } from '../../core/search.js';
 import { foldBackfill } from '../../core/backfill.js';
 import { newId } from '../../core/store.js';
 import { withInput, withPeople, putWithPeople, newPeople } from '../../core/people.js';
@@ -29,13 +35,15 @@ import {
   round, num, bool, str, weightUnit, distanceUnit, weightQty, distanceQty, toKg, toKm, convertWeight, convertDistance,
   localParts, addDays, daysBetween, weekdayMon0, parseDay, resolveWhen, MEALS, mealName, mealFromTime, KINDS, CARDIO_KINDS,
   workoutKind, singularWords, exerciseKey, muscleGroupsFor, normalizeExercise, exerciseVolume, exerciseSummary,
+  bestSet, groupSets, emaTrend, weekdayList, weekdayOf, WEEKDAYS, SET_TYPES, setsLine,
 } from './lib.js';
 import { remember, forget, undoneMeals, foodsOf, memoryMessage, foodMemoryBackfill, foodKey, perUnitOf, scale, amountIn, parseQuantity } from '../food/memory.js';
 import { logVisit, logCooked } from '../food/index.js';
+import { rankMatches, pickMatch } from '../food/lib.js';
 
 const D = 'fitness';
 const GOALS_ID = 'goals';
-const ENTRY_TYPES = ['meal', 'workout', 'weight'];
+const ENTRY_TYPES = ['meal', 'workout', 'weight', 'measurement'];
 const MACROS = ['calories', 'protein_g', 'carbs_g', 'fat_g', 'fiber_g'];
 // Optional nutrients: stored when known, shown only where the owner has a goal for them or asks.
 const MICROS = ['sugar_g', 'sat_fat_g', 'sodium_mg'];
@@ -53,7 +61,13 @@ async function getGoals(ctx) {
 
 function prefsFrom(goals) {
   const weightUnitPref = goals.weight_unit || 'lb';
-  return { weightUnit: weightUnitPref, distanceUnit: weightUnitPref === 'kg' ? 'km' : 'mi' };
+  return { weightUnit: weightUnitPref, distanceUnit: weightUnitPref === 'kg' ? 'km' : 'mi', lengthUnit: weightUnitPref === 'kg' ? 'cm' : 'in' };
+}
+
+/** The goals that apply on one day: the daily targets, with that weekday's own ones (by_weekday) over them. */
+function goalsOn(goals, date) {
+  const own = goals.by_weekday?.[weekdayOf(date)];
+  return own ? { ...goals, ...own } : goals;
 }
 
 const byWhenAsc = (a, b) =>
@@ -129,7 +143,12 @@ function compactWorkout(r, { full = false } = {}) {
   out.kind = r.kind;
   for (const k of ['duration_min', 'distance', 'distance_unit', 'calories_burned', 'effort']) if (r[k] !== undefined) out[k] = r[k];
   if (full) {
-    if (r.exercises?.length) out.exercises = r.exercises;
+    // Each lift with its estimated 1RM (best working set, Epley); sets listed one by one as a line.
+    if (r.exercises?.length) out.exercises = r.exercises.map((e) => {
+      const b = bestSet(e);
+      const row = e.sets_detail ? { name: e.name, ...(e.superset ? { superset: e.superset } : {}), sets: setsLine(e) } : { ...e };
+      return b ? { ...row, e1rm: b.e1rm } : row;
+    });
     if (r.muscle_groups?.length) out.muscle_groups = r.muscle_groups;
   } else if (r.exercises?.length) out.summary = r.exercises.map(exerciseSummary).join('; ');
   if (r.notes) out.notes = r.notes;
@@ -146,7 +165,15 @@ function compactWeight(r) {
   return out;
 }
 
-const compact = (r, opts) => (r.type === 'meal' ? compactMeal(r) : r.type === 'workout' ? compactWorkout(r, opts) : compactWeight(r));
+function compactMeasurement(r) {
+  const out = { id: r.id, type: 'measurement', date: r.date };
+  if (r.time) out.time = r.time;
+  for (const k of [...MEASURE_SITES, 'unit', 'body_fat_pct', 'notes']) if (r[k] !== undefined) out[k] = r[k];
+  return out;
+}
+
+const compact = (r, opts) =>
+  r.type === 'meal' ? compactMeal(r) : r.type === 'workout' ? compactWorkout(r, opts) : r.type === 'measurement' ? compactMeasurement(r) : compactWeight(r);
 
 /** Muscle groups a workout trained: explicit ones, else inferred from exercise names and kind. */
 function workoutGroups(w) {
@@ -157,7 +184,8 @@ function workoutGroups(w) {
 }
 
 /** A day's meal count and totals vs goals; the totals are summed in SQL. */
-async function dayStatus(ctx, date, goals) {
+async function dayStatus(ctx, date, allGoals) {
+  const goals = goalsOn(allGoals, date);
   const [g] = await ctx.store.group(D, { type: 'meal', since: date, until: date, sum: MEAL_SUMS });
   const totals = shown(totalsFromSums(g?.sum), goals);
   const out = { date, meals_logged: g?.count ?? 0, totals };
@@ -183,6 +211,7 @@ function dayMessage(day) {
 /** Resolve an entry id, or "last" = most recently logged entry (optionally of a type). */
 async function findEntry(ctx, id, type) {
   const t = type ? entryType(type) : undefined;
+  if (t === 'routine') throw new ToolError('a routine changes by saving it again (fitness_log_workout save_routine) and is deleted with fitness_delete_entry {type: "routine"}');
   if (/^(last|latest|previous|recent)$/i.test(String(id).trim())) {
     const last = await ctx.store.latest(D, { type: t || ENTRY_TYPES, by: 'created' });
     if (!last) throw new ToolError(`no ${t || 'fitness'} entries logged yet`);
@@ -207,9 +236,13 @@ async function lastWeight(ctx, { date, time } = {}) {
 
 function entryType(v) {
   const k = String(v).trim().toLowerCase().replace(/s$/, '');
-  const map = { meal: 'meal', food: 'meal', workout: 'workout', exercise: 'workout', weight: 'weight', 'weigh-in': 'weight', 'weigh in': 'weight', all: undefined, any: undefined, entry: undefined, entrie: undefined };
+  const map = {
+    meal: 'meal', food: 'meal', workout: 'workout', exercise: 'workout', weight: 'weight', 'weigh-in': 'weight', 'weigh in': 'weight',
+    measurement: 'measurement', measure: 'measurement', 'body measurement': 'measurement', routine: 'routine', template: 'routine',
+    all: undefined, any: undefined, entry: undefined, entrie: undefined,
+  };
   if (k in map) return map[k];
-  throw new ToolError(`type must be meal, workout or weight (got "${v}")`);
+  throw new ToolError(`type must be meal, workout, weight or measurement (got "${v}")`);
 }
 
 // ---------- normalizers (shared by log + update) ----------
@@ -276,7 +309,9 @@ function buildMeal(input, ctx, existing, filled) {
 function buildWorkout(input, ctx, existing, prefs) {
   const when = resolveWhen(ctx, input, existing);
   const rec = { ...(existing ? { id: existing.id } : {}), type: 'workout', date: when.date, time: when.time };
-  rec.kind = input.kind !== undefined ? workoutKind(input.kind) : existing.kind;
+  rec.kind = input.kind !== undefined ? workoutKind(input.kind) : existing?.kind;
+  if (!rec.kind) throw new ToolError(`kind is required, e.g. ${KINDS.join(', ')} (or routine, to do a saved one)`);
+  if (existing?.routine) rec.routine = existing.routine;
   const pick = (k) => (input[k] !== undefined ? input[k] : existing?.[k]);
   const dur = num(pick('duration_min'), 'duration_min', { min: 0, max: 1440 });
   if (dur !== undefined) rec.duration_min = dur;
@@ -306,11 +341,13 @@ function buildWorkout(input, ctx, existing, prefs) {
 /**
  * Fields worked out once at save time so reads can filter and total in SQL:
  * exercise_keys (exercises with a PR metric), groups (muscle groups trained, explicit or
- * inferred), volume_kg (lifting volume) and distance_km (all distances).
+ * inferred), group_sets (working sets per muscle group, {} without lifts), volume_kg (lifting
+ * volume of working sets) and distance_km (all distances).
  */
 function withDerived(w) {
   w.exercise_keys = [...new Set(workoutMetrics(w).map((m) => m.key))];
   w.groups = workoutGroups(w).sort();
+  w.group_sets = groupSets(w.exercises);
   let kg = 0;
   let km = 0;
   for (const e of w.exercises || []) {
@@ -340,17 +377,75 @@ function buildWeight(input, ctx, existing, prefs) {
   return rec;
 }
 
+// Body measurements: where, and names people say for them.
+const MEASURE_SITES = ['waist', 'hips', 'chest', 'neck', 'shoulders', 'arm', 'forearm', 'thigh', 'calf'];
+const SITE_ALIASES = {
+  waist: 'waist', belly: 'waist', stomach: 'waist', tummy: 'waist', hip: 'hips', hips: 'hips', glutes: 'hips', butt: 'hips', chest: 'chest', bust: 'chest',
+  neck: 'neck', shoulder: 'shoulders', shoulders: 'shoulders', arm: 'arm', arms: 'arm', bicep: 'arm', biceps: 'arm', upper_arm: 'arm',
+  forearm: 'forearm', forearms: 'forearm', thigh: 'thigh', thighs: 'thigh', leg: 'thigh', calf: 'calf', calves: 'calf',
+};
+const LENGTH_UNITS = { in: 'in', inch: 'in', inches: 'in', '"': 'in', cm: 'cm', cms: 'cm', centimeter: 'cm', centimeters: 'cm', centimetre: 'cm', centimetres: 'cm' };
+const CM_PER = { in: 2.54, cm: 1 };
+const lengthUnit = (u, field) => {
+  if (u === undefined || u === null || u === '') return undefined;
+  const k = String(u).trim().toLowerCase();
+  if (LENGTH_UNITS[k]) return LENGTH_UNITS[k];
+  throw new ToolError(`${field} must be in or cm (got "${u}")`);
+};
+const convertLength = (v, from, to) => (from === to ? v : (v * CM_PER[from]) / CM_PER[to]);
+
+/**
+ * A measurement record from `measurements` ({waist: 34, hips: "101 cm", ...}) and `measure_unit`
+ * (in or cm; default in for lb users, cm for kg users). With `existing`, given sites change and
+ * a site set to null is removed. Returns null when no site is given.
+ */
+function buildMeasurement(input, ctx, existing, prefs) {
+  const m = input.measurements;
+  if (m !== undefined && (m === null || typeof m !== 'object' || Array.isArray(m))) throw new ToolError('measurements should be an object like {"waist": 34, "hips": 40}');
+  const given = lengthUnit(input.measure_unit ?? m?.unit, 'measure_unit');
+  const unit = given || existing?.unit || prefs.lengthUnit;
+  const rec = { ...(existing ? { id: existing.id } : {}), type: 'measurement', ...resolveWhen(ctx, input, existing), unit };
+  for (const k of MEASURE_SITES) if (existing?.[k] !== undefined) rec[k] = round(convertLength(existing[k], existing.unit, unit), 1);
+  for (const [raw, v] of Object.entries(m || {})) {
+    if (raw === 'unit') continue;
+    const site = SITE_ALIASES[raw.trim().toLowerCase().replace(/[\s-]+/g, '_')];
+    if (raw === 'body_fat_pct' || raw === 'body_fat') {
+      if (input.body_fat_pct === undefined) input = { ...input, body_fat_pct: v };
+      continue;
+    }
+    if (!site) throw new ToolError(`measurements.${raw}: not a body measurement; use ${MEASURE_SITES.join(', ')} or body_fat_pct`);
+    if (v === null) {
+      delete rec[site];
+      continue;
+    }
+    const value = num(v, `measurements.${raw}`, { min: 1, max: 400 });
+    const vu = typeof v === 'string' ? lengthUnit(v.toLowerCase().match(/[\d.]\s*(in|inch|inches|"|cm|cms)\s*$/)?.[1], `measurements.${raw}`) : undefined;
+    rec[site] = round(convertLength(value, vu || unit, unit), 1);
+  }
+  const bf = num(input.body_fat_pct !== undefined ? input.body_fat_pct : existing?.body_fat_pct, 'body_fat_pct', { min: 1, max: 75 });
+  if (bf !== undefined) rec.body_fat_pct = round(bf, 1);
+  const notes = str(input.notes !== undefined ? input.notes : existing?.notes);
+  if (notes) rec.notes = notes;
+  return MEASURE_SITES.some((k) => rec[k] !== undefined) || rec.body_fat_pct !== undefined ? rec : null;
+}
+
 // ---------- personal records ----------
 
-/** Comparable metrics in a workout: heaviest weight, most reps (bodyweight), longest distance. */
+/**
+ * Comparable metrics in a workout: heaviest working weight, best estimated 1RM (Epley, from the
+ * best working set of 12 reps or fewer), most reps (bodyweight), longest distance.
+ */
 function workoutMetrics(w) {
   const list = [...(w.exercises || [])];
   if (w.distance !== undefined) list.push({ name: w.kind, distance: w.distance, distance_unit: w.distance_unit });
   const out = [];
   for (const e of list) {
     const key = exerciseKey(e.name);
-    if (e.weight > 0) out.push({ key, name: e.name, metric: 'weight', value: e.weight, unit: e.unit, cmp: toKg(e.weight, e.unit) });
-    else if (e.reps !== undefined) {
+    if (e.weight > 0) {
+      out.push({ key, name: e.name, metric: 'weight', value: e.weight, unit: e.unit, cmp: toKg(e.weight, e.unit) });
+      const b = bestSet(e);
+      if (b) out.push({ key, name: e.name, metric: 'e1rm', value: b.e1rm, unit: e.unit, cmp: toKg(b.e1rm, e.unit) });
+    } else if (e.reps !== undefined) {
       const reps = Array.isArray(e.reps) ? Math.max(0, ...e.reps) : e.reps;
       if (reps > 0) out.push({ key, name: e.name, metric: 'reps', value: reps, unit: 'reps', cmp: reps });
     }
@@ -360,7 +455,7 @@ function workoutMetrics(w) {
 }
 
 function convertMetric(m, cmpValue) {
-  if (m.metric === 'weight') return round(convertWeight(cmpValue, 'kg', m.unit), 1);
+  if (m.metric === 'weight' || m.metric === 'e1rm') return round(convertWeight(cmpValue, 'kg', m.unit), 1);
   if (m.metric === 'distance') return round(convertDistance(cmpValue, 'km', m.unit), 2);
   return cmpValue;
 }
@@ -555,6 +650,161 @@ async function currentStreaks(ctx, today, known) {
   return { meal: meal.n, workout: workout.n };
 }
 
+// ---------- trend weight and expenditure ----------
+
+// The trend is read from a bounded window of weigh-ins, never all of them: 28 days for its weekly
+// rate and expenditure, plus 35 before for the average to settle (0.9^35 = 2.5% left of where it
+// started). Same-day weigh-ins are averaged.
+const RATE_DAYS = 28;
+const TREND_WINDOW = RATE_DAYS + 35;
+const KCAL_PER = { lb: 3500, kg: 7700 }; // energy in a pound or kilo of body weight change
+const TDEE_MIN_DAYS = 14; // days with meals logged in the 28
+const TDEE_MIN_WEIGHINS = 6;
+
+/**
+ * Weigh-ins of from..until (one query, at most a few per day) as one point per day in unit `u`,
+ * oldest first, each with its trend: { recs (sorted), points: [{ date, w, trend, bf? }] }.
+ */
+async function weightSeries(ctx, from, until, u) {
+  const recs = (await ctx.store.list(D, { type: 'weight', since: from, until, fields: ['weight', 'unit', 'time', 'body_fat_pct'], limit: 4 * TREND_WINDOW })).sort(byWhenAsc);
+  return { from, recs, points: dailyTrend(recs, u) };
+}
+function dailyTrend(recs, u) {
+  const days = new Map();
+  for (const r of recs) {
+    const d = days.get(r.date) || { sum: 0, n: 0 };
+    d.sum += convertWeight(r.weight, r.unit || u, u);
+    d.n++;
+    if (r.body_fat_pct !== undefined) d.bf = r.body_fat_pct;
+    days.set(r.date, d);
+  }
+  return emaTrend([...days].map(([date, d]) => ({ date, w: d.sum / d.n, ...(d.bf !== undefined ? { bf: d.bf } : {}) })));
+}
+
+/** The trend point at or before a day (the trend holds between weigh-ins). */
+const trendAt = (points, day) => points.filter((p) => p.date <= day).at(-1);
+
+/**
+ * The trend as answers show it: { weight (as of date), date, per_week?, to_go?, eta? | eta_note? | reached? }.
+ * per_week compares the trend now with 28 days before (or the first weigh-in, if 14+ days back),
+ * and needs 4 weigh-ins in that span. The ETA to target_weight assumes that rate goes on.
+ */
+function trendSummary(points, goals, u) {
+  const last = points.at(-1);
+  if (!last) return null;
+  const out = { weight: round(last.trend, 1), date: last.date };
+  const refDay = addDays(last.date, -RATE_DAYS);
+  let ref = trendAt(points, refDay);
+  if (!ref && daysBetween(points[0].date, last.date) >= 14) ref = points[0];
+  if (ref && points.filter((p) => p.date > ref.date).length >= 4) out.per_week = round(((last.trend - ref.trend) / daysBetween(ref.date, last.date)) * 7, 2);
+  if (goals.target_weight !== undefined) {
+    const target = convertWeight(goals.target_weight, goals.weight_unit || 'lb', u);
+    const gap = target - last.trend;
+    out.to_go = round(-gap, 1);
+    if (Math.abs(gap) < (u === 'kg' ? 0.25 : 0.5)) out.reached = true;
+    else if (out.per_week === undefined) out.eta_note = 'not enough weigh-ins in the last 4 weeks for a rate';
+    else if (Math.sign(out.per_week) !== Math.sign(gap) || Math.abs(out.per_week) < 0.05) out.eta_note = 'not moving toward the target at the current rate';
+    else {
+      const weeks = gap / out.per_week;
+      if (weeks > 104) out.eta_note = 'over 2 years at the current rate';
+      else out.eta = addDays(last.date, Math.round(weeks * 7));
+    }
+  }
+  return out;
+}
+/** "Trend 181.2 lb (-0.4 lb/week), 3.2 lb to target, around 2027-03-01." */
+function trendMessage(t, u) {
+  if (!t) return '';
+  let s = `Trend ${t.weight} ${u}${t.per_week !== undefined ? ` (${t.per_week > 0 ? '+' : ''}${t.per_week} ${u}/week)` : ''}`;
+  if (t.reached) s += ', at target';
+  else if (t.to_go !== undefined) s += `, ${Math.abs(t.to_go)} ${u} to target${t.eta ? `, around ${t.eta}` : ''}`;
+  return `${s}.`;
+}
+
+/**
+ * Adaptive expenditure (TDEE) over the 28 days ending `end`: average intake on days with meals
+ * logged, minus the energy of the trend weight's change (3,500 kcal a pound, 7,700 a kilo) per
+ * day. Needs 14 logged days and 6 weigh-ins; days logged are taken as complete. Also daily
+ * calories for some weekly rates: the goal's weekly_rate when set, else toward target_weight.
+ * `intake` is a Map(day -> totals) covering the window; `points` the trend series.
+ */
+function expenditure({ intake, points, end, goals, u }) {
+  const since = addDays(end, -(RATE_DAYS - 1));
+  const days = [...intake].filter(([d]) => d >= since && d <= end).map(([, t]) => t.calories);
+  const weighIns = points.filter((p) => p.date >= since && p.date <= end);
+  const out = { since, until: end, days_logged: days.length, weigh_ins: weighIns.length };
+  const startPt = trendAt(points, addDays(since, -1)) ?? weighIns[0];
+  const endPt = weighIns.at(-1);
+  if (days.length < TDEE_MIN_DAYS || weighIns.length < TDEE_MIN_WEIGHINS || daysBetween(startPt.date, endPt.date) < 14) {
+    out.needs_more_data = `log meals on at least ${TDEE_MIN_DAYS} of these 28 days and weigh in at least ${TDEE_MIN_WEIGHINS} times`;
+    return out;
+  }
+  const avg = days.reduce((a, b) => a + b, 0) / days.length;
+  const perDay = (endPt.trend - startPt.trend) / daysBetween(startPt.date, endPt.date);
+  const tdee = avg - perDay * KCAL_PER[u];
+  Object.assign(out, {
+    calories: Math.round(tdee / 10) * 10,
+    avg_intake: Math.round(avg),
+    trend_change: round(endPt.trend - startPt.trend, 1),
+    confidence: days.length >= 24 && weighIns.length >= 12 ? 'high' : 'medium',
+  });
+  const step = u === 'kg' ? 0.25 : 0.5;
+  let rates = [0];
+  if (goals.weekly_rate !== undefined) rates = [convertWeight(goals.weekly_rate, goals.weight_unit || 'lb', u), 0];
+  else if (goals.target_weight !== undefined) {
+    const gap = convertWeight(goals.target_weight, goals.weight_unit || 'lb', u) - endPt.trend;
+    if (Math.abs(gap) >= step) rates = gap < 0 ? [-step, -2 * step, 0] : [step / 2, step, 0];
+  }
+  out.targets = rates.map((r) => {
+    const calories = Math.round((tdee + (r * KCAL_PER[u]) / 7) / 10) * 10;
+    return { per_week: round(r, 2), calories, ...(calories < 1200 ? { too_low: true } : {}) };
+  });
+  return out;
+}
+
+// ---------- routines ----------
+
+const routineSlug = (name) => fold(name).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
+const ROUTINE_FIELDS = ['name', 'kind', 'exercises'];
+/** An exercise as a routine keeps it: what was done, without notes. */
+const routineExercise = ({ notes, e1rm, ...e }) => e;
+
+/** The saved routine a name means (all routines are one catalog read), or null with `optional`. */
+async function findRoutine(ctx, name, { optional = false } = {}) {
+  const all = await ctx.store.list(D, { type: 'routine', all: true, fields: ROUTINE_FIELDS });
+  const hit = /^rt_/.test(name) ? all.find((r) => r.id === name) : pickMatch(rankMatches(all, name, { reverse: false }), name, { what: 'routine', label: (r) => r.name, allowFuzzy: false }).rec;
+  if (hit || optional) return { routine: hit ?? null, all };
+  throw new ToolError(all.length
+    ? `no routine named "${name}"; saved routines: ${all.map((r) => r.name).join(', ')}`
+    : `no routines saved yet: log a workout with save_routine "${name}" to save one`);
+}
+
+/**
+ * A routine's exercises filled with what was last done for each (sets, reps, weights, set
+ * details), from the newest workouts with any of them (one query); exercises never done keep the
+ * routine's own. `given` exercises replace the routine's of the same lift, or are added.
+ */
+async function fromRoutine(ctx, routine, given = []) {
+  const keys = [...new Set(routine.exercises.map((e) => exerciseKey(e.name)))];
+  const recent = await ctx.store.list(D, { type: 'workout', where: { exercise_keys: { hasAny: keys } }, fields: ['exercises'], limit: 30 });
+  const last = new Map();
+  for (const w of recent) for (const e of w.exercises || []) if (!last.has(exerciseKey(e.name))) last.set(exerciseKey(e.name), e);
+  const byKey = new Map(given.map((e) => [exerciseKey(e.name), e]));
+  const out = routine.exercises.map((e) => {
+    const k = exerciseKey(e.name);
+    if (byKey.has(k)) {
+      const g = byKey.get(k);
+      byKey.delete(k);
+      return { ...g, ...(e.superset && !g.superset ? { superset: e.superset } : {}) };
+    }
+    const done = last.get(k);
+    if (!done) return routineExercise(e);
+    const { name, notes, superset, ...sets } = done;
+    return { name: e.name, ...sets, ...(e.superset ? { superset: e.superset } : {}) };
+  });
+  return [...out, ...byKey.values()];
+}
+
 // ---------- shared tool input schemas ----------
 
 const WHEN_INPUT = {
@@ -585,10 +835,16 @@ const EXERCISE_SCHEMA = {
   type: 'object',
   properties: {
     name: { type: 'string', description: 'e.g. "bench press", "back squat", "pull-ups", "run"' },
-    sets: { type: 'integer' },
+    sets: {
+      type: ['integer', 'array'],
+      items: { type: ['object', 'string'] },
+      description: `Number of sets, or each set: [{reps, weight, type, rpe}] or "135x5 warmup", "225x5 rpe 8". type: ${SET_TYPES.join('|')} (warm-ups count for nothing)`,
+    },
     reps: { type: ['integer', 'array'], items: { type: 'integer' }, description: 'Reps per set, or a list of reps for each set, e.g. [8, 8, 6]' },
     weight: { type: 'number', description: 'Working (heaviest) weight; omit for bodyweight' },
     unit: { type: 'string', enum: ['lb', 'kg'], description: 'Weight unit (default: the owner\'s preferred unit, lb unless set)' },
+    rpe: { type: 'number', description: 'Effort of the working sets, RPE 1-10' },
+    superset: { type: 'string', description: 'Same label (e.g. "A") on exercises done as a superset' },
     distance: { type: 'number' },
     distance_unit: { type: 'string', enum: ['mi', 'km', 'm', 'yd'] },
     duration_min: { type: 'number' },
@@ -739,30 +995,66 @@ const logWorkout = defineTool({
   name: 'fitness_log_workout',
   description:
     'Log a workout ("log my workout: bench 3x8 at 185, squats 5x5 at 225", "ran 3 miles in 28 minutes"). ' +
-    'Put lifts in exercises (one per exercise, sets/reps/weight/unit); put a run/ride/swim distance in distance. ' +
-    'Returns the saved entry, new personal records (heaviest weight, most bodyweight reps, longest distance vs all earlier workouts), and progress toward the weekly workout goal.',
-  input: { ...WORKOUT_FIELDS, ...WHEN_INPUT, notes: { type: 'string' }, with: withInput('they trained with'), trip: tripInput() },
-  required: ['kind'],
+    'Put lifts in exercises (one per exercise, sets/reps/weight/unit; sets may list each set with its type and RPE); put a run/ride/swim distance in distance. ' +
+    'routine: do a saved routine ("log push day"): its exercises are filled with what was last done for each (exercises given replace or add to them). save_routine: save this workout\'s exercises as a routine ("save this as push day"); with save_only, save it without logging a workout. ' +
+    'Returns the saved entry (lifts with their estimated 1RM), new personal records (heaviest weight, best estimated 1RM, most bodyweight reps, longest distance vs all earlier workouts), and progress toward the weekly workout goal.',
+  input: {
+    ...WORKOUT_FIELDS, ...WHEN_INPUT, notes: { type: 'string' }, with: withInput('they trained with'), trip: tripInput(),
+    routine: { type: 'string', description: 'A saved routine done, by name ("push day"); fitness_suggest_workout lists them' },
+    save_routine: { type: 'string', description: 'Save the exercises as a routine with this name (replaces one of the same name)' },
+    save_only: { type: 'boolean', description: 'With save_routine: only save the routine, log no workout' },
+  },
   handler: async (args, ctx) => {
     const goals = await getGoals(ctx);
-    const rec = { id: newId(), ...buildWorkout(args, ctx, null, prefsFrom(goals)) };
+    const prefs = prefsFrom(goals);
+    let routine = null;
+    let routines = null;
+    const input = { ...args };
+    if (args.routine !== undefined) {
+      ({ routine, all: routines } = await findRoutine(ctx, String(args.routine).trim()));
+      const given = Array.isArray(args.exercises) ? args.exercises.map((e, i) => normalizeExercise(e, i, prefs)) : [];
+      input.exercises = await fromRoutine(ctx, routine, given);
+      input.kind ??= routine.kind || 'strength';
+    }
+    if (args.save_only && args.save_routine === undefined) throw new ToolError('save_only goes with save_routine (the name to save it as)');
+    if (args.save_only) input.kind ??= 'strength';
+    const rec = { id: newId(), ...buildWorkout(input, ctx, null, prefs) };
+    let saved = null;
+    if (args.save_routine !== undefined) {
+      const name = str(args.save_routine, 60);
+      if (!name) throw new ToolError('save_routine needs a name, e.g. "push day"');
+      if (!rec.exercises?.length) throw new ToolError('a routine needs exercises');
+      routines ??= await ctx.store.list(D, { type: 'routine', all: true, fields: ROUTINE_FIELDS });
+      const same = rankMatches(routines, name).find((m) => m.level === 3)?.rec;
+      saved = { id: same?.id ?? `rt_${routineSlug(name) || newId()}`, type: 'routine', name: same?.name ?? name, kind: rec.kind, exercises: rec.exercises.map(routineExercise) };
+      if (args.save_only) {
+        const [r] = await ctx.store.putMany(D, [saved]);
+        return { routine: { id: r.id, name: r.name, exercises: r.exercises.map(exerciseSummary) }, message: `Saved routine ${r.name}: ${r.exercises.map((e) => e.name).join(', ')}.` };
+      }
+    }
+    const done = routine ?? saved;
+    if (done) rec.routine = done.id;
     const people = await withPeople(ctx.store, [D, rec.id], args.with);
     const trip = await onTrip(ctx.store, [D, rec.id], args.trip, { day: rec.date });
-    // PR records of just these exercises; the workout and its new records go in one batch.
+    // PR records of just these exercises; the workout, its new records and a saved routine go in one batch.
     const { put, events: prs, known } = await prChanges(ctx, null, rec);
     const firsts = new Set([...topMetrics(rec).values()].filter((m) => !known.has(m.key)).map((m) => m.name));
-    const [entry] = await putWithPeople(ctx.store, D, [rec, ...put], people, trip);
+    const [entry] = await putWithPeople(ctx.store, D, [rec, ...put, ...(saved ? [saved] : [])], people, trip);
     const today = localDate(ctx);
     const week = await ctx.store.count(D, { type: 'workout', since: addDays(today, -6), until: today });
     const out = { entry: compactWorkout(entry, { full: true }) };
+    if (routine) out.routine = routine.name;
+    if (saved) out.routine_saved = saved.name;
     if (people.names.length) out.with = people.names;
     if (newPeople(people)) out.new_people = newPeople(people);
     if (addedTo(trip)) out.added_to = addedTo(trip);
     out.new_prs = prs;
     if (firsts.size) out.first_time = [...firsts];
     out.week = { workouts_last_7_days: week, ...(goals.workouts_per_week !== undefined ? { goal: goals.workouts_per_week } : {}) };
-    let msg = `Logged ${entry.kind}${entry.duration_min ? ` (${entry.duration_min} min)` : ''}${people.names.length ? ` with ${people.names.join(', ')}` : ''}.`;
-    if (prs.length) msg += ` New PR${prs.length > 1 ? 's' : ''}: ${prs.map((p) => `${p.exercise} ${p.value} ${p.unit} (was ${p.previous})`).join(', ')}.`;
+    let msg = `Logged ${entry.kind}${routine ? ` (${routine.name})` : ''}${entry.duration_min ? ` (${entry.duration_min} min)` : ''}${people.names.length ? ` with ${people.names.join(', ')}` : ''}.`;
+    if (routine) msg += ' Sets and weights from the last time you did each exercise.';
+    if (saved) msg += ` Saved as routine ${saved.name}.`;
+    if (prs.length) msg += ` New PR${prs.length > 1 ? 's' : ''}: ${prs.map((p) => `${p.exercise}${p.metric === 'e1rm' ? ' est. 1RM' : ''} ${p.value} ${p.unit} (was ${p.previous})`).join(', ')}.`;
     msg += ` ${week}${goals.workouts_per_week !== undefined ? ` of ${goals.workouts_per_week}` : ''} workout${week === 1 && goals.workouts_per_week === undefined ? '' : 's'} in the last 7 days.`;
     out.message = msg;
     return out;
@@ -772,40 +1064,81 @@ const logWorkout = defineTool({
 const logWeight = defineTool({
   name: 'fitness_log_weight',
   description:
-    'Log a body-weight weigh-in ("I weighed 182.4 this morning"). weight may be a number or "182 lbs"/"82.5 kg"; unit accepts lb/lbs/pounds/kg (default: the owner\'s preferred unit, lb unless set in goals). ' +
-    'Returns the entry, the change since the previous weigh-in, and distance to the target weight.',
+    'Log a body-weight weigh-in ("I weighed 182.4 this morning"), body measurements ("waist 34 inches"), or both. weight may be a number or "182 lbs"/"82.5 kg"; unit accepts lb/lbs/pounds/kg (default: the owner\'s preferred unit, lb unless set in goals). ' +
+    'Returns the entry, the change since the previous weigh-in, the trend weight (a moving average that hides daily swings) with its weekly rate, distance to the target weight and when it would be reached at that rate; for measurements, the change of each since the last time.',
   input: {
-    weight: { type: NUMBER_OR_STRING, description: 'e.g. 182.4 or "82.5 kg"' },
+    weight: { type: NUMBER_OR_STRING, description: 'e.g. 182.4 or "82.5 kg"; optional when measurements are given' },
     unit: { type: 'string', description: 'lb or kg (lbs, pounds, kilos accepted)' },
     body_fat_pct: { type: NUMBER_OR_STRING, description: 'Optional body fat %' },
+    measurements: { type: 'object', description: `Body measurements, e.g. {"waist": 34, "hips": "101 cm"}: ${MEASURE_SITES.join(', ')}` },
+    measure_unit: { type: 'string', description: 'in or cm for measurements (default: in if the owner uses lb, else cm)' },
     ...WHEN_INPUT,
     notes: { type: 'string' },
   },
-  required: ['weight'],
   handler: async (args, ctx) => {
     const goals = await getGoals(ctx);
     const prefs = prefsFrom(goals);
-    const rec = buildWeight(args, ctx, null, prefs);
-    const before = await lastWeight(ctx, { date: rec.date, time: rec.time });
-    const entry = await ctx.store.put(D, rec);
-    const out = { entry: compactWeight(entry) };
-    let msg = `Logged ${entry.weight} ${entry.unit}.`;
-    if (before) {
-      const change = round(entry.weight - convertWeight(before.weight, before.unit, entry.unit), 1);
-      out.previous = { date: before.date, weight: round(convertWeight(before.weight, before.unit, entry.unit), 1), unit: entry.unit };
-      out.change = change;
-      msg += ` ${change > 0 ? '+' : ''}${change} ${entry.unit} since ${before.date}.`;
+    if (args.weight === undefined && args.measurements === undefined) throw new ToolError('give weight, measurements or both');
+    // Body fat belongs to the weigh-in when there is one.
+    const measured = args.measurements !== undefined || args.weight === undefined
+      ? buildMeasurement(args.weight === undefined ? args : { ...args, body_fat_pct: undefined, notes: undefined }, ctx, null, prefs)
+      : null;
+    if (args.weight === undefined && !measured) throw new ToolError('measurements is empty: give e.g. {"waist": 34}');
+    const rec = args.weight !== undefined ? buildWeight(args, ctx, null, prefs) : null;
+    const out = {};
+    const msg = [];
+    // The trend's window of weigh-ins (one query) also gives the previous weigh-in.
+    const today = localDate(ctx);
+    const from = addDays(today, -(TREND_WINDOW - 1));
+    const series = rec ? await weightSeries(ctx, from, today, prefs.weightUnit) : null;
+    let before = null;
+    if (rec) {
+      const earlier = series.recs.filter((w) => w.date < rec.date || (w.date === rec.date && (!rec.time || (w.time || '') <= rec.time)));
+      before = earlier.at(-1) ?? (await lastWeight(ctx, rec.date < from ? { date: rec.date, time: rec.time } : { date: addDays(from, -1) }));
     }
-    if (goals.target_weight !== undefined) {
-      const target = round(convertWeight(goals.target_weight, prefs.weightUnit, entry.unit), 1);
-      out.target = target;
-      out.to_go = round(entry.weight - target, 1);
-      msg += ` ${Math.abs(out.to_go)} ${entry.unit} ${out.to_go > 0 ? 'above' : out.to_go < 0 ? 'below' : 'from'} target ${target}.`;
+    const prevMeasure = measured ? await ctx.store.latest(D, { type: 'measurement', until: measured.date }) : null;
+    const saved = await ctx.store.putMany(D, [rec, measured].filter(Boolean));
+    const entry = rec ? saved[0] : null;
+    if (entry) {
+      out.entry = compactWeight(entry);
+      msg.push(`Logged ${entry.weight} ${entry.unit}.`);
+      if (before) {
+        const change = round(entry.weight - convertWeight(before.weight, before.unit, entry.unit), 1);
+        out.previous = { date: before.date, weight: round(convertWeight(before.weight, before.unit, entry.unit), 1), unit: entry.unit };
+        out.change = change;
+        msg.push(`${change > 0 ? '+' : ''}${change} ${entry.unit} since ${before.date}.`);
+      }
+      const trend = trendSummary(dailyTrend([...series.recs, ...(entry.date >= from ? [entry] : [])].sort(byWhenAsc), prefs.weightUnit), goals, prefs.weightUnit);
+      if (goals.target_weight !== undefined) {
+        const target = round(convertWeight(goals.target_weight, prefs.weightUnit, entry.unit), 1);
+        out.target = target;
+        out.to_go = round(entry.weight - target, 1);
+      }
+      if (trend) out.trend = { ...trend, unit: prefs.weightUnit };
+      msg.push(trendMessage(trend, prefs.weightUnit));
     }
-    out.message = msg;
+    if (measured) {
+      const m = saved.at(-1);
+      out.measurement = compactMeasurement(m);
+      const changes = measurementChanges(m, prevMeasure);
+      if (changes) out.measurement_change = changes;
+      msg.push(`Measured ${MEASURE_SITES.filter((k) => m[k] !== undefined).map((k) => `${k} ${m[k]}${changes?.[k] !== undefined ? ` (${changes[k] > 0 ? '+' : ''}${changes[k]})` : ''}`).concat(m.body_fat_pct !== undefined ? [`body fat ${m.body_fat_pct}%`] : []).join(', ')} ${m.unit}${changes ? ` since ${changes.since}` : ''}.`);
+    }
+    out.message = msg.filter(Boolean).join(' ');
     return out;
   },
 });
+
+/** Each site's change from an earlier measurement record, in `m`'s unit: { since, waist: -0.5, ... } or null. */
+function measurementChanges(m, prev) {
+  if (!prev) return null;
+  const out = { since: prev.date };
+  for (const k of [...MEASURE_SITES, 'body_fat_pct']) {
+    if (m[k] === undefined || prev[k] === undefined) continue;
+    out[k] = round(m[k] - (k === 'body_fat_pct' ? prev[k] : convertLength(prev[k], prev.unit, m.unit)), 1);
+  }
+  return Object.keys(out).length > 1 ? out : null;
+}
 
 const GOAL_FIELDS = {
   calories: 'Daily calories (kcal)',
@@ -821,25 +1154,63 @@ const GOAL_FIELDS = {
 const setGoals = defineTool({
   name: 'fitness_set_goals',
   description:
-    'Set or change the owner\'s daily nutrition targets (calories, macros, fiber; limits on sugar, saturated fat and sodium, which are only shown once they have a goal), weekly workout target, target body weight and preferred weight unit. ' +
-    'Only the fields given change; pass null to clear one. Returns all goals.',
+    'Set or change the owner\'s daily nutrition targets (calories, macros, fiber; limits on sugar, saturated fat and sodium, which are only shown once they have a goal), weekly workout target, target body weight, the weekly weight change wanted and preferred weight unit. ' +
+    'days: the nutrition targets given apply only on those weekdays ("2,600 calories on weekends": {calories: 2600, days: "weekends"}); day summaries and remaining use each day\'s own targets. ' +
+    'Only the fields given change; pass null to clear one (with days: that day\'s own target, back to the daily one). Returns all goals.',
   input: {
     ...Object.fromEntries(Object.entries(GOAL_FIELDS).map(([k, d]) => [k, { type: ['number', 'string', 'null'], description: d }])),
     target_weight: { type: ['number', 'string', 'null'], description: 'Target body weight, e.g. 175 or "80 kg"' },
+    weekly_rate: { type: ['number', 'string', 'null'], description: 'Weight change wanted per week in weight_unit, negative to lose ("lose half a pound a week" = -0.5); fitness_stats suggests calories for it' },
     weight_unit: { type: 'string', description: 'Preferred unit for body weight and lifts: lb or kg' },
+    days: { type: ['string', 'array'], items: { type: 'string' }, description: 'Weekdays the nutrition targets given are for: "sat", ["sat", "sun"], "weekends", "weekdays", "mon-fri"' },
   },
   handler: async (args, ctx) => {
     const current = await getGoals(ctx);
     const next = { ...current };
     if (args.weight_unit !== undefined) {
       const u = weightUnit(args.weight_unit, 'weight_unit');
-      if (next.target_weight !== undefined && current.weight_unit && current.weight_unit !== u) next.target_weight = round(convertWeight(next.target_weight, current.weight_unit, u), 1);
+      for (const k of ['target_weight', 'weekly_rate']) {
+        if (next[k] !== undefined && current.weight_unit && current.weight_unit !== u) next[k] = round(convertWeight(next[k], current.weight_unit, u), k === 'weekly_rate' ? 2 : 1);
+      }
       next.weight_unit = u;
+    }
+    const limits = (k) => ({ min: 0, max: k === 'workouts_per_week' ? 21 : k === 'calories' ? 20000 : k === 'sodium_mg' ? 50000 : 2000 });
+    if (args.days !== undefined) {
+      // Targets for some weekdays only, over the daily ones.
+      const days = weekdayList(args.days);
+      const given = [...MACROS, ...MICROS].filter((k) => args[k] !== undefined);
+      const other = Object.keys(args).filter((k) => k !== 'days' && args[k] !== undefined && !given.includes(k));
+      if (!given.length) throw new ToolError('days goes with the daily nutrition targets it changes, e.g. {"calories": 2600, "days": "weekends"}');
+      if (other.length) throw new ToolError(`days applies to daily nutrition targets only; set ${other.join(', ')} in a separate call`);
+      const by = structuredClone(next.by_weekday || {});
+      for (const d of days) {
+        const own = by[d] || {};
+        for (const k of given) {
+          if (args[k] === null) delete own[k];
+          else own[k] = num(args[k], k, limits(k));
+        }
+        if (Object.keys(own).length) by[d] = own;
+        else delete by[d];
+      }
+      if (Object.keys(by).length) next.by_weekday = Object.fromEntries(WEEKDAYS.filter((d) => by[d]).map((d) => [d, by[d]]));
+      else delete next.by_weekday;
+      const saved = await ctx.store.put(D, { ...next, id: GOALS_ID, type: 'goals' });
+      return { goals: await getGoals(ctx), updated_at: saved.updated_at };
     }
     for (const k of Object.keys(GOAL_FIELDS)) {
       if (args[k] === undefined) continue;
       if (args[k] === null) delete next[k];
-      else next[k] = num(args[k], k, { min: 0, max: k === 'workouts_per_week' ? 21 : k === 'calories' ? 20000 : k === 'sodium_mg' ? 50000 : 2000 });
+      else next[k] = num(args[k], k, limits(k));
+    }
+    if (args.weekly_rate === null) delete next.weekly_rate;
+    else if (args.weekly_rate !== undefined) {
+      const w = weightQty(args.weekly_rate, 'weekly_rate', { min: -5, max: 5, required: true });
+      // "lose 0.5 lb" is negative, "gain 0.25 kg" positive.
+      const lose = typeof args.weekly_rate === 'string' && /\b(lose|losing|loss|cut|drop|down)\b/i.test(args.weekly_rate);
+      const unit = next.weight_unit || w.unit || 'lb';
+      if (!next.weight_unit) next.weight_unit = unit;
+      next.weekly_rate = round(convertWeight(lose ? -Math.abs(w.value) : w.value, w.unit || unit, unit), 2);
+      if (Math.abs(convertWeight(next.weekly_rate, unit, 'kg')) > 1) throw new ToolError(`weekly_rate ${next.weekly_rate} ${unit} a week is more than 1 kg (2.2 lb): too fast to plan for`);
     }
     if (args.target_weight === null) delete next.target_weight;
     else if (args.target_weight !== undefined) {
@@ -855,15 +1226,22 @@ const setGoals = defineTool({
 
 const getGoalsTool = defineTool({
   name: 'fitness_get_goals',
-  description: 'The owner\'s fitness goals (daily calories/macros, workouts per week, target weight, preferred unit) and their latest weigh-in.',
+  description:
+    'The owner\'s fitness goals (daily calories/macros and any by weekday, workouts per week, target weight, weekly rate, preferred unit), their latest weigh-in, ' +
+    'and the trend weight with its weekly rate and when the target would be reached at that rate (eta). fitness_stats has their measured expenditure and calories for a weekly rate.',
   input: {},
   readOnly: true,
   handler: async (_args, ctx) => {
     const goals = await getGoals(ctx);
+    const prefs = prefsFrom(goals);
     const out = { goals: Object.keys(goals).length ? goals : null };
     if (!out.goals) out.hint = 'No goals set yet. Use fitness_set_goals.';
-    const latest = await lastWeight(ctx);
+    const today = localDate(ctx);
+    const { recs, points } = await weightSeries(ctx, addDays(today, -(TREND_WINDOW - 1)), today, prefs.weightUnit);
+    const latest = recs.at(-1) ?? (await lastWeight(ctx));
     if (latest) out.latest_weight = { date: latest.date, weight: latest.weight, unit: latest.unit };
+    const trend = trendSummary(points, goals, prefs.weightUnit);
+    if (trend) out.trend = { ...trend, unit: prefs.weightUnit };
     return out;
   },
 });
@@ -880,11 +1258,12 @@ const daySummary = defineTool({
   readOnly: true,
   handler: async (args, ctx) => {
     const date = parseDay(args.date, ctx, 'date') || localDate(ctx);
-    const goals = await getGoals(ctx);
+    const goals = goalsOn(await getGoals(ctx), date);
     const recs = (await ctx.store.list(D, { type: ENTRY_TYPES, since: date, until: date, limit: 200 })).sort(byWhenAsc);
     const meals = recs.filter((r) => r.type === 'meal');
     const workouts = recs.filter((r) => r.type === 'workout');
     const weights = recs.filter((r) => r.type === 'weight');
+    const measured = recs.filter((r) => r.type === 'measurement');
     const byMeal = {};
     for (const m of MEALS) {
       const list = meals.filter((x) => x.meal === m);
@@ -905,6 +1284,7 @@ const daySummary = defineTool({
       if (goals.calories !== undefined) out.remaining_with_exercise = goals.calories - totals.calories + burned;
     }
     if (weights.length) out.weight = compactWeight(weights[weights.length - 1]);
+    if (measured.length) out.measurement = compactMeasurement(measured.at(-1));
     const isToday = date === localDate(ctx);
     out.message = `${isToday ? 'Today' : date}: ${meals.length} meal entr${meals.length === 1 ? 'y' : 'ies'}, ${dayMessage(out)}` +
       (workouts.length ? ` ${workouts.length} workout${workouts.length > 1 ? 's' : ''}: ${workouts.map((w) => w.kind).join(', ')}.` : ' No workouts.');
@@ -921,15 +1301,23 @@ async function workoutsPerWeek(ctx, since, until) {
   return new Map(rows.map((r) => [r.key, r.count]));
 }
 
-/** Weight trend for since..until in `prefs.weightUnit`, from SQL min/max per unit and the first and last weigh-ins. */
-async function weightTrend(ctx, since, until, goals, prefs) {
+/**
+ * Weight over since..until in `prefs.weightUnit`: SQL min/max per unit, the first and last
+ * weigh-ins, and the trend from `series` (the trend window ending at until; its weigh-ins also
+ * give the first and last when the period fits in it). The trend's change over the period is
+ * given when the window covers the period's start; longer periods have the plain change, where
+ * daily swings matter little. Body fat: the latest in the window, and its change.
+ */
+async function weightTrend(ctx, since, until, goals, prefs, series) {
   const byUnit = await ctx.store.group(D, { type: 'weight', by: 'unit', since, until, min: ['weight'], max: ['weight'] });
   if (!byUnit.length) return null;
   const u = prefs.weightUnit;
   const conv = (w, unit) => round(convertWeight(w, unit || u, u), 1);
   const ends = async (desc) => (await ctx.store.list(D, { type: 'weight', since, until, order: { by: 'when', desc }, limit: 5 })).sort(byWhenAsc);
-  const firstRec = (await ends(false))[0];
-  const lastRec = (await ends(true)).at(-1);
+  const covered = series.from <= since;
+  const inPeriod = series.recs.filter((r) => r.date >= since);
+  const firstRec = covered && inPeriod.length ? inPeriod[0] : (await ends(false))[0];
+  const lastRec = inPeriod.at(-1) ?? (await ends(true)).at(-1);
   const first = { date: firstRec.date, v: conv(firstRec.weight, firstRec.unit) };
   const last = { date: lastRec.date, v: conv(lastRec.weight, lastRec.unit) };
   const weight = {
@@ -942,7 +1330,110 @@ async function weightTrend(ctx, since, until, goals, prefs) {
     weight.target = goals.target_weight;
     weight.to_go = round(last.v - goals.target_weight, 1);
   }
+  const trend = trendSummary(series.points, goals, u);
+  if (trend) {
+    const before = trendAt(series.points, addDays(since, -1)) ?? series.points.find((p) => p.date >= since);
+    if (covered && before) trend.change = round(series.points.at(-1).trend - before.trend, 1);
+    weight.trend = trend;
+  }
+  const bf = inPeriod.filter((r) => r.body_fat_pct !== undefined);
+  if (bf.length) weight.body_fat_pct = { latest: bf.at(-1).body_fat_pct, date: bf.at(-1).date, ...(covered && bf.length > 1 ? { change: round(bf.at(-1).body_fat_pct - bf[0].body_fat_pct, 1) } : {}) };
   return weight;
+}
+
+/** Body measurements in since..until (one query; they are few): each site's latest and its change in the period, in the latest one's unit. */
+async function measurementStats(ctx, since, until) {
+  const recs = (await ctx.store.list(D, { type: 'measurement', since, until, limit: 100 })).sort(byWhenAsc);
+  if (!recs.length) return null;
+  const last = recs.at(-1);
+  const out = { unit: last.unit, entries: recs.length };
+  for (const k of [...MEASURE_SITES, 'body_fat_pct']) {
+    const has = recs.filter((r) => r[k] !== undefined);
+    if (!has.length) continue;
+    const v = (r) => (k === 'body_fat_pct' ? r[k] : round(convertLength(r[k], r.unit, last.unit), 1));
+    out[k] = { latest: v(has.at(-1)), date: has.at(-1).date, ...(has.length > 1 ? { change: round(v(has.at(-1)) - v(has[0]), 1) } : {}) };
+  }
+  return out;
+}
+
+// Muscle groups counted for weekly sets (each workout keeps its working sets per group, group_sets).
+const SET_GROUPS = MUSCLE_GROUPS.filter((g) => g !== 'cardio');
+const MAX_PROGRESS_ROWS = 60;
+
+/**
+ * One lift's progress over since..until (fitness_stats exercise): per session its best working
+ * set by estimated 1RM, the 1RM itself, working sets and volume; weekly bests when there are
+ * more than 60 sessions. Workouts with the lift are found in SQL by exercise_keys, so only those
+ * are read; all-time bests come from its pr records. Names match like PRs ("bench" is bench
+ * press), else a unique lift whose name contains the words.
+ */
+async function exerciseProgress(ctx, name, since, until, prefs) {
+  let key = exerciseKey(name);
+  let prs = await ctx.store.list(D, { type: 'pr', where: { key }, limit: 10 });
+  if (!prs.length) {
+    const known = [...new Map((await ctx.store.list(D, { type: 'pr', where: { metric: { in: ['weight', 'reps'] } }, fields: ['key', 'exercise'], limit: 300 })).map((p) => [p.key, p])).values()];
+    const hits = known.filter((p) => p.key.includes(key) || key.includes(p.key));
+    if (hits.length !== 1) {
+      throw new ToolError(hits.length
+        ? `"${name}" could be ${hits.slice(0, 8).map((p) => p.exercise).join(', ')}: say which`
+        : `no lift called "${name}" has been logged${known.length ? `; lifts: ${known.slice(0, 15).map((p) => p.exercise).join(', ')}` : ''}`);
+    }
+    key = hits[0].key;
+    prs = await ctx.store.list(D, { type: 'pr', where: { key }, limit: 10 });
+  }
+  const u = prefs.weightUnit;
+  const conv = (w, unit) => round(convertWeight(w, unit || u, u), 1);
+  const ws = (await ctx.store.list(D, { type: 'workout', since, until, where: { exercise_keys: { has: key } }, fields: ['time', 'exercises'], limit: 400 })).sort(byWhenAsc);
+  const sessions = [];
+  for (const w of ws) {
+    const lifts = (w.exercises || []).filter((e) => exerciseKey(e.name) === key);
+    let best = null;
+    let sets = 0;
+    let volume = 0;
+    let reps = 0;
+    for (const e of lifts) {
+      const b = bestSet(e);
+      if (b && (!best || conv(b.e1rm, e.unit) > best.e1rm)) best = { weight: conv(b.weight, e.unit), reps: b.reps, e1rm: conv(b.e1rm, e.unit) };
+      const work = (e.sets_detail ? e.sets_detail.filter((s) => s.type !== 'warmup') : null);
+      sets += work ? work.length : e.sets ?? (Array.isArray(e.reps) ? e.reps.length : 1);
+      volume += convertWeight(exerciseVolume(e), e.unit || u, u);
+      reps = Math.max(reps, ...(work ? work.map((s) => s.reps || 0) : [].concat(e.reps ?? 0)));
+    }
+    sessions.push({ date: w.date, best, sets, volume: Math.round(volume), reps });
+  }
+  const lifted = sessions.some((s) => s.best);
+  let rows = sessions;
+  let per = 'session';
+  if (sessions.length > MAX_PROGRESS_ROWS) {
+    // Weekly bests (keyed by the Monday), so a year of a lift trained daily still fits.
+    const weeks = new Map();
+    for (const s of sessions) {
+      const mon = addDays(s.date, -weekdayMon0(s.date));
+      const cur = weeks.get(mon);
+      const better = lifted ? (s.best?.e1rm || 0) > (cur?.best?.e1rm || 0) : s.reps > (cur?.reps || 0);
+      weeks.set(mon, { ...(better || !cur ? s : cur), date: mon, sets: (cur?.sets || 0) + s.sets, volume: (cur?.volume || 0) + s.volume });
+    }
+    rows = [...weeks.values()];
+    per = 'week';
+  }
+  const pr = (metric) => prs.find((p) => p.metric === metric);
+  const out = { name: pr('weight')?.exercise ?? pr('reps')?.exercise ?? name, unit: u, sessions: sessions.length, per };
+  if (lifted) {
+    out.columns = ['date', 'weight', 'reps', 'e1rm', 'sets', 'volume'];
+    out.rows = rows.map((s) => [s.date, s.best?.weight ?? null, s.best?.reps ?? null, s.best?.e1rm ?? null, s.sets, s.volume]);
+    const withBest = sessions.filter((s) => s.best);
+    if (withBest.length > 1) out.e1rm_change = round(withBest.at(-1).best.e1rm - withBest[0].best.e1rm, 1);
+    const top = withBest.reduce((a, s) => (!a || s.best.e1rm > a.best.e1rm ? s : a), null);
+    if (top) out.best_in_period = { date: top.date, weight: top.best.weight, reps: top.best.reps, e1rm: top.best.e1rm };
+  } else {
+    out.columns = ['date', 'max_reps', 'sets'];
+    out.rows = rows.map((s) => [s.date, s.reps, s.sets]);
+  }
+  const allTime = {};
+  for (const p of prs) if (p.metric !== 'distance') allTime[p.metric] = { value: p.metric === 'reps' ? p.value : conv(p.value, p.unit), date: p.date };
+  if (Object.keys(allTime).length) out.all_time = allTime;
+  if (!sessions.length) out.note = `not done between ${since} and ${until}; widen the period`;
+  return out;
 }
 
 const TOP_FOODS = 8;
@@ -968,20 +1459,22 @@ async function topFoods(ctx, since, until, dayTotals) {
 const stats = defineTool({
   name: 'fitness_stats',
   description:
-    'Trends over a period: average daily calories/macros on logged days vs goals, days logged and logging streaks, by_day [calories, protein_g, carbs_g, fat_g] for charts (periods up to 31 days), workouts by kind, minutes, lifting volume and distance, workout-week streak, weight trend, and PRs set in the period (newest 10; prs_total when there are more). ' +
-    'top_foods: true adds which foods gave the most calories and protein ("where do my calories come from"). ' +
+    'Trends over a period: average daily calories/macros on logged days vs goals (each day against its own target), days logged and logging streaks, by_day [calories, protein_g, carbs_g, fat_g] for charts (periods up to 31 days), workouts by kind, minutes, lifting volume, distance, working sets per week by muscle group, workout-week streak, ' +
+    'weight (with the trend weight, its weekly rate and ETA to the target), body fat and measurements, PRs set in the period (newest 10; prs_total when there are more), and expenditure: maintenance calories measured from intake and the trend weight over the last 28 days, with daily calories for a weekly rate (the goal\'s weekly_rate, or toward target_weight), or what data it still needs. ' +
+    'top_foods: true adds which foods gave the most calories and protein ("where do my calories come from"). exercise: one lift\'s progress instead ("how has my bench progressed"): best set, estimated 1RM, sets and volume per session (default the last year). ' +
     `period: week (last 7 days), month (last 30), year (last 365), or give since/until for a custom range of up to ${MAX_STATS_DAYS} days (e.g. a calendar month).`,
   input: {
-    period: { type: 'string', enum: ['week', 'month', 'year', 'custom'], description: 'Default week' },
+    period: { type: 'string', enum: ['week', 'month', 'year', 'custom'], description: 'Default week (year with exercise)' },
     since: { type: 'string', description: 'YYYY-MM-DD (custom range start)' },
     until: { type: 'string', description: 'YYYY-MM-DD (custom range end, inclusive; default today)' },
     top_foods: { type: 'boolean', description: 'Also list the foods that gave the most calories and the most protein in the period' },
     micros: { type: 'boolean', description: 'Also average sugar, saturated fat and sodium (shown anyway for those with a goal)' },
+    exercise: { type: 'string', description: 'A lift, e.g. "bench" or "squat": answer with its progress over the period only' },
   },
   readOnly: true,
   handler: async (args, ctx) => {
     const today = localDate(ctx);
-    const span = { week: 7, month: 30, year: 365 }[args.period || 'week'] ?? 7;
+    const span = { week: 7, month: 30, year: 365 }[args.period || (args.exercise ? 'year' : 'week')] ?? 7;
     const until = parseDay(args.until, ctx, 'until') || today;
     const since = parseDay(args.since, ctx, 'since') || addDays(until, -(span - 1));
     if (since > until) throw new ToolError('since must be on or before until');
@@ -989,6 +1482,11 @@ const stats = defineTool({
     if (days > MAX_STATS_DAYS) throw new ToolError(`since..until covers ${days} days; ask for at most ${MAX_STATS_DAYS} days per call (e.g. one year at a time)`);
     const goals = await getGoals(ctx);
     const prefs = prefsFrom(goals);
+    if (args.exercise !== undefined) {
+      const name = str(args.exercise, 80);
+      if (!name) throw new ToolError('exercise needs a lift name, e.g. "bench"');
+      return { since, until, exercise: await exerciseProgress(ctx, name, since, until, prefs) };
+    }
 
     // Meal totals per day and training days, summed in SQL.
     const activity = await dailyActivity(ctx, since, until);
@@ -999,20 +1497,27 @@ const stats = defineTool({
       for (const k of ['calories', 'protein_g', 'carbs_g', 'fat_g', ...MICROS]) avg[k] = dayTotals.reduce((s, t) => s + (t[k] || 0), 0) / dayTotals.length;
       for (const k of MICROS) if (!avg[k]) delete avg[k];
       nutrition.avg_per_logged_day = shown(roundMacros(avg), goals, args.micros);
-      if (goals.calories !== undefined) {
-        nutrition.days_over_calorie_goal = dayTotals.filter((t) => t.calories > goals.calories).length;
-        nutrition.avg_vs_calorie_goal = Math.round(avg.calories - goals.calories);
+      // Each day against its own targets (by_weekday).
+      const vs = (k) => [...activity.meals].map(([d, t]) => [t[k], goalsOn(goals, d)[k]]).filter(([, g]) => g !== undefined);
+      const cal = vs('calories');
+      if (cal.length) {
+        nutrition.days_over_calorie_goal = cal.filter(([v, g]) => v > g).length;
+        nutrition.avg_vs_calorie_goal = Math.round(cal.reduce((s, [v, g]) => s + v - g, 0) / cal.length);
       }
-      if (goals.protein_g !== undefined) nutrition.days_hit_protein_goal = dayTotals.filter((t) => t.protein_g >= goals.protein_g).length;
+      const prot = vs('protein_g');
+      if (prot.length) nutrition.days_hit_protein_goal = prot.filter(([v, g]) => v >= g).length;
       // For charts: [calories, protein_g, carbs_g, fat_g] per logged day.
       if (days <= 31) nutrition.by_day = Object.fromEntries([...activity.meals].map(([d, t]) => [d, [t.calories, t.protein_g, t.carbs_g, t.fat_g]]));
     }
     if (Object.keys(goalMacros(goals)).length) nutrition.goals = goalMacros(goals);
+    if (goals.by_weekday) nutrition.goals_by_weekday = goals.by_weekday;
     const streaks = await currentStreaks(ctx, today, { since, until, days: activity });
     nutrition.logging_streak = { current: streaks.meal, longest_in_period: longestStreak(new Set(activity.meals.keys()), since, until) };
 
-    // Workouts per kind with their totals, in SQL (volume_kg and distance_km are saved on each workout).
-    const kindRows = await ctx.store.group(D, { type: 'workout', by: 'kind', since, until, sum: ['duration_min', 'calories_burned', 'volume_kg', 'distance_km'] });
+    // Workouts per kind with their totals and working sets per muscle group, in SQL (volume_kg,
+    // distance_km and group_sets are saved on each workout).
+    const setSums = SET_GROUPS.map((g) => `group_sets.${g}`);
+    const kindRows = await ctx.store.group(D, { type: 'workout', by: 'kind', since, until, sum: ['duration_min', 'calories_burned', 'volume_kg', 'distance_km', ...setSums] });
     const total = (f) => kindRows.reduce((s, r) => s + (r.sum[f] || 0), 0);
     const count = kindRows.reduce((n, r) => n + r.count, 0);
     const training = {
@@ -1028,6 +1533,9 @@ const stats = defineTool({
     if (volumeKg) training.lifting_volume = { value: Math.round(volumeKg / toKg(1, prefs.weightUnit)), unit: prefs.weightUnit };
     if (distanceKm) training.distance = { value: round(convertDistance(distanceKm, 'km', prefs.distanceUnit), 1), unit: prefs.distanceUnit };
     if (burned) training.calories_burned = burned;
+    // Working sets a week per muscle group (main group 1, others it trains 0.5), to the half set.
+    const weekly = SET_GROUPS.map((g) => [g, Math.round(((total(`group_sets.${g}`) / days) * 7) * 2) / 2]).filter(([, n]) => n > 0);
+    if (weekly.length) training.sets_per_week = Object.fromEntries(weekly.sort((a, b) => b[1] - a[1]));
     training.consecutive_days_streak = streaks.workout;
     if (goals.workouts_per_week !== undefined) {
       training.goal_per_week = goals.workouts_per_week;
@@ -1052,8 +1560,20 @@ const stats = defineTool({
     }
     if (args.top_foods) nutrition.top_foods = await topFoods(ctx, since, until, dayTotals);
     const prs = await prsBetween(ctx, since, until);
-    const weight = await weightTrend(ctx, since, until, goals, prefs);
-    return { since, until, nutrition, workouts: training, prs: prs.rows, ...(prs.total > prs.rows.length ? { prs_total: prs.total } : {}), weight };
+    // One window of weigh-ins ending at until gives the trend, its rate and the expenditure.
+    const series = await weightSeries(ctx, addDays(until, -(TREND_WINDOW - 1)), until, prefs.weightUnit);
+    const weight = await weightTrend(ctx, since, until, goals, prefs, series);
+    const measurements = await measurementStats(ctx, since, until);
+    // Expenditure over the 28 days ending yesterday (today is not over) or at until; its intake
+    // comes from the period's daily totals when they cover it, else one more group.
+    const end = until < today ? until : addDays(today, -1);
+    const start = addDays(end, -(RATE_DAYS - 1));
+    const intake = start >= since && end <= until ? activity.meals : (await dailyActivity(ctx, start, end)).meals;
+    const spent = expenditure({ intake, points: series.points, end, goals, u: prefs.weightUnit });
+    return {
+      since, until, nutrition, workouts: training, prs: prs.rows, ...(prs.total > prs.rows.length ? { prs_total: prs.total } : {}),
+      weight, ...(measurements ? { measurements } : {}), expenditure: spent,
+    };
   },
 });
 
@@ -1076,12 +1596,12 @@ function searchRow(r) {
 const searchTool = defineTool({
   name: 'fitness_search',
   description:
-    'Search the owner\'s meals, workouts and weigh-ins by text, type and date range: "when did I last do squats", "pizza this month", "runs over the summer", "weigh-ins since June". ' +
+    'Search the owner\'s meals, workouts, weigh-ins and measurements by text, type and date range: "when did I last do squats", "pizza this month", "runs over the summer", "weigh-ins since June". ' +
     'Without since/until it searches the last year, then all history if nothing matched. Results are newest first among equally good matches, each with days_ago and its id; ' +
     'total is how many matched (results show the first `limit`). Meal items are one line ("2 slices pizza, 1 apple") with the meal\'s totals.',
   input: {
     query: { type: 'string', description: 'Key words to match in foods, exercises, workout kind, muscle groups, meal name and notes, e.g. "squat" or "pizza". Omit to list by date.' },
-    type: { type: 'string', description: 'meal, workout or weight (default all)' },
+    type: { type: 'string', description: 'meal, workout, weight or measurement (default all)' },
     since: { type: 'string', description: 'YYYY-MM-DD or "yesterday". Default: one year ago' },
     until: { type: 'string', description: 'YYYY-MM-DD, inclusive' },
     meal: { type: 'string', description: 'Only this meal: breakfast, lunch, dinner, snack' },
@@ -1152,7 +1672,7 @@ const suggestWorkout = defineTool({
   name: 'fitness_suggest_workout',
   description:
     'Gather the owner\'s recent training to recommend today\'s workout ("what should I do today?", "plan my leg day"). Returns recent workouts, days since each muscle group and activity was trained (over all history), ' +
-    'weekly goal progress, consecutive training days, PRs from the last 30 days, and recent working sets per exercise with best weights. YOU then propose the workout using the guidance; respect any time, equipment or focus the owner mentions.',
+    'weekly goal progress, consecutive training days, PRs from the last 30 days, recent working sets per exercise with best weight and estimated 1RM, and the saved routines with when each was last done ("what routines do I have"). YOU then propose the workout using the guidance; respect any time, equipment or focus the owner mentions.',
   input: {
     focus: { type: 'string', description: 'Optional focus, e.g. "legs", "cardio", "upper body": filters the exercise history' },
     lookback_days: { type: 'integer', minimum: 7, maximum: 180, description: 'History window for recent workouts and exercises, default 28' },
@@ -1205,12 +1725,16 @@ const suggestWorkout = defineTool({
         exMap.set(key, { exercise: e.name, last_date: w.date, last: exerciseSummary(e), times_in_window: (prev?.times_in_window || 0) + 1, ...(w.effort ? { last_effort: w.effort } : {}) });
       }
     }
-    const bests = exMap.size ? await ctx.store.list(D, { type: 'pr', where: { key: { in: [...exMap.keys()] }, metric: 'weight' }, limit: 200 }) : [];
-    const bestBy = new Map(bests.map((p) => [p.key, p]));
+    const bests = exMap.size ? await ctx.store.list(D, { type: 'pr', where: { key: { in: [...exMap.keys()] }, metric: { in: ['weight', 'e1rm'] } }, limit: 400 }) : [];
+    const bestBy = new Map(bests.map((p) => [`${p.key} ${p.metric}`, p]));
     const exercises = [...exMap.entries()].map(([key, x]) => {
-      const b = bestBy.get(key);
-      return b ? { ...x, best_weight: `${b.value} ${b.unit}` } : x;
+      const b = bestBy.get(`${key} weight`);
+      const e = bestBy.get(`${key} e1rm`);
+      return { ...x, ...(b ? { best_weight: `${b.value} ${b.unit}` } : {}), ...(e ? { best_e1rm: `${e.value} ${e.unit}` } : {}) };
     }).sort((a, b) => b.last_date.localeCompare(a.last_date)).slice(0, 20);
+    // Saved routines (a catalog) and when each was last done (in SQL, by the workouts' routine).
+    const routineRecs = await ctx.store.list(D, { type: 'routine', all: true, fields: ROUTINE_FIELDS });
+    const lastDone = routineRecs.length ? new Map((await ctx.store.group(D, { type: 'workout', by: 'routine', until: today, max: ['date'] })).map((r) => [r.key, r.max.date])) : new Map();
 
     let yesterdayStreak = currentStreak(new Set(recent.map((w) => w.date)), addDays(today, -1));
     if (yesterdayStreak >= lookback - 2) yesterdayStreak = currentStreak((await dailyActivity(ctx, addDays(today, -400), today)).trained, addDays(today, -1));
@@ -1228,11 +1752,15 @@ const suggestWorkout = defineTool({
       exercises,
       recent_workouts: recent.slice(-10).reverse().map((w) => compactWorkout(w)),
       recent_prs: recentPrs.map(prRow),
+      ...(routineRecs.length ? {
+        routines: routineRecs.map((r) => ({ name: r.name, exercises: r.exercises.map((e) => e.name).join(', '), last_done: lastDone.get(r.id) ?? null }))
+          .sort((a, b) => (a.last_done ?? '').localeCompare(b.last_done ?? '')),
+      } : {}),
       guidance:
         'Propose one workout for today. Prioritize muscle groups/activities with the most days_since (null = not in history), avoid groups trained in the last 48h, ' +
         'and keep the owner on pace for the weekly goal. For lifts, base weights on the "last" working sets: add a small increment (about 2.5-5%) when last_effort was 7 or lower or reps were completed, hold otherwise. ' +
         'Suggest rest or light mobility/cardio after 3+ consecutive training days or a last effort of 9-10. If done_today is not empty, suggest something complementary or rest. ' +
-        'Ask about available time and equipment if unknown; you may suggest exercises outside the history.',
+        'Ask about available time and equipment if unknown; you may suggest exercises outside the history. When one of the routines fits (least recently done first), suggest it by name: fitness_log_workout {routine} logs it.',
     };
     if (!kindRows.length) out.note = 'No workouts logged yet: ask about goals, experience and equipment, then suggest a beginner-friendly session.';
     return out;
@@ -1273,7 +1801,7 @@ function fixItem(items, fix) {
 
 const UPDATE_INPUT = {
   id: { type: 'string', description: 'Entry id from a log/search/day summary result, or "last" for the most recently logged entry (narrow with type)' },
-  type: { type: 'string', description: 'meal, workout or weight; used with id "last"' },
+  type: { type: 'string', description: 'meal, workout, weight or measurement; used with id "last"' },
   ...WHEN_INPUT,
   notes: { type: ['string', 'null'], description: 'New notes (null clears)' },
   items: { type: 'array', items: ITEM_SCHEMA, description: 'Meal: the FULL corrected item list (replaces all items)' },
@@ -1286,18 +1814,21 @@ const UPDATE_INPUT = {
   ...Object.fromEntries(Object.entries(WORKOUT_FIELDS).map(([k, v]) => [k, { ...v, description: `Workout: ${v.description || k}` }])),
   weight: { type: NUMBER_OR_STRING, description: 'Weigh-in: corrected weight' },
   unit: { type: 'string', description: 'Weigh-in: lb or kg' },
-  body_fat_pct: { type: NUMBER_OR_STRING, description: 'Weigh-in: body fat %' },
+  body_fat_pct: { type: NUMBER_OR_STRING, description: 'Weigh-in or measurement: body fat %' },
+  measurements: { type: 'object', description: 'Measurement: sites to change, e.g. {"waist": 33.5}; null removes one' },
+  measure_unit: { type: 'string', description: 'Measurement: in or cm' },
 };
 const FIELDS_BY_TYPE = {
   meal: ['items', 'item', 'meal'],
   workout: Object.keys(WORKOUT_FIELDS),
   weight: ['weight', 'unit', 'body_fat_pct'],
+  measurement: ['measurements', 'measure_unit', 'body_fat_pct'],
 };
 
 const updateEntry = defineTool({
   name: 'fitness_update_entry',
   description:
-    'Correct a logged meal, workout or weigh-in ("actually that was 2 slices", "make that 225 not 25", "that was yesterday"). Only the fields given change; ' +
+    'Correct a logged meal, workout, weigh-in or measurement ("actually that was 2 slices", "make that 225 not 25", "that was yesterday"). Only the fields given change; ' +
     'for one meal item use item {name, quantity?, calories?...} (nutrition the owner gives is remembered for that food); to change several, pass the full corrected items list. Use id "last" (with type) for the entry just logged.',
   input: UPDATE_INPUT,
   required: ['id'],
@@ -1335,6 +1866,10 @@ const updateEntry = defineTool({
       const rec = buildWorkout(input, ctx, base, prefs);
       const prs = await prChanges(ctx, existing, rec);
       [saved] = (await ctx.store.write(D, { put: [rec, ...prs.put], remove: prs.remove })).put;
+    } else if (existing.type === 'measurement') {
+      const rec = buildMeasurement(input, ctx, base, prefs);
+      if (!rec) throw new ToolError('that would leave the measurement empty; delete it with fitness_delete_entry instead');
+      saved = await ctx.store.put(D, rec);
     } else saved = await ctx.store.put(D, buildWeight(input, ctx, base, prefs));
     const out = { entry: compact(saved, { full: true }) };
     if (saved.type === 'meal') {
@@ -1348,13 +1883,19 @@ const updateEntry = defineTool({
 
 const deleteEntry = defineTool({
   name: 'fitness_delete_entry',
-  description: 'Delete a logged meal, workout or weigh-in by id (or id "last" with an optional type for the one just logged). Returns what was deleted. A restaurant visit or cook logged with a meal stays in food (food_remove deletes it).',
+  description: 'Delete a logged meal, workout, weigh-in or measurement by id (or id "last" with an optional type for the one just logged), or a saved routine (type "routine", id its name). Returns what was deleted. A restaurant visit or cook logged with a meal stays in food (food_remove deletes it).',
   input: {
-    id: { type: 'string', description: 'Entry id, or "last"' },
-    type: { type: 'string', description: 'meal, workout or weight; used with id "last"' },
+    id: { type: 'string', description: 'Entry id, or "last"; for a routine, its name' },
+    type: { type: 'string', description: 'meal, workout, weight, measurement or routine; used with id "last"' },
   },
   required: ['id'],
   handler: async (args, ctx) => {
+    if ((args.type && entryType(args.type) === 'routine') || /^rt_/.test(args.id)) {
+      // Workouts done from it keep their routine id, which then names nothing.
+      const { routine } = await findRoutine(ctx, String(args.id).trim());
+      await ctx.store.remove(D, routine.id);
+      return { deleted: { id: routine.id, type: 'routine', name: routine.name } };
+    }
     const rec = await findEntry(ctx, args.id, args.type);
     if (rec.type === 'workout') {
       // PR records this workout held are rebuilt from the other workouts, or removed.
@@ -1377,6 +1918,16 @@ const workoutFieldsBackfill = {
   name: 'fitness-workout-fields',
   async step({ store }) {
     const recs = await store.list(D, { type: 'workout', where: { exercise_keys: { exists: false } }, limit: 200 });
+    await store.putMany(D, recs.map((r) => withDerived(r)));
+    return recs.length < 200 ? { done: true } : {};
+  },
+};
+
+/** Phase 7: working sets per muscle group (group_sets) on workouts saved before, 200 per step. */
+const workoutSetsBackfill = {
+  name: 'fitness-workout-sets',
+  async step({ store }) {
+    const recs = await store.list(D, { type: 'workout', where: { group_sets: { exists: false } }, limit: 200 });
     await store.putMany(D, recs.map((r) => withDerived(r)));
     return recs.length < 200 ? { done: true } : {};
   },
@@ -1449,7 +2000,9 @@ export default {
   description:
     'Calorie/macro tracking (log meals with estimated nutrition), workouts with personal records, body weight, goals, daily summaries, trends, history search and workout suggestions.',
   tools: [logMeal, logWorkout, logWeight, setGoals, getGoalsTool, daySummary, stats, searchTool, suggestWorkout, updateEntry, deleteEntry],
-  backfills: [workoutFieldsBackfill, prBackfill, foldBackfill('fitness-search-fold', D), foodMemoryBackfill(D)],
+  // fitness-prs-e1rm replays the same way on hubs that built their records before estimated 1RMs:
+  // the records they have are never beaten by replaying, so only the new e1rm ones are made.
+  backfills: [workoutFieldsBackfill, prBackfill, foldBackfill('fitness-search-fold', D), foodMemoryBackfill(D), workoutSetsBackfill, { ...prBackfill, name: 'fitness-prs-e1rm' }],
   timeline: timelineEntries,
   // Food memory (food_stats) is derived from meals, so an undo of meals updates it (src/core/changes.js).
   undone: undoneMeals,
