@@ -8,8 +8,12 @@ description: Reads grocery stores' weekly ads in a browser, saves the deals to t
 The hub matches saved deals to the user's recipes, grocery list and cooking suggestions. It
 can't fetch ads itself: most weekly ads are interactive flyers that only load in a browser. So
 this needs a browser tool (the built-in browser in the Claude desktop app, or Claude in
-Chrome). **If you have no browser tool, say so in one line** and work from the deals already
-saved (`kitchen_deals`). Don't guess prices.
+Chrome). Don't guess prices.
+
+**No browser (the Claude app on a phone, or on the web):** ask in one line for a screenshot or
+photo of the ad, or of the paper flyer. Read the items and prices from the image, then
+continue from step 4 below. Leave out anything you can't read clearly. If they have no image,
+work from the deals already saved (`kitchen_deals`).
 
 ## Steps
 
