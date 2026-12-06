@@ -131,6 +131,7 @@ test database shim must turn on `PRAGMA foreign_keys` to match.
 | `in_list` | anything → list | position = order |
 | `shared_with` | grant → person | a share link for Mom |
 | `of` | plan → recipe | Tuesday's dinner is the chicken tikka recipe |
+| `same_event` | meal → visit/cook | Friday's dinner logged for calories and as a visit to Tacos El Gordo |
 
 Links between records of one domain (a visit's dishes, a watch's title) can stay in JSON where
 the tools already handle them; `links` is required for anything that crosses domains or points at
@@ -160,7 +161,7 @@ logs live in `food_stats`, which can be dropped and rebuilt at any time:
 CREATE TABLE IF NOT EXISTS food_stats (
   food_id     TEXT PRIMARY KEY,           -- the food record's id
   unit        TEXT,                        -- base unit: g, ml, cup, piece, slice, serving
-  per_unit    TEXT NOT NULL DEFAULT '{}', -- {calories, protein_g, carbs_g, fat_g, fiber_g}
+  per_unit    TEXT NOT NULL DEFAULT '{}', -- {calories, protein_g, carbs_g, fat_g, fiber_g, sugar_g?, sat_fat_g?, sodium_mg?}
   portions    TEXT NOT NULL DEFAULT '[]', -- last ~20: [{amount, date, meal_id}]
   typical REAL, min REAL, max REAL,
   times       INTEGER NOT NULL DEFAULT 0,
@@ -453,14 +454,47 @@ Each phase is shippable on its own and leaves every hub working.
   separate tool is needed for that.
 - Migration `0005_links.sql`.
 
-**Phase 3: food memory (medium)**
-- `food` records, `food_stats`, the item-to-food key on meals, and the backfill from existing
-  meals.
-- `fitness_log_meal` fills nutrition from memory, scaled to the portion; reports what it reused
-  or assumed; flags unusual photo portions. Item-level corrections.
-- Bundled table of about 400 common foods (USDA, public domain).
-- Logging a meal can name the recipe or place; the hub links it and logs the cook or visit in
-  the same call. Repeated home meals become recipe suggestions in `food_recommend`.
+**Phase 3: food memory (medium). Done.**
+- `food` records in the `food` domain (`src/domains/food/memory.js`): name, key,
+  kind (generic, home, restaurant), unit, weight per unit, and the owner's own numbers per unit.
+  Ids come from what the food is (`fd_<key>`; `fd_<dish id>` for a dish at one restaurant), so
+  two writers agree. The key ignores case, accents, plurals, word order and filler ("leftover",
+  sizes). Meal items store `food`, `amount` and `unit`; meals list their `foods`.
+- `food_stats` as above, written in the same batch as the meal: the latest log's nutrition per
+  unit, the last 20 portions, the usual portion (median), range and count. Edits and deletes
+  take a meal back out. Store: `foodStats`, `listFoodStats`, `commit({ foodStats })`.
+- `fitness_log_meal`: calories are optional. Per item: the owner's numbers (remembered as
+  facts), else the food's saved facts or its history scaled to the amount said (the usual
+  amount when none, reported as assumed), else Claude's estimate, else the bundled table. At a
+  restaurant the dish's own memory comes first. Units convert within mass and volume, and
+  between them and pieces when a weight per unit is known; otherwise the hub asks for numbers.
+  A portion outside the usual range (after 3 logs) is flagged. The answer's message says what
+  came from history, what from USDA, and what looks unusual.
+- `place` (with `new_place`, `rating`, item `rating`, `with`) logs the visit through
+  `food_log_visit`, and `recipe` (`new_recipe`) the cook through `food_log_cooked`, in the same
+  batch as the meal, linked `same_event`. `Store.stage()` collects the writes of several handlers
+  for one commit. `repeat` logs an earlier meal again: "usual" (the most frequent set of foods
+  for that meal over 30 days), "last", a day or a meal id.
+- `fitness_update_entry` takes `item` to fix one item: nutrition the owner gives is saved on the
+  food (later logs use it), a new quantity alone rescales. `fitness_delete_entry` takes a meal
+  out of its foods' stats.
+- Bundled table (`src/domains/food/nutrition.js`): 391 common foods from USDA FoodData Central
+  SR Legacy (public domain), per household portion with grams, with sugar, saturated fat and
+  sodium where the entry has them. Matched by exact key only, so a dish is never priced as one
+  of its ingredients; a name two foods share matches neither.
+- Sugar, saturated fat and sodium are kept on items and totals when known, set as goals with
+  `fitness_set_goals`, and shown by `fitness_day_summary` and `fitness_stats` only with a goal
+  or `micros: true`. `fitness_stats` `top_foods: true` lists the foods that gave the most
+  calories and protein (`Store.group` with `each` and `top`: per array element, biggest N).
+- `food_recommend` (cook) adds `recipes.from_meals`: dishes eaten 3+ times, lately, with no
+  recipe (not restaurant dishes, not plain foods from the table).
+- Backfill `fitness-food-memory`: meals without `foods`, oldest first, 200 per step, keeping
+  their numbers; non-estimated numbers become the food's facts.
+- Different from the plan: dish/recipe → food is kept in the food record (`dish_id`,
+  `recipe_id`, and the id itself) rather than `is_food` links, since all three are in the food
+  domain; the new `same_event` relation links the meal to its visit or cook across domains.
+  `packaged` foods are not detected yet (a food with label numbers is `generic` with
+  `nutrition_source`). Photo estimates go through the same path as any estimate.
 - Migration `0006_food.sql`.
 
 **Phase 4: across books, shows and movies (medium). Done.**

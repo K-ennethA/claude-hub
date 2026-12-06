@@ -72,9 +72,9 @@ test('log meal: late evening UTC is still the same local day; past day needs mea
 
 test('log meal: helpful errors for voice-ish mistakes', async () => {
   const ctx = testContext();
-  await assert.rejects(run('fitness_log_meal', { items: [] }, ctx), /non-empty/);
-  await assert.rejects(run('fitness_log_meal', { items: ['pizza'] }, ctx), /estimate calories/);
-  await assert.rejects(run('fitness_log_meal', { items: [{ name: 'pizza' }] }, ctx), /calories is missing for "pizza"/);
+  await assert.rejects(run('fitness_log_meal', { items: [] }, ctx), /items is required/);
+  await assert.rejects(run('fitness_log_meal', { items: ['pizza'] }, ctx), /should be an object/);
+  await assert.rejects(run('fitness_log_meal', { items: [{ name: 'grandma casserole' }] }, ctx), /calories missing for "grandma casserole"/);
   await assert.rejects(run('fitness_log_meal', { items: [{ name: 'pizza', calories: 'lots' }] }, ctx), /should be a number/);
   await assert.rejects(run('fitness_log_meal', { items: [{ name: 'x', calories: 1 }], meal: 'second breakfast' }, ctx), /meal must be one of/);
   await assert.rejects(run('fitness_log_meal', { items: [{ name: 'x', calories: 1 }], date: '2026-12-25' }, ctx), /future/);

@@ -2,7 +2,7 @@
 
 A taste tracker and recommender: restaurants you've been to or want to try, the dishes you had there and how good they were, recipes you cook at home, and "where/what should we eat?" suggestions based on all of it.
 
-Calories and macros are **not** tracked here; that's the fitness domain. If you say "log the calories too", Claude also calls `fitness_log_meal`.
+Calories and macros are **not** tracked here; that's the fitness domain. To log both at once, `fitness_log_meal` takes `place` or `recipe`: it logs the visit or the cook here too, in the same call, and links the meal to it.
 
 ## Things you can say
 
@@ -46,6 +46,7 @@ Recommendations
 - **How records link.** A visit and a restaurant dish point to their place (`parent`), a cook log to its recipe, so a place's or recipe's page reads only its own records. Home dishes have no place. Recipes keep their ingredient `keys` for matching deals. Hubs made before these fields fill them in by themselves after an update (backfills).
 - **People.** `with` on `food_log_visit`, `food_log_cooked` and `food_update` (an edit replaces who was there), and `recommended_by` on `food_add_place`, take names. Each is matched to a person in the hub, ignoring case and accents ("zoe" = "Zoë", "my mom" = "Mom"), or added as a new one, and linked to the visit, cook or place; the answer lists `new_people`. Visits and cooks still store the names in `companions` (the older argument name still works). `food_recommend` with `with_whom` reads these links. Recommenders that are not people ("TikTok", "Eater list") are kept as text only. Older records are linked by the `food-visit-people`, `food-cook-people` and `food-place-people` backfills.
 - **Trips, lists and goals.** `trip` on `food_log_visit` and `food_log_cooked` puts the meal on a trip or occasion by name ("dinner in Tokyo", "the cake for Mom's 60th"); a new name starts one. `list` on `food_add_place` and `food_save_recipe` puts the place or recipe on lists ("date night", "holiday menu"). The answer says what it was `added_to`. `hub_lists` shows and edits them. `food_history` reports cooking and eating-out goals (`hub_goals`, e.g. "cook 3 times a week") with their pace.
+- **Food memory.** What you eat is also remembered for calories: `food` records (one per food; a restaurant dish gets its own), kept by `fitness_log_meal` (see docs/fitness.md). Dishes you keep eating at home without a saved recipe show up in `food_recommend` (cook) as `recipes.from_meals`, with an offer to save them.
 - **Dates** default to today in your time zone (`TIMEZONE`). "today" and "yesterday" are accepted.
 
 ## Tools
@@ -63,7 +64,7 @@ Recommendations
 | `food_get` | Full details of one record: a recipe's steps and last cooks, a place's dishes (top 30, with `dish_count`) and recent visits, a dish's last 10 ratings (with `history_count`). |
 | `food_update` | Rename, or fix the area, cuisine, price, tags, status, a rating, or a visit's date. A rename writes one record; visits and dishes show the new name from then on. |
 | `food_remove` | Delete a record. A place with history, or a recipe with cook logs, needs `cascade: true`. |
-| `food_recommend` | Gathers your taste profile, matching favorites with their go-to dishes ("Khao Soi 9"), your wishlist, recent meals (to avoid repeats) and matching recipes, with what is on sale and what shares ingredients with this week's plan. Short lists (`limit`, default 5). Claude then makes 3 picks with reasons. |
+| `food_recommend` | Gathers your taste profile, matching favorites with their go-to dishes ("Khao Soi 9"), your wishlist, recent meals (to avoid repeats) and matching recipes, with what is on sale and what shares ingredients with this week's plan, plus up to 3 dishes you often eat at home with no saved recipe (`from_meals`). Short lists (`limit`, default 5). Claude then makes 3 picks with reasons. |
 
 `food_recommend` inputs: `craving`, `cuisine`, `area`, `price_max` (1-4 or `"$$"`), `mode` (`eat_out` / `cook` / `either`), `time_available_min`, `occasion`, `with_whom`, `avoid_recent_days` (default 7), `limit` (candidates per list, default 5).
 - Hard filters: cuisine, area, price, cooking time.

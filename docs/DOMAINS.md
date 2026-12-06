@@ -59,7 +59,7 @@ A log record that belongs to a catalog record (a watch of a title, a visit to a 
 | `await store.latest(domain, { type, by, ...filters })` | The newest one: by `date` (`by: 'when'`, default) or by when it was logged (`by: 'created'`). |
 | `await store.children(domain, parentId, { type, since, limit, ... })` | Records whose `parent` is that id (indexed). |
 | `await store.find(domain, { type, text, where, since, limit, every })` | Records containing any word of `text` (case, accents and plurals ignored: "pho" finds "Phở"), filtered in SQL, newest first, up to 200. `every: true`: every word, for looking a name up. Rank them in code with `search()`. |
-| `await store.group(domain, { type, by, sum, avg, min, max, values, ...filters })` | Totals in SQL. `by`: `'day'`, `'week'`, `'month'`, `'year'` or a field. Returns `[{ key, count, sum: {field}, ... }]`. `values: ['key']` adds `values.key`: the field's distinct values as one array, one row instead of one per record. |
+| `await store.group(domain, { type, by, sum, avg, min, max, values, ...filters })` | Totals in SQL. `by`: `'day'`, `'week'`, `'month'`, `'year'` or a field. Returns `[{ key, count, sum: {field}, ... }]`. `values: ['key']` adds `values.key`: the field's distinct values as one array, one row instead of one per record. `each: 'items'` groups the elements of an array field instead (`by` and the totals then name element fields: calories per food over meal items); `top: N` (with `rank`, one of the `sum` fields, or by count) keeps only the N biggest groups. |
 | `await store.runs(domain, { type, since, until, where })` | Streaks: `{ longest, last }`, each `{ first, last, days }`, the longest and the most recent run of consecutive days with a matching record, found in SQL over all of history (two rows). `null` if nothing matches. |
 | `await store.count(domain, { type, ...filters })` | How many match. |
 | `await store.patch(domain, id, changes)` | Merge changes in; a field set to `null` is removed. Returns the record or `null`. |
@@ -67,13 +67,15 @@ A log record that belongs to a catalog record (a watch of a title, a visit to a 
 | `await store.putMany(domain, records)` | Insert or replace many in one transaction. Returns the stored records. |
 | `await store.removeMany(domain, ids)` | Delete many in one transaction. Returns how many were removed. |
 | `await store.write(domain, { put, remove })` | Puts and deletes together in one transaction (one query). Returns `{ put, removed }`. |
-| `await store.commit({ move, remove, put, unlink, link, ids })` | Writes across domains and links in one transaction (one query), in an order the foreign keys accept. `put`/`remove` are `{ domain: [...] }`; `ids` are outside ids (below). Returns `{ put: { domain: records }, removed, unlinked, linked }`. |
+| `await store.commit({ move, remove, put, unlink, link, ids, foodStats })` | Writes across domains and links in one transaction (one query), in an order the foreign keys accept. `put`/`remove` are `{ domain: [...] }`; `ids` are outside ids (below); `foodStats` are rows of the derived `food_stats` table (a row with `times: 0` is deleted). Returns `{ put: { domain: records }, removed, unlinked, linked }`. |
 | `await store.findExternal([[source, ext_id], ...])` / `externalIdsOf(domain, id)` | Which records some outside ids name (a `Map` from `"source:ext_id"` to `[domain, id]`, one query however many) / one record's ids. |
+| `store.stage()` | A unit of work: has the same reads, but `put`, `putMany`, `write`, `commit`, `link`... only collect, and `await tx.apply(more)` writes everything (plus `more`, commit's arguments) in one query. Lets one tool reuse another's handler (`{ ...ctx, store: tx }`) and still write once: `fitness_log_meal` logs a visit this way. |
+| `await store.foodStats(ids)` / `listFoodStats({ since, minTimes, limit })` | `food_stats` rows by food id (a `Map`), or the most eaten since a day. One query. |
 | `mergeRecord(record, changes)` | What `patch` would store, without touching the database. Use it to change records you already loaded, then `putMany` them. |
 
 **Query budget.** On Cloudflare's free plan, one request can run at most 50 database queries, and a batch counts as one. `put`, `get`, `list` and `remove` are one query each; `patch` is two; `putMany` and `removeMany` are one no matter how many rows. Never call `put`, `patch` or `remove` in a loop over user data: collect the changes and write them with `putMany` and `removeMany`. Tests can check a tool's cost with `ctx.queries()` from `testContext()` (see `src/core/store.test.js`).
 
-**Filters** (`where`) run in SQL on any field: `{ status: 'wishlist' }`, `{ rating: { gte: 8 } }`, `{ status: { in: ['a', 'b'] } }`, `{ genres: { has: 'comedy' } }`, `{ genres: { has_contains: 'comedy' } }` (an element containing it: "dark comedy"), `{ author: { contains: 'le guin' } }` (case ignored), `{ name: { eqi: 'dune' } }`, `{ rating: null }` (missing), `{ parent: { exists: true } }`. `order: { by: 'rating' }` sorts by a field, newest first otherwise; `order` can be a list, and `{ by: 'priority', rank: ['high', '*', 'low'] }` sorts by a fixed order of values (`*` is every other value). On `list`, `parentWhere` filters log records by their parent record (watches of titles rated 8 or more: `{ type: 'watch', parentWhere: { rating: { gte: 8 } } }`). Work done in SQL does not count toward the Worker's 10 ms of CPU, so filter, sort and total there; keep fuzzy matching and scoring of short lists in code. `search(records, { query, fields, filters, since, until, limit, sort })` from `src/core/search.js` ranks loaded records.
+**Filters** (`where`) run in SQL on any field: `{ status: 'wishlist' }`, `{ rating: { gte: 8 } }`, `{ status: { in: ['a', 'b'] } }`, `{ genres: { has: 'comedy' } }`, `{ genres: { has_contains: 'comedy' } }` (an element containing it: "dark comedy"), `{ author: { contains: 'le guin' } }` (case ignored), `{ name: { eqi: 'dune' } }`, `{ rating: null }` (missing), `{ parent: { exists: true } }`, `{ keys: { hasAny: ['a', 'b'] } }` (an array field holding any of these). `order: { by: 'rating' }` sorts by a field, newest first otherwise; `order` can be a list, and `{ by: 'priority', rank: ['high', '*', 'low'] }` sorts by a fixed order of values (`*` is every other value). On `list`, `parentWhere` filters log records by their parent record (watches of titles rated 8 or more: `{ type: 'watch', parentWhere: { rating: { gte: 8 } } }`). Work done in SQL does not count toward the Worker's 10 ms of CPU, so filter, sort and total there; keep fuzzy matching and scoring of short lists in code. `search(records, { query, fields, filters, since, until, limit, sort })` from `src/core/search.js` ranks loaded records.
 
 **Text matching** ignores case and accents everywhere: use `fold(text)` (or `foldIncludes(text, part)`) from `src/core/search.js` when comparing text in code, never `toLowerCase()`, so code agrees with `find`. For `find` to match accented text, `put` keeps folded words inside the record (as `_f`; reads never return it). A domain that uses `find` exports `foldBackfill('<domain>-search-fold', domain)` from `src/core/backfill.js` so records saved before get them.
 
@@ -159,6 +161,19 @@ kind, by its label as a metric name ("books finished" is `books_finished`). On a
   `workouts_per_week`, `target_weight`), so it stays the one source of truth;
 - `level: { field, unit }` makes it a level goal (weight): the latest record against the target, with milestones.
 To report a domain's goals in its own answers, `goalsFor(ctx, domain, timelineEntries)` (one query, plus one per goal).
+
+## Food memory
+
+What the owner eats is remembered once, for every tool: `src/domains/food/memory.js`
+(docs/DATA-MODEL.md, phase 3). A tool that logs food goes through `remember(store, items, {
+date, mealId, dishIds, placeId, recipe, previous })`: it fills each item's nutrition (the owner's
+numbers, else the food's facts or history scaled to the amount, else the estimate given, else
+the bundled USDA table in `nutrition.js`), gives each item its `food`, `amount` and `unit`, and
+returns the food records and `food_stats` rows to write in the same `commit` as the meal, with
+`notes` for the answer (`memoryMessage(notes)`). Three queries however many items. Use
+`foodKey(name)` to compare food names and `parseQuantity` / `amountIn` for amounts; never copy
+calories from an earlier log, since portions vary. A tool that deletes a meal writes
+`forget(store, meal)`'s rows with the delete.
 
 ## The timeline
 

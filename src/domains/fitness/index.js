@@ -1,15 +1,19 @@
 // Fitness: calorie/macro tracking, workouts (with personal records), body weight, goals.
 //
 // Records (domain 'fitness'):
-//   meal     { date, time?, meal, items: [{name, quantity?, calories, protein_g?, carbs_g?, fat_g?, fiber_g?, estimated?}], totals, estimated?, notes? }
+//   meal     { date, time?, meal, items: [{name, quantity?, calories, protein_g?, carbs_g?, fat_g?, fiber_g?, sugar_g?, sat_fat_g?, sodium_mg?,
+//              estimated?, grams?, food?, amount?, unit?, src?}], foods: [food ids], totals, estimated?, notes? }
+//            Each item's `food` is a food record (domain food, src/domains/food/memory.js) and `amount` its
+//            amount in that food's `unit`; nutrition the owner did not give comes from that memory.
 //   workout  { date, time?, kind, duration_min?, exercises: [...], distance?, distance_unit?, calories_burned?, effort?, muscle_groups?, notes?,
 //              derived at save time: exercise_keys, groups, volume_kg?, distance_km? }
 //   weight   { date, time?, weight, unit, body_fat_pct?, notes? }
-//   goals    id 'goals': { calories?, protein_g?, carbs_g?, fat_g?, fiber_g?, workouts_per_week?, target_weight?, weight_unit? }
+//   goals    id 'goals': { calories?, protein_g?, carbs_g?, fat_g?, fiber_g?, sugar_g?, sat_fat_g?, sodium_mg?, workouts_per_week?, target_weight?, weight_unit? }
 //   pr       id 'pr_<exercise key>_<metric>': the best so far, derived from workouts
 //            { date, key, metric: weight|reps|distance, exercise, value, unit, cmp (kg/km/reps), workout_id, previous?, previous_date? }
 // `date` is the owner's local day (YYYY-MM-DD); `time` is local HH:MM.
 // A workout done with someone is linked `with` them (src/core/people.js); the record has no names.
+// A meal logged with a place or recipe is linked `same_event` to the visit or cook it also logged.
 //
 // Meals, workouts and weigh-ins are logs: they are read by date window, limit, latest or totals
 // computed in SQL, never whole (docs/DATA-MODEL.md, section 3). `pr` records and the derived
@@ -26,11 +30,15 @@ import {
   localParts, addDays, daysBetween, weekdayMon0, parseDay, resolveWhen, MEALS, mealName, mealFromTime, KINDS, CARDIO_KINDS,
   workoutKind, singularWords, exerciseKey, muscleGroupsFor, normalizeExercise, exerciseVolume, exerciseSummary,
 } from './lib.js';
+import { remember, forget, foodsOf, memoryMessage, foodMemoryBackfill, foodKey, perUnitOf, scale, amountIn, parseQuantity } from '../food/memory.js';
+import { logVisit, logCooked } from '../food/index.js';
 
 const D = 'fitness';
 const GOALS_ID = 'goals';
 const ENTRY_TYPES = ['meal', 'workout', 'weight'];
 const MACROS = ['calories', 'protein_g', 'carbs_g', 'fat_g', 'fiber_g'];
+// Optional nutrients: stored when known, shown only where the owner has a goal for them or asks.
+const MICROS = ['sugar_g', 'sat_fat_g', 'sodium_mg'];
 const NUMBER_OR_STRING = ['number', 'string'];
 const MUSCLE_GROUPS = ['chest', 'back', 'shoulders', 'biceps', 'triceps', 'legs', 'glutes', 'core', 'cardio'];
 
@@ -53,37 +61,43 @@ const byWhenAsc = (a, b) =>
 
 function sumMacros(list) {
   const t = { calories: 0, protein_g: 0, carbs_g: 0, fat_g: 0 };
-  let fiber = 0;
+  const extra = { fiber_g: 0, ...Object.fromEntries(MICROS.map((k) => [k, 0])) };
   for (const x of list) {
     for (const k of ['calories', 'protein_g', 'carbs_g', 'fat_g']) t[k] += x[k] || 0;
-    fiber += x.fiber_g || 0;
+    for (const k of Object.keys(extra)) extra[k] += x[k] || 0;
   }
-  if (fiber) t.fiber_g = fiber;
+  for (const [k, v] of Object.entries(extra)) if (v) t[k] = v;
   return roundMacros(t);
 }
 function roundMacros(t) {
   const out = {};
-  for (const [k, v] of Object.entries(t)) out[k] = k === 'calories' ? Math.round(v) : round(v, 1);
+  for (const [k, v] of Object.entries(t)) out[k] = k === 'calories' || k === 'sodium_mg' ? Math.round(v) : round(v, 1);
+  return out;
+}
+/** Totals without sugar, saturated fat and sodium unless the owner has a goal for them (or `all`). */
+function shown(totals, goals, all = false) {
+  const out = { ...totals };
+  for (const k of MICROS) if (!all && goals[k] === undefined) delete out[k];
   return out;
 }
 
 // Meal totals summed in SQL by store.group(), and turned back into the shape sumMacros returns.
-const MEAL_SUMS = ['totals.calories', 'totals.protein_g', 'totals.carbs_g', 'totals.fat_g', 'totals.fiber_g'];
+const MEAL_SUMS = ['totals.calories', 'totals.protein_g', 'totals.carbs_g', 'totals.fat_g', 'totals.fiber_g', ...MICROS.map((k) => `totals.${k}`)];
 function totalsFromSums(sum = {}) {
   const t = {};
   for (const k of ['calories', 'protein_g', 'carbs_g', 'fat_g']) t[k] = sum[`totals.${k}`] || 0;
-  if (sum['totals.fiber_g']) t.fiber_g = sum['totals.fiber_g'];
+  for (const k of ['fiber_g', ...MICROS]) if (sum[`totals.${k}`]) t[k] = sum[`totals.${k}`];
   return roundMacros(t);
 }
 
 function goalMacros(goals) {
   const out = {};
-  for (const k of MACROS) if (goals[k] !== undefined) out[k] = goals[k];
+  for (const k of [...MACROS, ...MICROS]) if (goals[k] !== undefined) out[k] = goals[k];
   return out;
 }
 function remainingOf(totals, goals) {
   const out = {};
-  for (const [k, g] of Object.entries(goalMacros(goals))) out[k] = k === 'calories' ? Math.round(g - (totals[k] || 0)) : round(g - (totals[k] || 0), 1);
+  for (const [k, g] of Object.entries(goalMacros(goals))) out[k] = k === 'calories' || k === 'sodium_mg' ? Math.round(g - (totals[k] || 0)) : round(g - (totals[k] || 0), 1);
   return out;
 }
 
@@ -145,7 +159,7 @@ function workoutGroups(w) {
 /** A day's meal count and totals vs goals; the totals are summed in SQL. */
 async function dayStatus(ctx, date, goals) {
   const [g] = await ctx.store.group(D, { type: 'meal', since: date, until: date, sum: MEAL_SUMS });
-  const totals = totalsFromSums(g?.sum);
+  const totals = shown(totalsFromSums(g?.sum), goals);
   const out = { date, meals_logged: g?.count ?? 0, totals };
   if (Object.keys(goalMacros(goals)).length) {
     out.goals = goalMacros(goals);
@@ -200,39 +214,60 @@ function entryType(v) {
 
 // ---------- normalizers (shared by log + update) ----------
 
-function normalizeItems(items) {
-  if (!Array.isArray(items) || !items.length) throw new ToolError('items must be a non-empty list like [{"name": "toast", "quantity": "2 slices", "calories": 160, "estimated": true}]');
+// Calories may be left out: food memory (src/domains/food/memory.js) fills them, or says what is missing.
+function normalizeItems(items, { allowEmpty = false } = {}) {
+  if (allowEmpty && Array.isArray(items) && !items.length) return [];
+  if (!Array.isArray(items) || !items.length) throw new ToolError('items must be a non-empty list like [{"name": "toast", "quantity": "2 slices"}]');
   return items.map((it, i) => {
     const f = (k) => `items[${i}].${k}`;
-    if (typeof it === 'string') throw new ToolError(`${f('')} should be an object like {"name": "${it}", "calories": 100, "estimated": true}: estimate calories and macros yourself if the owner didn't give them`);
+    if (typeof it === 'string') throw new ToolError(`${f('')} should be an object like {"name": "${it}", "quantity": "1"}`);
     if (!it || typeof it !== 'object') throw new ToolError(`${f('')} should be an object`);
     const name = str(it.name ?? it.food, 120);
     if (!name) throw new ToolError(`${f('name')} is required`);
     const out = { name };
     const q = str(it.quantity ?? it.amount ?? it.serving, 60);
     if (q) out.quantity = q;
-    out.calories = num(it.calories ?? it.kcal ?? it.cal, f('calories'), { min: 0, max: 10000 });
-    if (out.calories === undefined) throw new ToolError(`${f('calories')} is missing for "${name}": estimate it and set estimated: true`);
-    for (const [k, aliases] of [['protein_g', ['protein']], ['carbs_g', ['carbs', 'carbohydrates']], ['fat_g', ['fat']], ['fiber_g', ['fiber']]]) {
-      const v = num(it[k] ?? aliases.map((a) => it[a]).find((x) => x !== undefined), f(k), { min: 0, max: 2000 });
-      if (v !== undefined) out[k] = round(v, 1);
+    const kcal = num(it.calories ?? it.kcal ?? it.cal, f('calories'), { min: 0, max: 10000 });
+    if (kcal !== undefined) out.calories = Math.round(kcal);
+    for (const [k, aliases] of NUTRIENT_ALIASES) {
+      const v = num(it[k] ?? aliases.map((a) => it[a]).find((x) => x !== undefined), f(k), { min: 0, max: k === 'sodium_mg' ? 50000 : 2000 });
+      if (v !== undefined) out[k] = k === 'sodium_mg' ? Math.round(v) : round(v, 1);
     }
-    out.calories = Math.round(out.calories);
+    if (out.calories === undefined && Object.keys(out).some((k) => NUTRIENT_ALIASES.some(([n]) => n === k))) {
+      throw new ToolError(`${f('calories')} is missing for "${name}": give calories with the macros, or leave all nutrition out`);
+    }
     if (bool(it.estimated)) out.estimated = true;
+    const grams = num(it.grams, f('grams'), { min: 0, max: 10000 });
+    if (grams) out.grams = round(grams, 1);
+    if (it.rating !== undefined && it.rating !== null) out.rating = it.rating; // a dish rating, for place
+    if (typeof it.food === 'string' && /^fd_/.test(it.food)) out.food = it.food; // from repeat
     return out;
   });
 }
 
-function buildMeal(input, ctx, existing) {
+const NUTRIENT_ALIASES = [
+  ['protein_g', ['protein']], ['carbs_g', ['carbs', 'carbohydrates']], ['fat_g', ['fat']], ['fiber_g', ['fiber']],
+  ['sugar_g', ['sugar', 'sugars']], ['sat_fat_g', ['saturated_fat', 'sat_fat']], ['sodium_mg', ['sodium']],
+];
+
+/** A meal's items with what they add up to (items already filled from food memory). */
+function withItems(rec, items) {
+  const out = { ...rec, items, totals: sumMacros(items) };
+  delete out.estimated;
+  if (items.some((i) => i.estimated)) out.estimated = true;
+  out.foods = foodsOf(items);
+  return out;
+}
+
+function buildMeal(input, ctx, existing, filled) {
   const when = resolveWhen(ctx, input, existing);
   let meal = mealName(input.meal) || existing?.meal;
   if (!meal) {
     if (!when.time) throw new ToolError(`which meal was it? pass meal (${MEALS.join(', ')}) or a time when logging a past day`);
     meal = mealFromTime(when.time);
   }
-  const items = input.items !== undefined ? normalizeItems(input.items) : existing.items;
-  const rec = { ...(existing ? { id: existing.id } : {}), type: 'meal', date: when.date, time: when.time, meal, items, totals: sumMacros(items) };
-  if (items.some((i) => i.estimated)) rec.estimated = true;
+  const items = filled ?? (input.items !== undefined ? normalizeItems(input.items) : existing.items);
+  const rec = withItems({ ...(existing ? { id: existing.id } : {}), type: 'meal', date: when.date, time: when.time, meal }, items);
   const notes = input.notes !== undefined ? str(input.notes) : existing?.notes;
   if (notes) rec.notes = notes;
   return rec;
@@ -530,16 +565,22 @@ const ITEM_SCHEMA = {
   type: 'object',
   properties: {
     name: { type: 'string', description: 'Food, e.g. "scrambled eggs"' },
-    quantity: { type: 'string', description: 'Amount as said, e.g. "2", "1 cup", "2 slices"' },
-    calories: { type: 'number', description: 'kcal for this quantity (estimate if not given)' },
+    quantity: { type: 'string', description: 'Amount as said, e.g. "2", "1 cup", "2 slices", "8 oz"; omit for the usual portion' },
+    calories: { type: 'number', description: 'kcal for this quantity. Omit to use the hub\'s food memory (the owner\'s history, then USDA values for common foods); give it when the owner did, or estimate it for a food the hub may not know' },
     protein_g: { type: 'number' },
     carbs_g: { type: 'number' },
     fat_g: { type: 'number' },
     fiber_g: { type: 'number' },
+    sugar_g: { type: 'number' },
+    sat_fat_g: { type: 'number' },
+    sodium_mg: { type: 'number' },
+    grams: { type: 'number', description: 'Weight of this portion if known (teaches the hub the food\'s weight)' },
+    rating: { type: ['number', 'string'], description: 'With place: this dish\'s rating 0-10' },
     estimated: { type: 'boolean', description: 'true when you estimated the numbers rather than the owner/label giving them' },
   },
-  required: ['name', 'calories'],
+  required: ['name'],
 };
+const RATING_INPUT = { type: ['number', 'string'], description: 'With place or recipe: overall rating of the visit or the cooking, 0-10' };
 const EXERCISE_SCHEMA = {
   type: 'object',
   properties: {
@@ -568,27 +609,126 @@ const WORKOUT_FIELDS = {
 
 // ---------- tools ----------
 
+/**
+ * The items of an earlier meal, for "same breakfast as yesterday" / "my usual lunch": `repeat` is
+ * "usual" (the most frequent set of foods for this meal slot in the last 30 days), "last", a day
+ * or a meal id. Returns { items, meal (its slot), label }. One or two queries.
+ */
+async function repeatSource(ctx, repeat, slot, date) {
+  const r = String(repeat).trim();
+  const copy = (m) => m.items.map(({ amount, unit, src, ...it }) => it);
+  if (/^(the |my )?usual$/i.test(r)) {
+    if (!slot) throw new ToolError('repeat "usual" needs meal (breakfast, lunch, dinner or snack)');
+    const recent = await ctx.store.list(D, { type: 'meal', since: addDays(date, -30), until: date, where: { meal: slot }, fields: ['meal', 'items', 'foods'], limit: 60 });
+    const counts = new Map();
+    for (const m of recent) if (m.foods?.length) counts.set(m.foods.join(' '), (counts.get(m.foods.join(' ')) || 0) + 1);
+    const [best, n] = [...counts].reduce((a, b) => (b[1] > a[1] ? b : a), [null, 0]);
+    if (n < 2) throw new ToolError(`no usual ${slot} yet: nothing was eaten for ${slot} twice in the last 30 days. Give the items instead`);
+    const m = recent.find((x) => x.foods?.join(' ') === best);
+    return { items: copy(m), meal: slot, label: `your usual ${slot}` };
+  }
+  if (/^(last|latest|previous)$/i.test(r)) {
+    const m = await ctx.store.latest(D, { type: 'meal', ...(slot ? { where: { meal: slot } } : {}), fields: ['meal', 'items'] });
+    if (!m) throw new ToolError(`no ${slot || 'meal'} logged yet`);
+    return { items: copy(m), meal: m.meal, label: `${m.meal} of ${m.date}` };
+  }
+  let day;
+  try {
+    day = parseDay(r, ctx, 'repeat');
+  } catch {
+    day = undefined;
+  }
+  if (day) {
+    const meals = (await ctx.store.list(D, { type: 'meal', since: day, until: day, ...(slot ? { where: { meal: slot } } : {}), fields: ['meal', 'time', 'items'], limit: 20 })).sort(byWhenAsc);
+    if (!meals.length) throw new ToolError(`no ${slot || 'meal'} logged on ${day}`);
+    const slots = [...new Set(meals.map((m) => m.meal))];
+    if (slots.length > 1) throw new ToolError(`${day} has ${slots.join(', ')}: pass meal to say which to repeat`);
+    return { items: meals.flatMap(copy), meal: slots[0], label: `${slots[0]} of ${day}` };
+  }
+  const m = await ctx.store.get(D, r);
+  if (!m || m.type !== 'meal') throw new ToolError(`repeat must be "usual", "last", a day like "yesterday", or a meal id (got "${r}")`);
+  return { items: copy(m), meal: m.meal, label: `${m.meal} of ${m.date}` };
+}
+
 const logMeal = defineTool({
   name: 'fitness_log_meal',
   description:
     'Log food the owner ate, for calorie/macro tracking ("log 2 eggs and toast for breakfast"). Split it into items. ' +
-    'If the owner does not give calories or macros, ESTIMATE them yourself from typical portions (calories required; protein_g, carbs_g, fat_g strongly preferred) and set estimated: true on those items. ' +
-    'meal is inferred from the local time when omitted. Returns the saved entry (with id, for corrections via fitness_update_entry) and the day\'s running totals vs goals.',
+    'Calories and macros come from the hub\'s food memory when left out: the owner\'s own history of that food scaled to the quantity (or their usual portion), then USDA values for common foods. ' +
+    'Give numbers the owner said; for a food the hub may not know (a new dish), ESTIMATE calories (and protein_g, carbs_g, fat_g) and set estimated: true; if memory lacks a food it says so in an error. ' +
+    'place: food from a restaurant (logs the visit in food too, items as its dishes); recipe: home cooking (logs the cook too). repeat: the same food as an earlier meal ("same breakfast as yesterday", "my usual lunch"). ' +
+    'meal is inferred from the local time when omitted. Returns the saved entry (with id, for corrections via fitness_update_entry), the day\'s running totals vs goals, and a message saying what memory filled in or flagged.',
   input: {
     items: { type: 'array', items: ITEM_SCHEMA, description: 'Foods eaten, one per item' },
     meal: { type: 'string', description: 'breakfast, lunch, dinner or snack (supper, brunch, dessert… are mapped). Default: from the time of day.' },
     ...WHEN_INPUT,
-    notes: { type: 'string', description: 'e.g. restaurant name, how it felt' },
+    notes: { type: 'string', description: 'How it felt etc.' },
+    repeat: { type: 'string', description: 'Eat again what an earlier meal had: "usual" (most frequent for this meal over 30 days), "last", a day ("yesterday"; with meal for which one) or a meal id. items adds to it' },
+    place: { type: 'string', description: 'Restaurant/café it came from (name or id): also logs the visit in food (food_log_visit), items as dishes' },
+    new_place: { type: 'boolean', description: 'With place: create a new place even if a similar name exists' },
+    recipe: { type: 'string', description: 'Home recipe cooked (name or id): also logs the cook in food (food_log_cooked). Items default to one serving of it' },
+    new_recipe: { type: 'boolean', description: 'With recipe: create a new recipe even if a similar name exists' },
+    rating: RATING_INPUT,
+    with: withInput('they ate with (with place or recipe)'),
   },
-  required: ['items'],
   handler: async (args, ctx) => {
+    if (args.place !== undefined && args.recipe !== undefined) throw new ToolError('a meal comes from a place or a recipe, not both');
+    if ((args.rating !== undefined || args.with !== undefined) && args.place === undefined && args.recipe === undefined) {
+      throw new ToolError('rating and with go with place or recipe (they are saved on the visit or cook in food)');
+    }
     const goals = await getGoals(ctx);
-    const entry = await ctx.store.put(D, buildMeal(args, ctx, null));
+    let raw = args.items === undefined ? [] : normalizeItems(args.items, { allowEmpty: true });
+    let draft = buildMeal(args, ctx, null, []);
+    let repeated;
+    if (args.repeat !== undefined) {
+      repeated = await repeatSource(ctx, args.repeat, mealName(args.meal), draft.date);
+      raw = [...normalizeItems(repeated.items), ...raw];
+      if (!args.meal) draft = { ...draft, meal: repeated.meal };
+    }
+    if (!raw.length && args.recipe === undefined) throw new ToolError('items is required (or repeat, or recipe)');
+
+    // The visit or cook is staged with the meal, so everything lands in one batch.
+    const tx = ctx.store.stage();
+    const sub = { ...ctx, store: tx };
+    const link = [];
+    const mealId = newId();
+    let visit;
+    let cooked;
+    let dishIds = [];
+    let recipe;
+    if (args.place !== undefined) {
+      const dishes = raw.map((it) => ({ name: it.name, ...(it.rating !== undefined ? { rating: it.rating } : {}) }));
+      visit = await logVisit.handler({ place: args.place, new_place: args.new_place, date: draft.date, rating: args.rating, with: args.with, dishes }, sub);
+      dishIds = visit.visit.dishes.map((d) => d.dish_id);
+      link.push({ from: [D, mealId], rel: 'same_event', to: ['food', visit.visit.id] });
+    } else if (args.recipe !== undefined) {
+      cooked = await logCooked.handler({ recipe: args.recipe, new_recipe: args.new_recipe, date: draft.date, rating: args.rating, with: args.with }, sub);
+      recipe = { id: cooked.recipe.id, name: cooked.recipe.name };
+      if (!raw.length) raw = [{ name: recipe.name }];
+      link.push({ from: [D, mealId], rel: 'same_event', to: ['food', cooked.cooked.id] });
+    }
+    raw = raw.map(({ rating, ...it }) => it);
+    const mem = await remember(tx, raw, { date: draft.date, mealId, dishIds, placeId: visit?.visit.place_id, recipe });
+    const rec = withItems({ ...draft, id: mealId }, mem.items);
+    const res = await tx.apply({ put: { [D]: [rec], ...(mem.foods.length ? { food: mem.foods } : {}) }, link, foodStats: mem.stats });
+    const entry = res.put[D][0];
+
     const day = await dayStatus(ctx, entry.date, goals);
     const isToday = entry.date === localDate(ctx);
-    const msg = `Logged ${entry.meal}: ${entry.items.map(itemLabel).join(', ')} (${entry.totals.calories} kcal${entry.estimated ? ', estimated' : ''}). ` +
-      `${isToday ? 'Today' : entry.date}: ${dayMessage(day)}`;
-    return { entry: compactMeal(entry), day, message: msg };
+    const from = repeated ? ` (as ${repeated.label})` : visit ? ` at ${visit.place.name}` : cooked ? ` (cooked ${recipe.name})` : '';
+    const msg = [
+      `Logged ${entry.meal}${from}: ${entry.items.map(itemLabel).join(', ')} (${entry.totals.calories} kcal${entry.estimated ? ', estimated' : ''}).`,
+      memoryMessage(mem.notes),
+      visit?.place_created ? `New place ${visit.place.name} added.` : '',
+      cooked?.recipe_created ? `New recipe ${recipe.name} added.` : '',
+      `${isToday ? 'Today' : entry.date}: ${dayMessage(day)}`,
+    ].filter(Boolean).join(' ');
+    const out = { entry: compactMeal(entry), day, message: msg };
+    if (visit) out.visit = { id: visit.visit.id, place_id: visit.visit.place_id };
+    if (cooked) out.cooked = { id: cooked.cooked.id, recipe_id: recipe.id };
+    const people = visit?.new_people ?? cooked?.new_people;
+    if (people) out.new_people = people;
+    return out;
   },
 });
 
@@ -670,12 +810,15 @@ const GOAL_FIELDS = {
   carbs_g: 'Daily carb grams',
   fat_g: 'Daily fat grams',
   fiber_g: 'Daily fiber grams',
+  sugar_g: 'Daily sugar grams (a limit)',
+  sat_fat_g: 'Daily saturated fat grams (a limit)',
+  sodium_mg: 'Daily sodium mg (a limit)',
   workouts_per_week: 'Workouts per week',
 };
 const setGoals = defineTool({
   name: 'fitness_set_goals',
   description:
-    'Set or change the owner\'s daily nutrition targets, weekly workout target, target body weight and preferred weight unit. ' +
+    'Set or change the owner\'s daily nutrition targets (calories, macros, fiber; limits on sugar, saturated fat and sodium, which are only shown once they have a goal), weekly workout target, target body weight and preferred weight unit. ' +
     'Only the fields given change; pass null to clear one. Returns all goals.',
   input: {
     ...Object.fromEntries(Object.entries(GOAL_FIELDS).map(([k, d]) => [k, { type: ['number', 'string', 'null'], description: d }])),
@@ -693,7 +836,7 @@ const setGoals = defineTool({
     for (const k of Object.keys(GOAL_FIELDS)) {
       if (args[k] === undefined) continue;
       if (args[k] === null) delete next[k];
-      else next[k] = num(args[k], k, { min: 0, max: k === 'workouts_per_week' ? 21 : k === 'calories' ? 20000 : 2000 });
+      else next[k] = num(args[k], k, { min: 0, max: k === 'workouts_per_week' ? 21 : k === 'calories' ? 20000 : k === 'sodium_mg' ? 50000 : 2000 });
     }
     if (args.target_weight === null) delete next.target_weight;
     else if (args.target_weight !== undefined) {
@@ -727,7 +870,10 @@ const daySummary = defineTool({
   description:
     'Everything logged for one day (default today): calories/macros per meal and in total vs goals, remaining calories, workouts and calories burned, weigh-in. ' +
     'Use for "how am I doing today", "what did I eat yesterday", "how many calories do I have left". Entry ids are included for corrections.',
-  input: { date: { type: 'string', description: 'YYYY-MM-DD, "today" or "yesterday". Default: today.' } },
+  input: {
+    date: { type: 'string', description: 'YYYY-MM-DD, "today" or "yesterday". Default: today.' },
+    micros: { type: 'boolean', description: 'Also show sugar, saturated fat and sodium (shown anyway for those with a goal)' },
+  },
   readOnly: true,
   handler: async (args, ctx) => {
     const date = parseDay(args.date, ctx, 'date') || localDate(ctx);
@@ -739,9 +885,9 @@ const daySummary = defineTool({
     const byMeal = {};
     for (const m of MEALS) {
       const list = meals.filter((x) => x.meal === m);
-      if (list.length) byMeal[m] = { ...sumMacros(list.map((x) => x.totals)), entries: list.map(mealLine) };
+      if (list.length) byMeal[m] = { ...shown(sumMacros(list.map((x) => x.totals)), goals, args.micros), entries: list.map(mealLine) };
     }
-    const totals = sumMacros(meals.map((m) => m.totals));
+    const totals = shown(sumMacros(meals.map((m) => m.totals)), goals, args.micros);
     const out = { date, meals: byMeal, totals };
     if (Object.keys(goalMacros(goals)).length) {
       out.goals = goalMacros(goals);
@@ -796,15 +942,38 @@ async function weightTrend(ctx, since, until, goals, prefs) {
   return weight;
 }
 
+const TOP_FOODS = 8;
+
+/**
+ * The foods that gave the most calories and the most protein over a period, summed per food over
+ * meal items in SQL (two bounded groups) and named with one read: [{ food, calories|protein_g,
+ * pct (of the period's total), times }]. Items logged before food memory have no food and are left out.
+ */
+async function topFoods(ctx, since, until, dayTotals) {
+  const q = { type: 'meal', since, until, each: 'items', by: 'food', sum: ['calories', 'protein_g'], top: TOP_FOODS + 1 };
+  const byCal = (await ctx.store.group(D, { ...q, rank: 'calories' })).filter((r) => r.key).slice(0, TOP_FOODS);
+  const byProt = (await ctx.store.group(D, { ...q, rank: 'protein_g' })).filter((r) => r.key).slice(0, TOP_FOODS);
+  const names = new Map((await ctx.store.getMany('food', [...byCal, ...byProt].map((r) => r.key), { fields: ['name'] })).map((f) => [f.id, f.name]));
+  const total = (k) => dayTotals.reduce((s, t) => s + (t[k] || 0), 0);
+  const rows = (list, k) => list.map((r) => {
+    const v = r.sum[k] || 0;
+    return { food: names.get(r.key) ?? r.key, [k]: k === 'calories' ? Math.round(v) : round(v, 1), pct: total(k) ? Math.round((100 * v) / total(k)) : 0, times: r.count };
+  });
+  return { by_calories: rows(byCal, 'calories'), by_protein: rows(byProt, 'protein_g') };
+}
+
 const stats = defineTool({
   name: 'fitness_stats',
   description:
     'Trends over a period: average daily calories/macros on logged days vs goals, days logged and logging streaks, by_day [calories, protein_g, carbs_g, fat_g] for charts (periods up to 31 days), workouts by kind, minutes, lifting volume and distance, workout-week streak, weight trend, and PRs set in the period (newest 10; prs_total when there are more). ' +
+    'top_foods: true adds which foods gave the most calories and protein ("where do my calories come from"). ' +
     `period: week (last 7 days), month (last 30), year (last 365), or give since/until for a custom range of up to ${MAX_STATS_DAYS} days (e.g. a calendar month).`,
   input: {
     period: { type: 'string', enum: ['week', 'month', 'year', 'custom'], description: 'Default week' },
     since: { type: 'string', description: 'YYYY-MM-DD (custom range start)' },
     until: { type: 'string', description: 'YYYY-MM-DD (custom range end, inclusive; default today)' },
+    top_foods: { type: 'boolean', description: 'Also list the foods that gave the most calories and the most protein in the period' },
+    micros: { type: 'boolean', description: 'Also average sugar, saturated fat and sodium (shown anyway for those with a goal)' },
   },
   readOnly: true,
   handler: async (args, ctx) => {
@@ -824,8 +993,9 @@ const stats = defineTool({
     const nutrition = { days_logged: activity.meals.size, days_in_period: days };
     if (dayTotals.length) {
       const avg = {};
-      for (const k of ['calories', 'protein_g', 'carbs_g', 'fat_g']) avg[k] = dayTotals.reduce((s, t) => s + (t[k] || 0), 0) / dayTotals.length;
-      nutrition.avg_per_logged_day = roundMacros(avg);
+      for (const k of ['calories', 'protein_g', 'carbs_g', 'fat_g', ...MICROS]) avg[k] = dayTotals.reduce((s, t) => s + (t[k] || 0), 0) / dayTotals.length;
+      for (const k of MICROS) if (!avg[k]) delete avg[k];
+      nutrition.avg_per_logged_day = shown(roundMacros(avg), goals, args.micros);
       if (goals.calories !== undefined) {
         nutrition.days_over_calorie_goal = dayTotals.filter((t) => t.calories > goals.calories).length;
         nutrition.avg_vs_calorie_goal = Math.round(avg.calories - goals.calories);
@@ -877,6 +1047,7 @@ const stats = defineTool({
       }
       training.weeks_meeting_goal_streak = streak;
     }
+    if (args.top_foods) nutrition.top_foods = await topFoods(ctx, since, until, dayTotals);
     const prs = await prsBetween(ctx, since, until);
     const weight = await weightTrend(ctx, since, until, goals, prefs);
     return { since, until, nutrition, workouts: training, prs: prs.rows, ...(prs.total > prs.rows.length ? { prs_total: prs.total } : {}), weight };
@@ -1065,12 +1236,49 @@ const suggestWorkout = defineTool({
   },
 });
 
+/**
+ * A meal's items with one fixed (fitness_update_entry item): picked by index (from 1) or name.
+ * Nutrition given replaces the item's (as the owner's numbers unless estimated); a new quantity
+ * alone leaves the numbers to food memory, or scales the old ones when memory can't. The other
+ * items keep their numbers (`keep`).
+ */
+function fixItem(items, fix) {
+  if (!fix || typeof fix !== 'object') throw new ToolError('item must be an object like {"name": "rice", "quantity": "1.5 cups"}');
+  let i = -1;
+  if (fix.index !== undefined) i = Number(fix.index) - 1;
+  else if (fix.name) {
+    const key = foodKey(fix.name);
+    i = items.findIndex((it) => foodKey(it.name) === key);
+    if (i < 0) i = items.findIndex((it) => it.name.toLowerCase().includes(String(fix.name).toLowerCase()) || String(fix.name).toLowerCase().includes(it.name.toLowerCase()));
+  }
+  if (!items[i]) throw new ToolError(`which item? this meal has: ${items.map((it, n) => `${n + 1}. ${it.name}`).join(', ')}; pass item.name or item.index`);
+  const { name, index, ...rest } = fix;
+  const [given] = normalizeItems([{ name: items[i].name, ...rest }]);
+  const cur = items[i];
+  const next = { name: cur.name, ...(cur.food ? { food: cur.food } : {}), quantity: given.quantity ?? cur.quantity };
+  if (next.quantity === undefined) delete next.quantity;
+  if (given.grams) next.grams = given.grams;
+  if (given.calories !== undefined) {
+    for (const [k, v] of Object.entries(given)) if (k === 'calories' || k === 'estimated' || NUTRIENT_ALIASES.some(([n]) => n === k)) next[k] = v;
+  } else if (given.quantity !== undefined && cur.amount > 0 && cur.unit) {
+    // Fallback for when memory has nothing on this food: the old numbers, scaled.
+    const amt = amountIn(parseQuantity(given.quantity), { unit: cur.unit, name: cur.name, typical: cur.amount, grams: given.grams });
+    if (amt !== null) Object.assign(next, scale(perUnitOf(cur, cur.amount), amt), { estimated: true });
+  }
+  return items.map((it, n) => (n === i ? next : it));
+}
+
 const UPDATE_INPUT = {
   id: { type: 'string', description: 'Entry id from a log/search/day summary result, or "last" for the most recently logged entry (narrow with type)' },
   type: { type: 'string', description: 'meal, workout or weight; used with id "last"' },
   ...WHEN_INPUT,
   notes: { type: ['string', 'null'], description: 'New notes (null clears)' },
   items: { type: 'array', items: ITEM_SCHEMA, description: 'Meal: the FULL corrected item list (replaces all items)' },
+  item: {
+    type: 'object',
+    description: 'Meal: fix ONE item and keep the rest. name (or index from 1) picks it; give its new quantity and/or the nutrition the owner gave (saved for that food, so later logs use it too). A new quantity alone rescales its nutrition',
+    properties: { name: { type: 'string' }, index: { type: 'integer' }, ...Object.fromEntries(Object.entries(ITEM_SCHEMA.properties).filter(([k]) => k !== 'name' && k !== 'rating')) },
+  },
   meal: { type: 'string', description: 'Meal: breakfast, lunch, dinner or snack' },
   ...Object.fromEntries(Object.entries(WORKOUT_FIELDS).map(([k, v]) => [k, { ...v, description: `Workout: ${v.description || k}` }])),
   weight: { type: NUMBER_OR_STRING, description: 'Weigh-in: corrected weight' },
@@ -1078,7 +1286,7 @@ const UPDATE_INPUT = {
   body_fat_pct: { type: NUMBER_OR_STRING, description: 'Weigh-in: body fat %' },
 };
 const FIELDS_BY_TYPE = {
-  meal: ['items', 'meal'],
+  meal: ['items', 'item', 'meal'],
   workout: Object.keys(WORKOUT_FIELDS),
   weight: ['weight', 'unit', 'body_fat_pct'],
 };
@@ -1087,7 +1295,7 @@ const updateEntry = defineTool({
   name: 'fitness_update_entry',
   description:
     'Correct a logged meal, workout or weigh-in ("actually that was 2 slices", "make that 225 not 25", "that was yesterday"). Only the fields given change; ' +
-    'for meals pass the full corrected items list (re-estimate calories for changed quantities). Use id "last" (with type) for the entry just logged.',
+    'for one meal item use item {name, quantity?, calories?...} (nutrition the owner gives is remembered for that food); to change several, pass the full corrected items list. Use id "last" (with type) for the entry just logged.',
   input: UPDATE_INPUT,
   required: ['id'],
   handler: async (args, ctx) => {
@@ -1106,27 +1314,38 @@ const updateEntry = defineTool({
       delete base.notes; // null clears notes
       delete input.notes;
     }
-    const build = { meal: buildMeal, workout: buildWorkout, weight: buildWeight }[existing.type];
-    const rec = build(input, ctx, base, prefs);
     let saved;
-    if (rec.type === 'workout') {
+    let note = '';
+    if (existing.type === 'meal') {
+      // Items go through food memory; items not being changed keep their numbers.
+      const { item, ...rest } = input;
+      let raw = (existing.items || []).map((it) => ({ ...it, keep: true }));
+      if (rest.items !== undefined) raw = normalizeItems(rest.items).map(({ rating, ...it }) => it);
+      else if (item !== undefined) raw = fixItem(raw, item);
+      const draft = buildMeal(rest, ctx, base, []);
+      const mem = await remember(ctx.store, raw, { date: draft.date, mealId: existing.id, previous: existing });
+      const res = await ctx.store.commit({ put: { [D]: [withItems(draft, mem.items)], ...(mem.foods.length ? { food: mem.foods } : {}) }, foodStats: mem.stats });
+      [saved] = res.put[D];
+      note = memoryMessage(mem.notes);
+    } else if (existing.type === 'workout') {
       // Keep PR records right: the workout and its records in one batch.
+      const rec = buildWorkout(input, ctx, base, prefs);
       const prs = await prChanges(ctx, existing, rec);
       [saved] = (await ctx.store.write(D, { put: [rec, ...prs.put], remove: prs.remove })).put;
-    } else saved = await ctx.store.put(D, rec);
+    } else saved = await ctx.store.put(D, buildWeight(input, ctx, base, prefs));
     const out = { entry: compact(saved, { full: true }) };
     if (saved.type === 'meal') {
       out.day = await dayStatus(ctx, saved.date, goals);
       if (existing.date !== saved.date) out.previous_day = await dayStatus(ctx, existing.date, goals);
     }
-    out.message = `Updated ${saved.type} ${saved.id}.`;
+    out.message = `Updated ${saved.type} ${saved.id}.${note ? ` ${note}` : ''}`;
     return out;
   },
 });
 
 const deleteEntry = defineTool({
   name: 'fitness_delete_entry',
-  description: 'Delete a logged meal, workout or weigh-in by id (or id "last" with an optional type for the one just logged). Returns what was deleted.',
+  description: 'Delete a logged meal, workout or weigh-in by id (or id "last" with an optional type for the one just logged). Returns what was deleted. A restaurant visit or cook logged with a meal stays in food (food_remove deletes it).',
   input: {
     id: { type: 'string', description: 'Entry id, or "last"' },
     type: { type: 'string', description: 'meal, workout or weight; used with id "last"' },
@@ -1138,6 +1357,9 @@ const deleteEntry = defineTool({
       // PR records this workout held are rebuilt from the other workouts, or removed.
       const prs = await prChanges(ctx, rec, null);
       await ctx.store.write(D, { put: prs.put, remove: [rec.id, ...prs.remove] });
+    } else if (rec.type === 'meal') {
+      // The meal leaves its foods' stats in the same batch.
+      await ctx.store.commit({ remove: { [D]: [rec.id] }, foodStats: await forget(ctx.store, rec) });
     } else await ctx.store.remove(D, rec.id);
     const out = { deleted: compact(rec) };
     if (rec.type === 'meal') out.day = await dayStatus(ctx, rec.date, await getGoals(ctx));
@@ -1224,6 +1446,6 @@ export default {
   description:
     'Calorie/macro tracking (log meals with estimated nutrition), workouts with personal records, body weight, goals, daily summaries, trends, history search and workout suggestions.',
   tools: [logMeal, logWorkout, logWeight, setGoals, getGoalsTool, daySummary, stats, searchTool, suggestWorkout, updateEntry, deleteEntry],
-  backfills: [workoutFieldsBackfill, prBackfill, foldBackfill('fitness-search-fold', D)],
+  backfills: [workoutFieldsBackfill, prBackfill, foldBackfill('fitness-search-fold', D), foodMemoryBackfill(D)],
   timeline: timelineEntries,
 };
