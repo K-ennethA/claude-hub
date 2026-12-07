@@ -492,7 +492,7 @@ const PN = ['Sol', 'Luna', 'Rosa', 'Kim', 'Lotus', 'Jade', 'Maple', 'Cedar', 'Pa
 const AREAS = ['downtown', 'North Park', 'Hillcrest', 'Little Italy', 'Convoy', 'Barrio Logan', 'Pacific Beach', 'La Jolla', 'Kearny Mesa', 'Normal Heights', 'Ocean Beach', 'Chula Vista'];
 const COMPANIONS = ['Alex', 'Sam', 'Jordan', 'Mom', 'Priya', 'the team'];
 const RECIPE_BASES = [
-  ['Chicken Tikka', 'indian', ['1.5 lb chicken thighs', '1 cup yogurt', '2 tbsp garam masala', '1 onion, diced', '3 cloves garlic', '1 can crushed tomatoes', '1/2 cup heavy cream', '1 tbsp ginger', 'salt']],
+  ['Chicken Tikka', 'indian', ['1.5 lb chicken thighs', '1 cup yogurt', '2 tbsp garam masala', '1 onion, diced', '3 cloves garlic', '1 can (15 oz) tomato sauce', '1/2 cup heavy cream', '1 tbsp ginger', 'salt']],
   ['Weeknight Chili', 'american', ['1 lb ground beef', '1 onion, diced', '2 cans kidney beans', '1 can crushed tomatoes', '2 tbsp chili powder', '1 tsp cumin', '1 bell pepper', 'salt']],
   ['Carnitas Tacos', 'mexican', ['3 lb pork shoulder', '1 orange', '1 onion', '4 cloves garlic', '12 corn tortillas', '1 bunch cilantro', '2 limes', '1 tsp cumin']],
   ['Shrimp Pad Thai', 'thai', ['8 oz rice noodles', '1 lb shrimp', '2 eggs', '3 tbsp fish sauce', '2 tbsp tamarind paste', '1 cup bean sprouts', '1/4 cup peanuts', '2 limes', '3 green onions']],

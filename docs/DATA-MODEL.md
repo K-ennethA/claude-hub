@@ -758,11 +758,15 @@ Each phase is shippable on its own and leaves every hub working.
   that already has another meal is skipped and listed under `clashes`; the same recipe there counts as
   `already_planned`, so applying twice adds nothing. `{delete}` leaves the plan alone. `kitchen_meal_plan` lists
   menus (owner only) and shows one with `menu`.
-- Nutrition per serving: `recipe.nutrition = {v, matched, of, per_serving, servings_unknown?, missing?}` from the
-  ingredients through the food memory and the bundled USDA table (`food/recipe-nutrition.js`), salt, pepper and
-  water counted as nothing. Derived when a recipe is saved or its ingredients or servings change; shown on
-  `food_get` (`per_serving` text, `nutrition_missing`), as `kcal_per_serving` in the meal plan, and used by
-  `fitness_log_meal {recipe}` when the owner has not logged that dish with its own numbers (marked estimated).
+- Nutrition per serving: `recipe.nutrition = {v, matched, of, per_serving?, servings_unknown?, missing?, not_counted?}`
+  from the ingredients through the food memory and the bundled USDA table (`food/recipe-nutrition.js`). Amounts are
+  read as bought: "raw X", "uncooked X" and "dry X" are looked up first unless the line says cooked; "1 can (15 oz)"
+  and "4 fillets (6 oz each)" are weights; "kidney or pinto beans" tries each. `per_serving` is given only when
+  every line that matters was counted: anything not found goes in `missing` and there is no total, never a partial
+  one. Seasoning, low-calorie vegetables and lines with no amount are left out and listed in `not_counted`; water,
+  salt and pepper count as nothing. Derived when a recipe is saved or its ingredients or servings change; shown on
+  `food_get` (`per_serving` text), as `kcal_per_serving` in the meal plan, and used by `fitness_log_meal {recipe}`
+  when the owner has not logged that dish with its own numbers (marked estimated).
 - Preferences: one `preferences` record in food (id `preferences`: `diet`, `allergies`, `dislikes`), set with
   `food_update {preferences: {diet, allergies, dislikes, mode: add|remove|replace}}` (owner only). Allergies and
   diets match by food group (peanut, tree nut, shellfish, fish, dairy, egg, gluten, soy, sesame, meat, pork,

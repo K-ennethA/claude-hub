@@ -187,7 +187,7 @@ function recipeCard(r, today, back, prefs) {
   return `<li class="tile" id="r-${esc(r.id)}"><details><summary><span class="mono" style="background:${hue(r.name)}" aria-hidden="true">${esc((r.name.trim()[0] || '?').toUpperCase())}</span>
 <span class="what"><b>${esc(r.name)}</b><span class="facts">${facts.map((f) => `<span>${esc(f)}</span>`).join('')}</span>${full.ingredients?.length ? '' : '<span class="warn-note">No ingredients saved</span>'}${clash ? `<span class="warn-note">${esc(cap(conflictText(clash)))}</span>` : ''}</span></summary>
 ${full.ingredients?.length ? `<h3>Ingredients</h3><ul class="sub">${full.ingredients.map((i) => `<li>${esc(i)}</li>`).join('')}</ul>` : '<p class="muted">No ingredients saved, so it adds nothing to the grocery list. Ask Claude to fill them in, or paste them when you add the recipe again.</p>'}
-${full.per_serving ? `<p class="muted">${esc(cap(full.per_serving))}${full.nutrition_missing?.length ? `. Not counted: ${esc(full.nutrition_missing.join(', '))}` : ''}.</p>` : ''}
+${full.per_serving ? `<p class="muted">${esc(cap(full.per_serving))}.</p>` : ''}
 ${full.steps?.length ? `<h3 style="margin-top:.75rem">Steps</h3><ol class="sub">${full.steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol>` : ''}
 ${full.notes ? `<p class="muted">${esc(full.notes)}</p>` : ''}
 ${full.last_tweaks ? `<p class="muted">Last time: ${esc(full.last_tweaks)}</p>` : ''}${source}

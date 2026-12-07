@@ -363,7 +363,6 @@ export function recipeView(r, { full = false } = {}) {
     ingredients: full ? r.ingredients : undefined, steps: full ? r.steps : undefined,
     ingredient_count: !full && r.ingredients?.length ? r.ingredients.length : undefined,
     per_serving: full ? perServingText(r.nutrition) : undefined,
-    nutrition_missing: full && r.nutrition?.per_serving ? r.nutrition.missing : undefined,
   });
 }
 

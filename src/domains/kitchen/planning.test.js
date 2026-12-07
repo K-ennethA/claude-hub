@@ -17,7 +17,7 @@ const call = (ctx, n, args = {}) => runTool(tools.get(n), args, ctx);
 
 // testContext clock: 2026-12-01 (a Tuesday) in Los Angeles.
 
-const TIKKA = ['1 lb chicken thighs', '1 cup plain yogurt', '2 tbsp olive oil', '1 onion', '1 (14 oz) can crushed tomatoes', 'salt to taste'];
+const TIKKA = ['1 lb chicken thighs', '1 cup plain yogurt', '2 tbsp olive oil', '1 onion', '1 (14 oz) can tomato sauce', 'salt to taste'];
 
 test('scaling: amounts multiply, sizes in brackets and text without an amount stay', () => {
   assert.equal(scaleLine('1 lb chicken thighs', 2), '2 lb chicken thighs');

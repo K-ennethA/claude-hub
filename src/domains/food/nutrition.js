@@ -227,7 +227,7 @@ const ROWS = [
   ['poached egg', 'piece', 50, 143, 12.5, 0.7, 9.5, 0, 0.4, 3.1, 297],
   ['egg white|egg whites', 'piece', 33, 52, 10.9, 0.7, 0.2, 0, 0.7, 0, 166],
   ['chicken breast|grilled chicken breast|grilled chicken|roasted chicken breast|baked chicken breast|chicken breast cooked', 'piece', 172, 165, 31.0, 0, 3.6, 0, 0, 1.0, 74],
-  ['raw chicken breast|chicken breast raw', 'oz', 28.35, 120, 22.5, 0, 2.6, 0, 0, 0.6, 45],
+  ['raw chicken breast|chicken breast raw|raw chicken tenderloin|raw chicken tenders', 'oz', 28.35, 120, 22.5, 0, 2.6, 0, 0, 0.6, 45],
   ['chicken thigh|roasted chicken thigh|grilled chicken thigh', 'piece', 116, 179, 24.8, 0, 8.2, 0, 0, 2.3, 106],
   ['chicken drumstick|drumstick', 'piece', 96, 155, 24.2, 0, 5.7, 0, 0, 1.5, 128],
   ['chicken wing|wing|wings', 'piece', 34, 254, 23.8, 0, 16.9, 0, 0, 5.0, 98],
@@ -382,7 +382,7 @@ const ROWS = [
   ['capers', 'tbsp', 8.6, 23, 2.4, 4.9, 0.9, 3.2, 0.4, 0.2, 2348],
   ['relish|sweet relish|pickle relish', 'tbsp', 15, 130, 0.4, 35.1, 0.5, 1.1, 29.1, 0.1, 811],
   ['miso|miso paste', 'tbsp', 17, 199, 11.7, 25.4, 6, 5.4, 6.2, 1, 3728],
-  ['vinegar|white vinegar|distilled vinegar', 'tbsp', 14.9, 18, 0, 0, 0, 0, 0, 0, 2],
+  ['vinegar|white vinegar|distilled vinegar|rice vinegar|rice wine vinegar', 'tbsp', 14.9, 18, 0, 0, 0, 0, 0, 0, 2],
   ['apple cider vinegar|cider vinegar', 'tbsp', 14.9, 21, 0, 0.9, 0, 0, 0.4, 0, 5],
   ['agave|agave syrup|agave nectar', 'tbsp', 21, 310, 0.1, 76.4, 0.5, 0.2, 68, 0, 4],
   ['molasses', 'tbsp', 20, 290, 0, 74.7, 0.1, 0, 74.7, 0, 37],
@@ -421,6 +421,14 @@ const ROWS = [
   ['marshmallow|marshmallows', 'piece', 7, 318, 1.8, 81.3, 0.2, 0.1, 57.6, 0.1, 80],
   ['jelly beans', 'piece', 1.1, 375, 0, 93.6, 0.1, 0.2, 55.0, 0, 50],
   ['m&ms|m and ms|chocolate candies', 'oz', 28.35, 492, 4.3, 71.2, 21.1, 2.8, 63.7, 13.1, 61],
+
+  // ---------------- recipe staples as bought (raw meat). Recipes give amounts as bought, so
+  // recipe-nutrition.js looks for "raw X" first. FDC SR Legacy, 2026-12-06 (fdcId in the comment).
+  ['raw beef stew meat|raw stew beef|raw beef chuck stew meat|raw chuck for stew', 'oz', 28.35, 128, 21.8, 0.2, 4.5, 0, 0, 1.9, 80], // 171206
+  ['raw beef short ribs|raw short ribs|raw boneless short ribs', 'oz', 28.35, 240, 17.2, 0, 19.0, 0, 0, 8.1, 75], // 170827 (boneless)
+  ['raw ribeye|raw rib eye|raw ribeye steak|raw rib eye steak', 'oz', 28.35, 228, 19.3, 0.1, 16.7, 0, 0, 7.4, 52], // 173402
+  // Carne asada is most often flank (or skirt) steak, sold sliced thin.
+  ['raw flank steak|raw flank|raw carne asada', 'oz', 28.35, 155, 21.2, 0, 7.2, 0, 0, 3.0, 54], // 169563
 
   // ---------------- prepared foods
   ['cheese pizza|pizza|margherita pizza|pizza slice', 'slice', 107, 266, 11.4, 33.3, 9.7, 2.3, 3.6, 4.5, 598],
