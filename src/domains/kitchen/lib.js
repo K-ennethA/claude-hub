@@ -64,10 +64,30 @@ export function parseIngredient(line) {
   return { name: short || name, quantity: quantity || undefined, key };
 }
 
-/** True when a pantry staple covers this ingredient: "olive oil" covers "extra virgin olive oil". */
+// Ingredients that are their own product: never shortened ("green onion" is not any onion).
+export const NO_FALLBACK = new Set(['green onion', 'green bean', 'red pepper flake', 'white wine', 'red wine', 'brown sugar', 'white vinegar', 'baby carrot', 'sweet potato']);
+// Words that make the next word a different product ("evaporated milk", "coconut milk", "chicken broth" is caught by its head).
+export const TRANSFORMS = new Set([
+  'evaporated', 'condensed', 'powdered', 'almond', 'soy', 'oat', 'coconut', 'rice', 'chocolate', 'strawberry', 'vanilla', 'flavored',
+  'peanut', 'cashew', 'cocktail', 'instant', 'imitation', 'dry', 'fried', 'breaded', 'rotisserie', 'smoked', 'roasted',
+]);
+
+/**
+ * True when `key` is a kind of `base`: the same, or `base` with describing words before it ("yellow onion"
+ * is an onion). Not when the word before makes another product: "green onion", "coconut milk", "sweet potato".
+ */
+export function kindOf(key, base) {
+  if (!key || !base) return false;
+  if (key === base) return true;
+  if (!key.endsWith(' ' + base)) return false;
+  const before = key.slice(0, -base.length - 1).split(' ').at(-1);
+  return !TRANSFORMS.has(before) && !NO_FALLBACK.has(`${before} ${base}`);
+}
+
+/** True when a pantry staple covers this ingredient: "olive oil" covers "extra virgin olive oil", "onion" not "green onion". */
 export function pantryCovers(staples, key) {
   if (!key) return false;
-  return staples.some((s) => s === key || key.endsWith(' ' + s));
+  return staples.some((s) => kindOf(key, s));
 }
 
 /** Join two quantities for the same item: "2 cups" + "1 cup" -> "2 cups + 1 cup". */

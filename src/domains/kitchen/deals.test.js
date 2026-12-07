@@ -5,6 +5,7 @@ import { runTool } from '../../core/tools.js';
 import kitchen from './index.js';
 import food from '../food/index.js';
 import { parsePrice, parseDealLine, dealsFor, dealWords, sameIngredient, meatKind } from './deals.js';
+import { pantryCovers } from './lib.js';
 
 const tools = new Map([...kitchen.tools, ...food.tools].map((t) => [t.name, t]));
 const call = (ctx, n, args = {}) => runTool(tools.get(n), args, ctx);
@@ -30,6 +31,18 @@ test('deals match whole words, cheapest first, ignoring words like "white"', () 
   assert.deepEqual(dealsFor('saffron', deals), []);
   assert.ok(sameIngredient('onion', 'yellow onion'));
   assert.ok(!sameIngredient('onion', 'green onion powder'));
+});
+
+test('a word that makes another product keeps two ingredients apart: shared meals and the pantry', () => {
+  assert.ok(!sameIngredient('onion', 'green onion'));
+  assert.ok(!sameIngredient('green onion', 'onion'));
+  assert.ok(!sameIngredient('milk', 'coconut milk'));
+  assert.ok(!sameIngredient('potato', 'sweet potato'));
+  assert.ok(sameIngredient('chicken thigh', 'boneless chicken thigh'));
+  assert.ok(!pantryCovers(['onion'], 'green onion'));
+  assert.ok(!pantryCovers(['butter'], 'peanut butter'));
+  assert.ok(pantryCovers(['olive oil'], 'extra virgin olive oil'));
+  assert.ok(pantryCovers(['onion'], 'onion'));
 });
 
 test('saved deals reach recipes, the grocery list and cooking suggestions', async () => {

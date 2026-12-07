@@ -13,7 +13,7 @@
 // from key to deal. Reading every current deal is then one row per store, and matching an
 // ingredient is a lookup. Recipes keep their ingredient `keys` the same way (food_save_recipe).
 
-import { ingredientKeys, pantryCovers } from './lib.js';
+import { ingredientKeys, pantryCovers, kindOf, NO_FALLBACK, TRANSFORMS } from './lib.js';
 
 /** Words of a text, lowercased, singular, for matching. */
 export function dealWords(text) {
@@ -34,8 +34,6 @@ const MODIFIERS = new Set([
 ]);
 // Colours: "white rice" may fall back to "rice", but not to brown rice; "red onion" not to white onions.
 const COLORS = new Set(['white', 'yellow', 'red', 'green', 'brown', 'black', 'purple', 'orange', 'gold', 'golden']);
-// Ingredients that are their own product: never shortened ("green onion" is not any onion).
-const NO_FALLBACK = new Set(['green onion', 'green bean', 'red pepper flake', 'white wine', 'red wine', 'brown sugar', 'white vinegar', 'baby carrot', 'sweet potato']);
 
 // Item words that are not what the product is: sizes, packs, counts and ad wording.
 const NOISE = new Set([
@@ -53,11 +51,6 @@ const CUTS = new Set([
   'sparerib', 'ribeye', 'sirloin', 'chuck', 'clod', 'flap', 'brisket', 'shank', 'shoulder', 'butt', 'picnic', 'fillet', 'filet',
   'cutlet', 'patty', 'strip', 'cube', 'tip', 'flank', 'skirt', 'round', 'meat', 'stew', 'center', 'cut', 'split', 'half', 'piece',
   'bone', 'in', 'skin', 'on', 'fryer', 'roaster', 'whole',
-]);
-// Words that make the next word a different product ("evaporated milk", "coconut milk", "chicken broth" is caught by its head).
-const TRANSFORMS = new Set([
-  'evaporated', 'condensed', 'powdered', 'almond', 'soy', 'oat', 'coconut', 'rice', 'chocolate', 'strawberry', 'vanilla', 'flavored',
-  'peanut', 'cashew', 'cocktail', 'instant', 'imitation', 'dry', 'fried', 'breaded', 'rotisserie', 'smoked', 'roasted',
 ]);
 const NUMBER = /^\d/;
 
@@ -257,10 +250,9 @@ export async function currentDeals(ctx, today) {
   return matcherFromSales(sales, today);
 }
 
-/** The same thing to buy: "onion" and "yellow onion", "chicken thigh" and "boneless chicken thigh". */
+/** The same thing to buy: "onion" and "yellow onion", "chicken thigh" and "boneless chicken thigh"; not "onion" and "green onion". */
 export function sameIngredient(a, b) {
-  if (!a || !b) return false;
-  return a === b || a.endsWith(' ' + b) || b.endsWith(' ' + a);
+  return kindOf(a, b) || kindOf(b, a);
 }
 
 /** Ingredient keys of a recipe that need buying (pantry staples left out). Uses the recipe's saved `keys`. */
