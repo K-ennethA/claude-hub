@@ -239,7 +239,7 @@ vary by iOS version (**verify** whether your version offers a workout-logging ac
   numbers out: they are scaled from your own history to the amount you say ("2 cups", "a double",
   "half"), or to your usual portion when you say none (the message says so). Numbers you give
   ("the label says 210") are kept as facts for that food. Common foods you have never logged use
-  USDA values (391 foods, FoodData Central SR Legacy, public domain); for anything else Claude
+  USDA values (414 foods, FoodData Central SR Legacy, public domain); for anything else Claude
   estimates. A dish at a restaurant is its own food, separate from the same name at home. A portion
   far outside your usual range is flagged, and an amount the hub can't convert ("1 jar" of
   something it knows in cups) is asked about rather than guessed. Older meals are added to memory

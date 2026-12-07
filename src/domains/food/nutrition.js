@@ -10,6 +10,8 @@
 // A sample of 196 rows (the common staples first, then every category) was checked against the
 // FDC SR Legacy entries and their portion weights on 2026-12-06 and corrected where they were
 // off; the rest are close estimates from the same source, not individually verified.
+// The recipe-staple rows near the end (raw meat, broth, canned goods, cheese by the cup) were taken
+// straight from the SR Legacy download on 2026-12-06, each with its fdcId.
 //
 // Row: [names ('|' separates synonyms), unit, grams per unit, kcal, protein g, carbs g, fat g,
 //       fiber g, sugar g?, saturated fat g?, sodium mg?]
@@ -327,7 +329,7 @@ const ROWS = [
   ['feta|feta cheese', 'oz', 28.35, 265, 14.2, 3.9, 21.5, 0, 0, 13.3, 1140],
   ['swiss cheese|swiss', 'slice', 28, 393, 27.0, 1.4, 31.0, 0, 0, 18.2, 187],
   ['provolone', 'slice', 28, 351, 25.6, 2.1, 26.6, 0, 0.6, 17.1, 727],
-  ['monterey jack|pepper jack', 'oz', 28.35, 373, 24.5, 0.7, 30.3, 0, 0.5, 19.1, 600],
+  ['monterey jack|pepper jack|monterey jack cheese|shredded monterey jack', 'cup', 113, 373, 24.5, 0.7, 30.3, 0, 0.5, 19.1, 600], // 170844; a cup shredded, so recipes in cups convert
   ['gouda', 'oz', 28.35, 356, 24.9, 2.2, 27.4, 0, 2.2, 17.6, 819],
   ['brie', 'oz', 28.35, 334, 20.8, 0.5, 27.7, 0, 0.5, 17.4, 629],
   ['blue cheese', 'oz', 28.35, 353, 21.4, 2.3, 28.7, 0, 0.5, 18.7, 1146],
@@ -429,6 +431,29 @@ const ROWS = [
   ['raw ribeye|raw rib eye|raw ribeye steak|raw rib eye steak', 'oz', 28.35, 228, 19.3, 0.1, 16.7, 0, 0, 7.4, 52], // 173402
   // Carne asada is most often flank (or skirt) steak, sold sliced thin.
   ['raw flank steak|raw flank|raw carne asada', 'oz', 28.35, 155, 21.2, 0, 7.2, 0, 0, 3.0, 54], // 169563
+  ['raw beef chuck roast|raw chuck roast|raw beef chuck|raw chuck|raw pot roast|raw beef pot roast', 'oz', 28.35, 244, 19.2, 0, 18.0, 0, 0, 7.3, 62], // 169491 (arm pot roast)
+  ['raw chicken thigh|raw boneless chicken thigh', 'oz', 28.35, 121, 19.7, 0, 4.1, 0, 0, 1.1, 95], // 173627 (meat only)
+  ['raw cod|raw white fish|raw whitefish|raw fish|raw fish fillet', 'oz', 28.35, 82, 17.8, 0, 0.7, 0, 0, 0.1, 54], // 171955
+  ['raw tilapia', 'oz', 28.35, 96, 20.1, 0, 1.7, 0, 0, 0.6, 52], // 175176
+
+  // ---------------- recipe staples: cooked chicken, canned goods, broth, cheese by the cup. FDC SR Legacy,
+  // 2026-12-06 (fdcId in the comment); cheese cups are shredded or crumbled, as recipes measure them.
+  ['cooked chicken|shredded chicken|chicken meat|diced chicken|chopped chicken', 'cup', 140, 190, 28.9, 0, 7.4, 0, 0, 2.0, 86], // 171054
+  ['hominy|canned hominy|white hominy', 'cup', 165, 72, 1.5, 14.3, 0.9, 2.5, 1.5, 0.1, 267], // 169701
+  ['refried beans|canned refried beans', 'cup', 238, 90, 5.0, 13.6, 2.0, 3.7, 0.5, 0.6, 370], // 172438
+  ['masa harina|masa|masa flour|corn masa flour', 'cup', 114, 363, 8.5, 76.6, 3.7, 6.4, 1.6, 0.5, 5], // 169694
+  ['chicken broth|chicken stock', 'cup', 249, 6, 0.6, 0.4, 0.2, 0, 0.4, 0, 371], // 174536
+  ['beef broth|beef stock', 'cup', 240, 7, 1.1, 0, 0.2, 0, 0, 0.1, 372], // 171538
+  ['crushed tomatoes|canned crushed tomatoes', 'cup', 242, 32, 1.6, 7.3, 0.3, 1.9, 4.4, 0, 186], // 170501
+  ['enchilada sauce|red enchilada sauce', 'cup', 224, 30, 0.6, 4.9, 0.9, 0.5, 1.8, 0.1, 547], // 174074
+  ['lime juice', 'tbsp', 15.4, 25, 0.4, 8.4, 0.1, 0.4, 1.7, 0, 2], // 168156
+  ['lemon juice', 'tbsp', 15.25, 22, 0.4, 6.9, 0.2, 0.3, 2.5, 0, 1], // 167747
+  // Oaxaca cheese is not in SR Legacy; it is a stretched-curd cheese like whole-milk mozzarella, whose values it uses.
+  ['oaxaca|oaxaca cheese|quesillo', 'cup', 112, 299, 22.2, 2.4, 22.1, 0, 0, 13.9, 486], // 170845
+  ['american cheese|american cheese slice', 'slice', 21, 366, 18.1, 4.8, 30.7, 0, 2.3, 18.1, 1671], // 170853
+  ['queso fresco', 'cup', 122, 299, 18.1, 3.0, 23.8, 0, 2.3, 12.9, 751], // 172223
+  ['french roll', 'piece', 38, 277, 8.6, 50.2, 4.3, 3.2, 0.3, 1.0, 574], // 172795
+  ['hard roll|kaiser roll', 'piece', 57, 293, 9.9, 52.7, 4.3, 2.3, 1.8, 0.6, 544], // 175031
 
   // ---------------- prepared foods
   ['cheese pizza|pizza|margherita pizza|pizza slice', 'slice', 107, 266, 11.4, 33.3, 9.7, 2.3, 3.6, 4.5, 598],

@@ -32,7 +32,7 @@ why owning your own data matters.
 | Logging streaks | ✅ |
 | Photo, voice or description logging | ⓒ Claude estimates; ✅ filled from your own food memory |
 | Saved and custom foods, "same as yesterday", repeat meals | ✅ food memory, `fitness_log_meal` `repeat` |
-| Nutrition for common foods without a big database | ✅ bundled USDA table (~390 foods, 196 checked against FDC) |
+| Nutrition for common foods without a big database | ✅ bundled USDA table (414 foods: 196 checked against FDC, 23 recipe staples taken from it) |
 | Micronutrients (sodium, sugar, saturated fat) with targets | ✅ three (`fitness_stats` `micros`); more later |
 | Top contributors: which foods drive calories or protein | ✅ `fitness_stats` `top_foods` |
 | **Adaptive TDEE**: real maintenance from intake plus trend weight | ✅ `fitness_stats` `expenditure`, with confidence |

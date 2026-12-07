@@ -478,7 +478,7 @@ Each phase is shippable on its own and leaves every hub working.
 - `fitness_update_entry` takes `item` to fix one item: nutrition the owner gives is saved on the
   food (later logs use it), a new quantity alone rescales. `fitness_delete_entry` takes a meal
   out of its foods' stats.
-- Bundled table (`src/domains/food/nutrition.js`): 391 common foods from USDA FoodData Central
+- Bundled table (`src/domains/food/nutrition.js`): 414 common foods from USDA FoodData Central
   SR Legacy (public domain), per household portion with grams, with sugar, saturated fat and
   sodium where the entry has them. Matched by exact key only, so a dish is never priced as one
   of its ingredients; a name two foods share matches neither.
