@@ -1612,6 +1612,7 @@ export default {
     peopleBackfill('food-cook-people', DOMAIN, 'cook', [{ field: 'companions', rel: 'with' }]),
     peopleBackfill('food-place-people', DOMAIN, 'place', [{ field: 'recommended_by', rel: 'recommended_by' }]),
     recipeNutritionBackfill, // phase 8: nutrition per serving from the ingredients, after food-recipe-keys
+    { ...recipeNutritionBackfill, name: 'food-recipe-nutrition-2' }, // v0.8.1: again, with the recipe staples added to the table
   ],
   timeline: timelineEntries,
   recap, // a month or year in review (recap.js)
