@@ -340,6 +340,21 @@ How tools stay inside it:
 - **Ids only where Claude will use them**, and short field names in repeated rows.
 - **Compact over the wire.** MCP results are sent as compact JSON, not indented, and once:
   `structuredContent` is dropped, since no tool declares an output schema.
+- **Logging answers are a message and an id.** A logging tool's `message` says what was saved
+  (the day's totals, the next episode, progress), so the records it would echo stay on the
+  server: a tool lists them in `echo` (`defineTool`), and `answerFor` (src/mcp.js) sends Claude
+  the answer without them, with the saved record's `id` first and any flags (`new_prs`,
+  `added_to`, `new_people`, hints and questions). Empty lists are dropped. Pages and
+  `/api/tools` still get the whole result. Answers without a message are sent whole. Fewer
+  tokens, and less of the owner's data copied into conversations: a meal answers in about 55
+  tokens instead of 220; across the budget cases of the eight tools that do this, 4,563 tokens
+  become 1,387. `fitness_update_entry` keeps its echo: a correction should show what it changed.
+- **One thing the hub noticed.** A logging message ends with at most one highlight
+  (src/core/highlight.js): a goal reached, a streak or count at a round number, a want-to-try
+  place tried, the first visit in months, a new low weigh-in while losing. Claude voices it;
+  the server instructions only ask for a warm, plain confirmation. Highlights use data the tool
+  already read; the two that need a query (a meal streak, books finished this year) ask only on
+  the day's first meal or on finishing a book.
 
 ### Enforced by tests
 

@@ -12,7 +12,7 @@ import { historyContext } from '../testing/history.js';
 import { FREE_QUERY_LIMIT } from '../testing/sqlite-d1.js';
 import { runTool } from './tools.js';
 import { TOOLS } from '../registry.js';
-import { resultText } from '../mcp.js';
+import { resultText, answerFor } from '../mcp.js';
 
 export const TOKENS = { write: 300, read: 1500, big: 2500 };
 export const MAX_ROWS = 500;
@@ -30,7 +30,8 @@ function kindOf(tool, args = {}) {
   return 'write';
 }
 
-const tokens = (result) => Math.ceil(resultText(result ?? null).length / 4);
+// What Claude reads: the answer as MCP sends it (answerFor leaves out what a message already says).
+const tokens = (result, tool) => Math.ceil(resultText(answerFor(tool, result) ?? null).length / 4);
 
 function cases(S) {
   const tvW = S.tvWatching;
@@ -309,7 +310,7 @@ test('every tool stays inside its budgets with three years of history', { timeou
       kind,
       queries: ctx.queries() - q0,
       rows: ctx.rows() - r0,
-      tokens: tokens(result),
+      tokens: tokens(result, tool),
       ms: Math.round(performance.now() - t0),
       problems: [],
     };

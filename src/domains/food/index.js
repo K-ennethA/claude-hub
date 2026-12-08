@@ -48,6 +48,7 @@ import { plural } from '../../core/recap.js';
 import { PREFS_ID, PREFS_TYPE, getPrefs, prefsOf, prefsLine, changePrefs, conflicts, conflictText, isHard, recipeTexts, recipesWithPrefs } from './preferences.js';
 import { parseCoords, withCoords, COORDS_INPUT, ADDRESS_INPUT } from '../../core/maps.js';
 import { rerankNote } from '../../core/ranking.js';
+import { highlight, isMilestone, ordinal } from '../../core/highlight.js';
 import { RANK_INPUTS, rankPlace, rankStep, unrankChange, RESTAURANTS } from './ranking.js';
 
 // ---------- reads ----------
@@ -225,6 +226,7 @@ const KIND3 = { type: 'string', enum: ['place', 'dish', 'recipe'], description: 
 
 const logVisit = defineTool({
   name: 'food_log_visit',
+  echo: ['visit', 'place', 'dishes'],
   description:
     'Log that the owner ate at a restaurant, café, food truck etc. (dine-in, takeout or delivery), with what they had and how it was. ' +
     'Use for "the birria tacos at Tacos El Gordo were a 9, get them again" or "lunch at Pho Hoa, pho was a 6". ' +
@@ -232,7 +234,7 @@ const logVisit = defineTool({
     'A want_to_try place becomes visited. Ratings: place/dish `rating` = the latest rating, `avg_rating` = mean of all; with no overall rating the visit counts as the average of its dish ratings. ' +
     'When the name is ambiguous the error lists candidate places with ids: ask the owner, then retry with the id. ' +
     'Home cooking goes to food_log_cooked. Calories are not tracked here: if the owner wants them logged, also call fitness_log_meal. ' +
-    'Returns the visit, the place (with status change) and each dish with updated stats.',
+    'Returns a message (the visit, dish ratings, anything notable) and the visit id.',
   input: {
     place: { type: 'string', description: 'Place name as spoken (partial is fine), or a place id' },
     area: { type: 'string', description: 'Neighborhood/area, e.g. "downtown", "North Park". Helps pick the right branch' },
@@ -326,19 +328,39 @@ const logVisit = defineTool({
     const visit = saved.at(-1);
     const savedDishes = saved.slice(1, -1);
 
-    return clean({
+    const prevLast = created ? undefined : found.rec.last_visited;
+    const away = prevLast && prevLast < day ? Math.round((Date.parse(`${day}T00:00:00Z`) - Date.parse(`${prevLast}T00:00:00Z`)) / 86400000) : 0;
+    const out = clean({
       visit: visitView(visit),
       place: placeView(place),
       place_created: created || undefined,
       place_matched_from: !created && found.level < 3 ? args.place : undefined,
       status_change: prevStatus !== place.status ? `${prevStatus} -> ${place.status}` : undefined,
+      back_after_days: away >= 180 ? away : undefined,
       dishes: savedDishes.map((d) => dishView(d, place)),
       new_people: newPeople(people),
       added_to: addedTo(trip),
       rank_note: rerankNote(place, visitRating, 'food_add_place'),
     });
+    const ate = visitDishes.map((d) => (d.rating !== undefined ? `${d.name} ${d.rating}/10` : d.name)).join(', ');
+    out.message = [
+      `Logged a visit to ${place.name}${people.names.length ? ` with ${people.names.join(', ')}` : ''}${ate ? `: ${ate}` : ''}${visitRating !== undefined ? `. Rated ${visitRating}/10` : ''}.`,
+      created ? 'New place added.' : '',
+      visitHighlight(out),
+    ].filter(Boolean).join(' ');
+    return out;
   },
 });
+
+/** The visit's notable thing, for its message and a meal logged there: tried from the list, a round number of visits, back after months. */
+export function visitHighlight(r) {
+  const n = r.place?.visit_count;
+  return highlight(
+    r.status_change === 'want_to_try -> visited' ? 'First visit, off your want-to-try list' : '',
+    n > 1 && isMilestone(n) ? `Your ${ordinal(n)} visit` : '',
+    r.back_after_days ? `First visit in ${r.back_after_days >= 365 ? `over ${Math.floor(r.back_after_days / 365) > 1 ? `${Math.floor(r.back_after_days / 365)} years` : 'a year'}` : `${Math.round(r.back_after_days / 30)} months`}` : '',
+  );
+}
 
 const addPlace = defineTool({
   name: 'food_add_place',

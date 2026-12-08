@@ -32,6 +32,7 @@ import { canonGenre, genreList, genreMatches, genreBackfill } from '../../core/g
 import { titleKey, splitBookRef, creatorChanges, seriesChanges, seriesOf, seriesPosition, nextInSeries, creatorsBackfill } from '../../core/works.js';
 import { loadShelves, tasteProfile, lovedCreatorOf, bookLabel, titleLabel } from '../../core/taste.js';
 import { recap } from './recap.js';
+import { highlight, ordinal } from '../../core/highlight.js';
 import { MOODS, PACES, moodList, moodsIn, dayOf, progressRecord, statsTool } from './reading.js';
 
 export { titleKey };
@@ -376,11 +377,12 @@ export async function addBooks(ctx, items) {
 
 const update = defineTool({
   name: 'books_update',
+  echo: ['book'],
   description:
     'Update a book: reading progress ("I\'m on page 120 of Dune", "halfway through"), start or finish it ("finished Piranesi, a 9"), drop it (did not finish: the page they stopped at is kept), rate it, or fix details. ' +
     'Setting page or percent marks it as reading, unless status says otherwise (status dropped with page = stopped there); reaching the last page does not finish it unless status is finished. ' +
     'Each page update or start/finish is kept in a dated reading log (reading days, pages per month and streaks in books_stats); date says when it happened if not today. ' +
-    'quote saves a quote or highlight from the book ("save this line from page 52 of Piranesi"); books_list {quotes} finds them. Name can be partial or an id. Returns the book (or the quote saved).',
+    'quote saves a quote or highlight from the book ("save this line from page 52 of Piranesi"); books_list {quotes} finds them. Name can be partial or an id. Returns a message (progress, anything notable) and the book id, or the quote saved.',
   input: {
     book: { type: 'string', description: 'Title (partial ok) or id' },
     status: { type: 'string', enum: STATUSES },
@@ -439,15 +441,38 @@ const update = defineTool({
     const ids = isbn ? { ids: [{ source: 'isbn', ext_id: isbn, to: [D, found.id] }] } : undefined;
     const logged = progressRecord(found, rec, today);
     const [saved] = await putWithPeople(ctx.store, D, [rec, logged, quote].filter(Boolean), rb, ...links, series, ids);
-    return clean({
+    const out = clean({
       book: bookView(saved),
       pages_read: logged?.read,
       quote: quote ? quoteView(quote, rec.title, 160) : undefined,
       new_people: newPeople(rb),
       note: args.percent !== undefined && !found.pages && !args.pages ? 'No page count is known, so the percentage could not be saved as a page. Pass pages too.' : undefined,
     });
+    // A yearly count only when a book is finished: one query.
+    const finished = saved.status === 'finished' && found.status !== 'finished';
+    const year = finished && saved.finished_date ? saved.finished_date.slice(0, 4) : undefined;
+    const thisYear = year ? await ctx.store.count(D, { type: 'book', where: { status: 'finished', finished_date: { gte: `${year}-01-01`, lte: `${year}-12-31` } } }) : 0;
+    out.message = bookMessage(found, out.book, out.pages_read, thisYear);
+    return out;
   },
 });
+
+/** "Piranesi: page 120 of 272 (44%), 30 pages read." / "Finished Piranesi, 9/10." plus one highlight. */
+function bookMessage(before, b, read, thisYear) {
+  const half = (x) => x.pages && x.page !== undefined && x.page >= x.pages / 2;
+  let line;
+  if (b.status === 'finished' && before.status !== 'finished') line = `Finished ${b.title}${b.rating !== undefined ? `, ${b.rating}/10` : ''}.`;
+  else if (b.status === 'dropped' && before.status !== 'dropped') line = `Stopped ${b.title}${b.page !== undefined ? ` at page ${b.page}` : ''}.`;
+  else if (b.status === 'reading' && before.status !== 'reading') line = `Started ${b.title}${b.progress ? `: ${b.progress}` : ''}.`;
+  else if (b.progress && b.page !== before.page) line = `${b.title}: ${b.progress}${read > 0 ? `, ${read} pages read` : ''}.`;
+  else if (b.rating !== undefined && b.rating !== before.rating) line = `Rated ${b.title} ${b.rating}/10.`;
+  else line = `Updated ${b.title}.`;
+  const h = highlight(
+    thisYear ? `Your ${ordinal(thisYear)} book this year` : '',
+    b.status === 'reading' && half(b) && !half(before) && b.page < b.pages ? 'Halfway through' : '',
+  );
+  return h ? `${line} ${h}` : line;
+}
 
 // ---------------------------------------------------------------- books_list
 

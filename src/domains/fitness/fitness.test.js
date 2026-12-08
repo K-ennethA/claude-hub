@@ -749,7 +749,7 @@ test('measurements: logged with or without a weigh-in, change since the last, in
   const both = await run('fitness_log_weight', { weight: 180, body_fat_pct: 18, measurements: { waist: 34.5, hips: 40 } }, ctx);
   assert.deepEqual([both.entry.weight, both.entry.body_fat_pct], [180, 18], 'body fat stays on the weigh-in');
   assert.deepEqual(both.measurement_change, { since: '2026-11-01', waist: -0.5, hips: -0.2 });
-  assert.match(both.message, /^Logged 180 lb\. .*Measured waist 34\.5 \(-0\.5\), hips 40 \(-0\.2\) in since 2026-11-01\.$/);
+  assert.match(both.message, /^Logged 180 lb\. .*Measured waist 34\.5 in \(-0\.5\), hips 40 in \(-0\.2\); changes since 2026-11-01\.$/);
   const bf = await run('fitness_log_weight', { body_fat_pct: 17.5, measurements: {} }, ctx).catch((e) => e);
   assert.equal(bf.measurement.body_fat_pct, 17.5, 'body fat alone is a measurement');
 

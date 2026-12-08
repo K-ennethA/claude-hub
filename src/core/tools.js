@@ -17,8 +17,11 @@
  * @param {string[]} [def.required]
  * @param {boolean} [def.readOnly]   true for search/list/recommend tools
  * @param {(args: object, ctx: ToolContext) => Promise<any>} def.handler
+ * @param {string[]} [def.echo]      keys of the answer that repeat what was saved (the entry, the
+ *   day's totals) and that its `message` already says. Claude gets the answer without them, plus
+ *   the saved record's `id` (see answerFor in mcp.js); pages and /api/tools get everything.
  */
-export function defineTool({ name, description, input = {}, required = [], readOnly = false, handler }) {
+export function defineTool({ name, description, input = {}, required = [], readOnly = false, handler, echo }) {
   if (!/^[a-z][a-z0-9_]{2,63}$/.test(name)) throw new Error(`bad tool name: ${name}`);
   return {
     name,
@@ -26,6 +29,7 @@ export function defineTool({ name, description, input = {}, required = [], readO
     inputSchema: { type: 'object', properties: input, required, additionalProperties: false },
     annotations: { readOnlyHint: readOnly, destructiveHint: !readOnly && /delete|remove/.test(name) },
     handler,
+    ...(echo?.length ? { echo } : {}),
   };
 }
 

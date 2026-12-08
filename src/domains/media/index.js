@@ -37,6 +37,7 @@ import {
   checkRating, checkYear, prune, progressKey, progressLabel, nextUp, normalizeName, AUTO_MATCH, ownedList, ownedMatches,
 } from './util.js';
 import { recap } from './recap.js';
+import { highlight, ordinal } from '../../core/highlight.js';
 
 const D = 'media';
 const STATUSES = ['watchlist', 'watching', 'finished', 'dropped', 'paused'];
@@ -440,8 +441,28 @@ export async function addTitles(ctx, items) {
 
 // ---------------------------------------------------------------- media_log_watch
 
+/** "Logged Severance S2E3 with Sam. Next: S2E4." plus the rating and one highlight. */
+function watchMessage(t, w, out) {
+  const at = w.episode !== undefined ? ` S${w.season}E${w.episode}` : w.finished_season ? ` season ${w.season}` : '';
+  const n = w.episodes > 1 ? ` (${w.episodes} episodes)` : '';
+  const what = out.status_change?.endsWith('-> finished') ? `Finished ${t.name}${at}` : t.kind === 'movie' ? `Watched ${t.name}${w.rewatch ? ' again' : ''}` : `Logged ${t.name}${at}${n}`;
+  const next = t.kind !== 'movie' && t.status !== 'finished' && t.next ? `Next: ${t.next}.` : '';
+  const rated = w.rating !== undefined ? `Rated ${w.rating}/10${out.previous_rating !== undefined ? ` (was ${out.previous_rating})` : ''}.` : '';
+  return [
+    `${what}${w.with_whom ? ` with ${w.with_whom}` : ''}.`,
+    next,
+    rated,
+    out.created_title ? `New ${t.kind === 'movie' ? 'movie' : 'show'} added.` : '',
+    highlight(
+      out.status_change === 'watchlist -> watching' || out.status_change === 'watchlist -> finished' ? 'Off your watchlist' : '',
+      t.kind === 'movie' && t.watch_count > 1 ? `The ${ordinal(t.watch_count)} time you've watched it` : '',
+    ),
+  ].filter(Boolean).join(' ');
+}
+
 const logWatch = defineTool({
   name: 'media_log_watch',
+  echo: ['logged', 'title'],
   description:
     'Log that the owner watched something: a movie, an episode, several episodes, or a whole season ' +
     '("I just finished Severance season 2, 9 out of 10" -> title "Severance", season 2, finished_season true, rating 9). ' +
@@ -449,7 +470,7 @@ const logWatch = defineTool({
     'genres and runtime_min from your own knowledge). Updates the title: a movie becomes finished; a show becomes watching with ' +
     'progress moved forward (never backward); finished: true marks the whole series finished; rating (0-10) becomes the ' +
     "title's rating. Rewatches are detected automatically for already-finished titles. date defaults to today in the owner's " +
-    'time zone ("last night" -> "yesterday"). Returns { logged, title (status, progress, next episode), status_change?, created_title? }.',
+    'time zone ("last night" -> "yesterday"). Returns a message (what was logged, the next episode, anything notable) and the watch id.',
   input: {
     title: str('Title name or id.'),
     kind: META_INPUT.kind,
@@ -541,7 +562,7 @@ const logWatch = defineTool({
 
     const [updated, saved] = await putWithPeople(ctx.store, D, [mergeRecord(title, changes), watch], people, trip);
     const newStatus = updated.status;
-    return prune({
+    const out = prune({
       logged: watchView(saved),
       title: view(updated),
       created_title: created || undefined,
@@ -551,6 +572,8 @@ const logWatch = defineTool({
       added_to: addedTo(trip),
       hint,
     });
+    out.message = watchMessage(out.title, saved, out);
+    return out;
   },
 });
 

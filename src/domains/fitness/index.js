@@ -40,8 +40,9 @@ import {
   bestSet, groupSets, emaTrend, weekdayList, weekdayOf, WEEKDAYS, SET_TYPES, setsLine,
 } from './lib.js';
 import { remember, forget, undoneMeals, foodsOf, memoryMessage, foodMemoryBackfill, foodKey, perUnitOf, scale, amountIn, parseQuantity } from '../food/memory.js';
-import { logVisit, logCooked } from '../food/index.js';
+import { logVisit, logCooked, visitHighlight } from '../food/index.js';
 import { recap } from './recap.js';
+import { highlight, isMilestone } from '../../core/highlight.js';
 import { rankMatches, pickMatch } from '../food/lib.js';
 
 const D = 'fitness';
@@ -984,14 +985,28 @@ async function repeatSource(ctx, repeat, slot, date) {
   return { items: copy(m), meal: m.meal, label: `${m.meal} of ${m.date}` };
 }
 
+/** "Protein goal reached." when this meal took the day past its protein goal. */
+function proteinReached(day, entry) {
+  const goal = day.goals?.protein_g;
+  const now = day.totals?.protein_g ?? 0;
+  return goal !== undefined && now >= goal && now - (entry.totals?.protein_g ?? 0) < goal ? `That reaches your ${goal} g protein goal for the day` : '';
+}
+
+/** On the day's first meal: "That's 30 days in a row of logging meals." at a milestone, else ''. One query. */
+async function loggingStreak(ctx, date) {
+  const run = (await ctx.store.runs(D, { type: 'meal', until: date }))?.last;
+  return run && run.last === date && isMilestone(run.days, [7, 14, 21, 30, 50, 75, 100, 150, 200, 250, 365]) ? `That's ${run.days} days in a row of logging meals` : '';
+}
+
 const logMeal = defineTool({
   name: 'fitness_log_meal',
+  echo: ['entry', 'day'],
   description:
     'Log food the owner ate, for calorie/macro tracking ("log 2 eggs and toast for breakfast"). Split it into items. ' +
     'Calories and macros come from the hub\'s food memory when left out: the owner\'s own history of that food scaled to the quantity (or their usual portion), then USDA values for common foods. ' +
     'Give numbers the owner said; for a food the hub may not know (a new dish), ESTIMATE calories (and protein_g, carbs_g, fat_g) and set estimated: true; if memory lacks a food it says so in an error. ' +
     'place: food from a restaurant (logs the visit in food too, items as its dishes); recipe: home cooking (logs the cook too). repeat: the same food as an earlier meal ("same breakfast as yesterday", "my usual lunch"). ' +
-    'meal is inferred from the local time when omitted. Returns the saved entry (with id, for corrections via fitness_update_entry), the day\'s running totals vs goals, and a message saying what memory filled in or flagged.',
+    'meal is inferred from the local time when omitted. Returns a message (what was logged, what memory filled in or flagged, the day\'s totals vs goals, anything notable) and the entry id for fixes.',
   input: {
     items: { type: 'array', items: ITEM_SCHEMA, description: 'Foods eaten, one per item' },
     meal: { type: 'string', description: 'breakfast, lunch, dinner or snack (supper, brunch, dessert… are mapped). Default: from the time of day.' },
@@ -1057,6 +1072,7 @@ const logMeal = defineTool({
       visit?.place_created ? `New place ${visit.place.name} added.` : '',
       cooked?.recipe_created ? `New recipe ${recipe.name} added.` : '',
       `${isToday ? 'Today' : entry.date}: ${dayMessage(day)}`,
+      highlight(proteinReached(day, entry), isToday && day.meals_logged === 1 ? await loggingStreak(ctx, entry.date) : '', visit && visitHighlight(visit)),
     ].filter(Boolean).join(' ');
     const out = { entry: compactMeal(entry), day, message: msg };
     if (visit) out.visit = { id: visit.visit.id, place_id: visit.visit.place_id };
@@ -1071,11 +1087,12 @@ const logMeal = defineTool({
 
 const logWorkout = defineTool({
   name: 'fitness_log_workout',
+  echo: ['entry', 'week'],
   description:
     'Log a workout ("log my workout: bench 3x8 at 185, squats 5x5 at 225", "ran 3 miles in 28 minutes"). ' +
     'Put lifts in exercises (one per exercise, sets/reps/weight/unit; sets may list each set with its type and RPE); put a run/ride/swim distance in distance. ' +
     'routine: do a saved routine ("log push day"): its exercises are filled with what was last done for each (exercises given replace or add to them). save_routine: save this workout\'s exercises as a routine ("save this as push day"); with save_only, save it without logging a workout. ' +
-    'Returns the saved entry (lifts with their estimated 1RM), new personal records (heaviest weight, best estimated 1RM, most bodyweight reps, longest distance vs all earlier workouts), and progress toward the weekly workout goal.',
+    'Returns a message (new personal records vs all earlier workouts, workouts in the last 7 days vs the weekly goal, anything notable), new_prs and the entry id.',
   input: {
     ...WORKOUT_FIELDS, ...WHEN_INPUT, notes: { type: 'string' }, with: withInput('they trained with'), trip: tripInput(),
     routine: { type: 'string', description: 'A saved routine done, by name ("push day"); fitness_suggest_workout lists them' },
@@ -1133,17 +1150,22 @@ const logWorkout = defineTool({
     if (routine) msg += ' Sets and weights from the last time you did each exercise.';
     if (saved) msg += ` Saved as routine ${saved.name}.`;
     if (prs.length) msg += ` New PR${prs.length > 1 ? 's' : ''}: ${prs.map((p) => `${p.exercise}${p.metric === 'e1rm' ? ' est. 1RM' : ''} ${p.value} ${p.unit} (was ${p.previous})`).join(', ')}.`;
-    msg += ` ${week}${goals.workouts_per_week !== undefined ? ` of ${goals.workouts_per_week}` : ''} workout${week === 1 && goals.workouts_per_week === undefined ? '' : 's'} in the last 7 days.`;
-    out.message = msg;
+    const goal = goals.workouts_per_week;
+    msg += ` ${week} workout${week === 1 ? '' : 's'} in the last 7 days${goal !== undefined && week !== goal ? ` (goal ${goal})` : ''}.`;
+    const met = goal !== undefined && week === goal ? `That meets your goal of ${goal} a week` : '';
+    const first = firsts.size ? `First time logging ${[...firsts].join(', ')}` : '';
+    const h = highlight(met, first);
+    out.message = h ? `${msg} ${h}` : msg;
     return out;
   },
 });
 
 const logWeight = defineTool({
   name: 'fitness_log_weight',
+  echo: ['entry', 'previous', 'change', 'trend', 'measurement'],
   description:
     'Log a body-weight weigh-in ("I weighed 182.4 this morning"), body measurements ("waist 34 inches"), or both. weight may be a number or "182 lbs"/"82.5 kg"; unit accepts lb/lbs/pounds/kg (default: the owner\'s preferred unit, lb unless set in goals). ' +
-    'Returns the entry, the change since the previous weigh-in, the trend weight (a moving average that hides daily swings) with its weekly rate, distance to the target weight and when it would be reached at that rate; for measurements, the change of each since the last time.',
+    'Returns a message (the change since the last weigh-in, the trend weight with its weekly rate, distance to the target and when it would be reached; for measurements, the change of each) and the entry id.',
   input: {
     weight: { type: NUMBER_OR_STRING, description: 'e.g. 182.4 or "82.5 kg"; optional when measurements are given' },
     unit: { type: 'string', description: 'lb or kg (lbs, pounds, kilos accepted)' },
@@ -1194,13 +1216,25 @@ const logWeight = defineTool({
       }
       if (trend) out.trend = { ...trend, unit: prefs.weightUnit };
       msg.push(trendMessage(trend, prefs.weightUnit));
+      // Only when the target says which way is good: reaching it, or a new low while losing.
+      if (out.target !== undefined && before) {
+        const prev = convertWeight(before.weight, before.unit, entry.unit);
+        const reached = (prev > out.target && entry.weight <= out.target) || (prev < out.target && entry.weight >= out.target);
+        // The series was read before saving, so it is the window's earlier weigh-ins.
+        const earlier = series.recs.map((w) => convertWeight(w.weight, w.unit || entry.unit, entry.unit));
+        const low = out.target < prev && earlier.length >= 5 && entry.weight < Math.min(...earlier);
+        msg.push(highlight(reached ? `That reaches your target of ${out.target} ${entry.unit}` : '', low ? `Lowest weigh-in in the last ${TREND_WINDOW} days` : ''));
+      }
     }
     if (measured) {
       const m = saved.at(-1);
       out.measurement = compactMeasurement(m);
       const changes = measurementChanges(m, prevMeasure);
       if (changes) out.measurement_change = changes;
-      msg.push(`Measured ${MEASURE_SITES.filter((k) => m[k] !== undefined).map((k) => `${k} ${m[k]}${changes?.[k] !== undefined ? ` (${changes[k] > 0 ? '+' : ''}${changes[k]})` : ''}`).concat(m.body_fat_pct !== undefined ? [`body fat ${m.body_fat_pct}%`] : []).join(', ')} ${m.unit}${changes ? ` since ${changes.since}` : ''}.`);
+      // "Measured waist 34.6 in (-0.5), arm 15.3 in (+0.1), body fat 17.5%; changes since 2026-11-02."
+      const sites = MEASURE_SITES.filter((k) => m[k] !== undefined).map((k) => `${k} ${m[k]} ${m.unit}${changes?.[k] !== undefined ? ` (${changes[k] > 0 ? '+' : ''}${changes[k]})` : ''}`);
+      if (m.body_fat_pct !== undefined) sites.push(`body fat ${m.body_fat_pct}%`);
+      msg.push(`Measured ${sites.join(', ')}${changes ? `; changes since ${changes.since}` : ''}.`);
     }
     out.message = msg.filter(Boolean).join(' ');
     return out;

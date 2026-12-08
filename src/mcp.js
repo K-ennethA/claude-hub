@@ -14,6 +14,20 @@ export function resultText(result) {
   return JSON.stringify(result);
 }
 
+/**
+ * The answer Claude gets from a tool. A logging tool's `message` says what was saved, so the
+ * records it echoes (`tool.echo`: the entry, the day's totals) are left out: fewer tokens, and
+ * less of the owner's data in the conversation. The saved record's id stays, first, for fixes.
+ * Answers without a message are sent whole; pages and /api/tools always get the full result.
+ */
+export function answerFor(tool, result) {
+  if (!tool?.echo || !result || typeof result !== 'object' || typeof result.message !== 'string') return result;
+  const echoed = tool.echo.map((k) => result[k]).find((v) => v && typeof v === 'object' && typeof v.id === 'string');
+  const out = echoed && result.id === undefined ? { id: echoed.id } : {};
+  for (const [k, v] of Object.entries(result)) if (!tool.echo.includes(k) && !(Array.isArray(v) && !v.length)) out[k] = v; // [] says nothing: no new PRs
+  return out;
+}
+
 function rpcError(id, code, message) {
   return { jsonrpc: '2.0', id: id ?? null, error: { code, message } };
 }
@@ -60,7 +74,7 @@ export async function handleMessage(msg, { tools, ctx, instructions }) {
       if (!tool) return rpcError(id, -32602, `Unknown tool: ${params.name}`);
       try {
         const result = await runTool(tool, params.arguments ?? {}, ctx);
-        return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: resultText(result) }] } };
+        return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: resultText(answerFor(tool, result)) }] } };
       } catch (err) {
         // Tool failures go back to the model as results it can read and correct, not protocol errors.
         const message = err instanceof ToolError ? err.message : `Tool failed: ${err?.message ?? err}`;
