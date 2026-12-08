@@ -16,7 +16,7 @@ import { defineTool, ToolError } from '../../core/tools.js';
 import { createGrant, listGrants, revokeGrants, grantsFor, grantLine, grantPowers, SCOPES } from '../../core/grants.js';
 import { LISTS, KINDS, DATED, loadGroups, matchGroup, ambiguous, newGroup, datedKind, groupKey, relFor } from '../../core/lists.js';
 import { fold } from '../../core/search.js';
-import { parseDay } from '../media/util.js';
+import { parseDay, addDays, daysBetween } from '../media/util.js';
 import {
   clean, timelineEntries, listableKinds, entryKey, itemEntries, fieldsOf, linesFor, byDay, sortLines, dayLabel,
   itemLine, ITEM_FIELDS, suggestKinds, tripRange,
@@ -45,13 +45,72 @@ function guessKind(name, dated) {
 function groupView(g, count) {
   return clean({
     id: g.id, name: g.name, kind: g.type, date: g.date, end_date: g.end_date !== g.date ? g.end_date : undefined, place: g.place,
-    description: g.description, notes: g.notes, dates: g.auto_dates ? 'from what is logged on it' : undefined, aliases: g.aliases, count,
+    description: g.description, notes: g.notes, dates: g.auto_dates ? 'from what is logged on it' : undefined, aliases: g.aliases,
+    remind: g.remind?.length ? remindText(g.remind) : undefined, count,
+  });
+}
+
+// ---------------------------------------------------------------- reminders
+//
+// A trip or occasion with `remind` (days before its date: [14, 1]; 0 = on the day) is a reminder;
+// "renew my passport on March 1" is an occasion with remind [0]. `due: true` returns the reminders
+// whose day has come and marks them sent (`reminded`, the days-before already sent), so a daily
+// check that misses a day still sends each one once, and never twice. Changing the date sends
+// them again. One query to read (the catalog), one write when something is due.
+
+const MAX_REMIND = 5;
+
+function parseRemind(v) {
+  const raw = Array.isArray(v) ? v : String(v ?? '').split(/[,\s]+/).filter(Boolean);
+  const days = raw.map(Number);
+  if (days.some((d) => !Number.isInteger(d) || d < 0 || d > 365)) throw new ToolError('remind is days before the date, 0 to 365 (0 = on the day), e.g. [14, 1].');
+  const out = [...new Set(days)].sort((a, b) => b - a);
+  if (out.length > MAX_REMIND) throw new ToolError(`At most ${MAX_REMIND} reminders for one date.`);
+  return out;
+}
+
+const remindText = (days) => days.map((d) => (d === 0 ? 'on the day' : d % 7 === 0 ? `${d / 7} week${d === 7 ? '' : 's'} before` : `${d} day${d === 1 ? '' : 's'} before`)).join(', ');
+
+function whenText(days) {
+  if (days === 0) return 'today';
+  if (days === 1) return 'tomorrow';
+  return `in ${days} days`;
+}
+
+/** Reminders due today (or missed since), marked sent in one write. */
+async function due(ctx) {
+  const today = parseDay(undefined, ctx);
+  const groups = await loadGroups(ctx.store, DATED);
+  const out = [];
+  const put = [];
+  let next;
+  for (const g of groups) {
+    if (!g.remind?.length || !g.date || g.date < today) continue;
+    const left = daysBetween(today, g.date);
+    const sent = new Set(g.reminded || []);
+    const now = g.remind.filter((d) => d >= left && !sent.has(d));
+    if (now.length) {
+      out.push(`${g.name} ${whenText(left)} (${dayLabel(g.date)}${g.place ? `, ${g.place}` : ''})${g.description ? `: ${g.description}` : ''}`);
+      const { device, created_at, updated_at, ...rec } = g;
+      put.push({ ...rec, reminded: [...sent, ...now].sort((a, b) => b - a) });
+    }
+    for (const d of g.remind) {
+      const day = addDays(g.date, -d);
+      if (day > today && (!next || day < next.day)) next = { day, name: g.name };
+    }
+  }
+  if (put.length) await ctx.store.commit({ put: { [LISTS]: put } });
+  return clean({
+    today,
+    due: out,
+    next: next ? `${dayLabel(next.day)}: ${next.name}` : undefined,
+    note: out.length ? 'Tell the owner these; they are marked sent.' : 'Nothing due today.',
   });
 }
 
 function overviewLine(g, n) {
   const dates = g.date ? `${g.date}${g.end_date && g.end_date !== g.date ? ` to ${g.end_date}` : ''}` : '';
-  const bits = [dates, g.place, g.description].filter(Boolean).join(', ');
+  const bits = [dates, g.place, g.description, g.remind?.length ? `remind ${remindText(g.remind)}` : ''].filter(Boolean).join(', ');
   const what = g.type === 'list' ? 'item' : 'thing';
   return `${g.name}${bits ? ` (${bits})` : ''}: ${n || 0} ${what}${n === 1 ? '' : 's'}`;
 }
@@ -228,7 +287,8 @@ export const lists = defineTool({
     '(names of titles, books, places, recipes or dishes; "book: Dune" when a name is both; "domain:id" for anything else), reorders (move), or deletes it. ' +
     'Logging tools add to trips and lists themselves (their trip / list arguments). ' +
     'share: {with: "Mom", edit?} makes a private link to it for someone, shown once in the answer; name may also be "watchlist", "reading list" or "kitchen" (meal plan and grocery list). ' +
-    'View links only see it; edit links can add to it (and tick groceries, mark watchlist titles watched). unshare: who (or "all") revokes. hub_changes {by} shows what a link changed.',
+    'View links only see it; edit links can add to it (and tick groceries, mark watchlist titles watched). unshare: who (or "all") revokes. hub_changes {by} shows what a link changed. ' +
+    'Reminders: remind (days before) on a trip or occasion; "remind me to X on a day" is an occasion with remind [0]. due: true returns what is due today and marks it sent.',
   input: {
     name: { type: 'string', description: 'A list, trip or occasion (name or id). Omit to see them all.' },
     kind: { type: 'string', enum: KINDS, description: 'For a new one (default: from the name and dates), or to see only these.' },
@@ -245,6 +305,8 @@ export const lists = defineTool({
       description: 'List: put one item at a place, 1 = top, e.g. {item: "Dune", to: 1}.',
     },
     add_suggested: { type: 'boolean', description: 'Trip/occasion: put everything logged in its dates on it.' },
+    remind: { type: ['array', 'string'], items: { type: 'integer' }, description: 'Trip/occasion: remind this many days before its date, e.g. [14, 1]; 0 = on the day; [] stops reminding.' },
+    due: { type: 'boolean', description: 'Without name: the reminders due today (and any missed), marked sent. For a daily check.' },
     delete: { type: 'boolean', description: 'Delete the list, trip or occasion itself (what was on it stays in the hub).' },
     share: {
       type: 'object',
@@ -255,8 +317,12 @@ export const lists = defineTool({
     limit: { type: 'integer', minimum: 1, maximum: MAX_LIST, description: 'Items or lines shown (default 25; 20 per kind without name).' },
   },
   handler: async (args, ctx) => {
-    const editing = ['date', 'end_date', 'place', 'description', 'rename', 'add', 'remove', 'move', 'add_suggested', 'delete'].filter((k) => args[k] !== undefined && args[k] !== false);
+    const editing = ['date', 'end_date', 'place', 'description', 'rename', 'add', 'remove', 'move', 'add_suggested', 'delete', 'remind'].filter((k) => args[k] !== undefined && args[k] !== false);
     const sharing = args.share !== undefined || args.unshare !== undefined;
+    if (args.due) {
+      if (args.name || editing.length || sharing) throw new ToolError('due is a call of its own: no name or changes.');
+      return due(ctx);
+    }
     if (!args.name) {
       if (editing.length || sharing) throw new ToolError('Pass name: the list, trip or occasion to change.');
       return overview(ctx, args.kind, args.limit ?? 20);
@@ -274,7 +340,7 @@ export const lists = defineTool({
       const nothing = `No list, trip or occasion called "${args.name}".`;
       if (['rename', 'remove', 'move', 'add_suggested', 'delete'].some((k) => editing.includes(k))) throw new ToolError(`${nothing} Call hub_lists without name to see them all.`);
       if (!editing.length && !args.kind) throw new ToolError(`${nothing} To start one, pass kind (and date / end_date for a trip) or things to add.`);
-      g = newGroup(args.name, args.kind || guessKind(args.name, args.date || args.end_date), all);
+      g = newGroup(args.name, args.kind || (args.remind !== undefined ? 'occasion' : guessKind(args.name, args.date || args.end_date)), all);
     }
     if (!editing.length && !created) return show(ctx, g, args.limit);
     if (args.delete) {
@@ -312,6 +378,17 @@ async function edit(ctx, g, all, args, created) {
     next.end_date = next.date;
   }
   if (dated && !next.date && next.end_date) next.date = next.end_date;
+  if (changed.includes('date')) delete next.reminded; // a new date: remind again
+  if (args.remind !== undefined) {
+    if (!dated) throw new ToolError('remind is for trips and occasions: give it a date.');
+    const days = parseRemind(args.remind);
+    if (days.length) next.remind = days;
+    else delete next.remind;
+    if (next.reminded) next.reminded = next.reminded.filter((d) => days.includes(d));
+    if (!next.reminded?.length) delete next.reminded;
+    changed.push('remind');
+  }
+  if (next.remind?.length && !next.date) throw new ToolError(`${next.name} has no date to remind about: pass date.`);
   for (const k of ['place', 'description']) {
     if (args[k] === undefined) continue;
     if (k === 'place' && !dated) throw new ToolError('place is for trips and occasions.');

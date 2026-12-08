@@ -185,3 +185,44 @@ test('hub_people: list, one person, edits and merging', async () => {
   assert.equal((await call(ctx, 'hub_people', { name: 'sammy' })).person.name, 'Sam Lee');
   await assert.rejects(call(ctx, 'hub_people', { name: 'Jordan', merge_into: 'jordan' }), /No other person/);
 });
+
+test('hub_lists reminders: days before an occasion, due once each, again after a new date', async () => {
+  const ctx = testContext(); // 2026-12-01 in Los Angeles
+  const w = await call(ctx, 'hub_lists', { name: "Bryan's wedding", date: '2026-12-20', place: 'Long Beach', remind: [14, 1] });
+  assert.deepEqual([w.occasion.kind, w.occasion.remind], ['occasion', '2 weeks before, 1 day before']);
+  // "Remind me to renew my passport on Dec 3": an occasion reminding on the day.
+  const pass = await call(ctx, 'hub_lists', { name: 'Renew passport', date: '2026-12-03', remind: '0' });
+  assert.equal(pass.occasion.kind, 'occasion');
+  await assert.rejects(call(ctx, 'hub_lists', { name: 'Comfort movies', kind: 'list', remind: [1] }), /remind is for trips and occasions/);
+  await assert.rejects(call(ctx, 'hub_lists', { name: 'x', kind: 'occasion', remind: [400] }), /0 to 365/);
+  await assert.rejects(call(ctx, 'hub_lists', { name: 'Someday party', kind: 'occasion', remind: [1] }), /no date to remind about/);
+
+  assert.deepEqual((await call(ctx, 'hub_lists', { due: true })).due, undefined);
+  assert.match((await call(ctx, 'hub_lists', { due: true })).next, /2026-12-03.*Renew passport/);
+
+  // The day comes: due once, then not again.
+  ctx.setNow('2026-12-03T17:00:00Z');
+  const d1 = await call(ctx, 'hub_lists', { due: true });
+  assert.equal(d1.due.length, 1);
+  assert.match(d1.due[0], /^Renew passport today/);
+  assert.deepEqual((await call(ctx, 'hub_lists', { due: true })).due, undefined);
+
+  // A missed day still sends it once, with how far off it is now.
+  ctx.setNow('2026-12-08T17:00:00Z');
+  const d2 = await call(ctx, 'hub_lists', { due: true });
+  assert.deepEqual(d2.due.length, 1);
+  assert.match(d2.due[0], /^Bryan's wedding in 12 days \(.*2026-12-20, Long Beach\)/);
+  ctx.setNow('2026-12-19T17:00:00Z');
+  assert.match((await call(ctx, 'hub_lists', { due: true })).due[0], /wedding tomorrow/);
+  assert.deepEqual((await call(ctx, 'hub_lists', { due: true })).due, undefined);
+
+  // A new date reminds again; [] stops reminding; the overview says what reminds.
+  await call(ctx, 'hub_lists', { name: "Bryan's wedding", date: '2027-01-10' });
+  assert.match(JSON.stringify(await call(ctx, 'hub_lists', {})), /remind 2 weeks before, 1 day before/);
+  ctx.setNow('2026-12-28T17:00:00Z');
+  assert.match((await call(ctx, 'hub_lists', { due: true })).due[0], /wedding in 13 days/);
+  await call(ctx, 'hub_lists', { name: "Bryan's wedding", remind: [] });
+  ctx.setNow('2027-01-09T17:00:00Z');
+  assert.deepEqual((await call(ctx, 'hub_lists', { due: true })).due, undefined);
+  await assert.rejects(call(ctx, 'hub_lists', { due: true, name: 'x' }), /call of its own/);
+});
