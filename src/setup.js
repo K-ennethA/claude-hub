@@ -1,5 +1,6 @@
 // The hub's own pages:
-//   /        a plain "this hub is running" page (says nothing about the owner or the data)
+//   /        signed out: a plain "this hub is running" page (says nothing about the owner or the
+//            data); signed in, the owner's Today page (src/app/home.js) answers instead
 //   /setup   the owner's settings: connect Claude, time zone, API keys, share links (with what
 //            was changed through each, and Undo). Signed in with the
 //            owner passphrase (the OWNER_PASSPHRASE secret, asked for by the Deploy button).
@@ -48,7 +49,7 @@ export function setupNeeded() {
 }
 
 // Pages the sign-in form may return to.
-const NEXT_PAGES = ['/setup', '/media', '/books', '/kitchen', '/books/intake', '/media/intake', '/places', '/places/intake', '/food/intake'];
+const NEXT_PAGES = ['/', '/setup', '/media', '/books', '/kitchen', '/books/intake', '/media/intake', '/places', '/places/intake', '/food/intake'];
 
 export function loginPage(error, next = '/setup') {
   if (!NEXT_PAGES.includes(next)) next = '/setup';
@@ -249,7 +250,7 @@ export async function handleSetup(request, env, { wrongPassDelayMs = 1500, fetch
       'Claude Hub',
       `<h1>This Claude Hub is running</h1>
 <p class="muted">It is a private hub. Its owner connects to it from Claude.</p>
-<p><a href="/setup">Owner settings</a></p>`
+<p><a href="/setup?next=%2F">Owner sign-in</a></p>`
     );
   }
   if (url.pathname !== '/setup') return null;
@@ -257,7 +258,7 @@ export async function handleSetup(request, env, { wrongPassDelayMs = 1500, fetch
 
   const signedIn = await checkSession(env.OWNER_PASSPHRASE, readCookie(request, SESSION_COOKIE));
 
-  if (request.method === 'GET') return signedIn ? dashboard(env, origin, { fetchImpl }) : loginPage();
+  if (request.method === 'GET') return signedIn ? dashboard(env, origin, { fetchImpl }) : loginPage(undefined, url.searchParams.get('next') || undefined);
   if (request.method !== 'POST') return new Response('Method Not Allowed', { status: 405 });
 
   // Forms are only accepted from this hub's own pages.

@@ -3,9 +3,11 @@
 import { esc } from '../html.js';
 import { runTool } from '../core/tools.js';
 import { TOOLS } from '../registry.js';
+import { ICON_SVG, ICON_180_PNG, ICON_512_PNG } from './icons.js';
 
 // Inline icons (no external files). Decorative: the nav always shows a text label too.
 const ICON = {
+  home: '<path d="M4 10.5 12 4l8 6.5V19a1.5 1.5 0 0 1-1.5 1.5H15v-6H9v6H5.5A1.5 1.5 0 0 1 4 19z"/>',
   tv: '<rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8M12 17v4"/>',
   book: '<path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v15H6.5A1.5 1.5 0 0 0 5 19.5z"/><path d="M5 19.5A1.5 1.5 0 0 0 6.5 21H19"/>',
   pot: '<path d="M4 10h16v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z"/><path d="M2 10h20M9 6.5c0-1.4 1.3-2.5 3-2.5s3 1.1 3 2.5"/>',
@@ -17,11 +19,11 @@ const icon = (name) => `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true" 
 
 // [href, label, short label for the phone bar, icon]
 const NAV = [
+  ['/', 'Today', 'Today', 'home'],
   ['/media', 'Shows & movies', 'Watch', 'tv'],
   ['/books', 'Books', 'Books', 'book'],
   ['/kitchen', 'Kitchen', 'Kitchen', 'pot'],
   ['/places', 'Places', 'Places', 'pin'],
-  ['/setup', 'Settings', 'Settings', 'sliders'],
 ];
 
 const CSS = `
@@ -30,7 +32,7 @@ const CSS = `
   --bg: #f6f5f1; --card: #ffffff; --ink: #1d1c1a; --muted: #605e58; --line: #e2dfd7; --soft: #efece5;
   --accent: #b4440e; --accent-ink: #ffffff; --accent-soft: #fbeadf;
   --good: #166534; --good-soft: #e3f3e7; --bad: #b91c1c; --focus: #2563eb;
-  --r: 14px; --r-sm: 10px; --tap: 2.75rem; --shadow: 0 1px 2px rgb(0 0 0 / .05);
+  --r: 16px; --r-sm: 10px; --tap: 2.75rem; --shadow: 0 1px 2px rgb(0 0 0 / .04), 0 4px 14px rgb(0 0 0 / .04);
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
 @media (prefers-color-scheme: dark) {
@@ -39,7 +41,7 @@ const CSS = `
     --good: #4ade80; --good-soft: #15291c; --bad: #f87171; --focus: #93c5fd; --shadow: none; }
 }
 * { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; scroll-padding-top: 4.25rem; }
+html { -webkit-text-size-adjust: 100%; scroll-padding-top: 4.25rem; -webkit-tap-highlight-color: transparent; }
 body { margin: 0; background: var(--bg); color: var(--ink); line-height: 1.5; font-size: 16px; }
 a { color: var(--accent); text-underline-offset: .15em; }
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
@@ -47,7 +49,9 @@ a { color: var(--accent); text-underline-offset: .15em; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 /* Header. On phones the page links move to a bar at the bottom, within thumb reach. */
-header.top { background: var(--card); border-bottom: 1px solid var(--line); }
+header.top { background: var(--card); border-bottom: 1px solid var(--line); padding-top: env(safe-area-inset-top); }
+.gear { display: inline-flex; align-items: center; justify-content: center; width: var(--tap); height: var(--tap); border-radius: 999px; color: var(--muted); flex: none; }
+.gear:hover { background: var(--soft); color: var(--ink); }
 header.top .in { max-width: 54rem; margin: 0 auto; padding: 0 1rem; min-height: 3.25rem; display: flex; align-items: center; gap: .5rem; }
 .brand { font-weight: 700; color: var(--ink); text-decoration: none; margin-right: auto; letter-spacing: -.01em; min-height: var(--tap); display: inline-flex; align-items: center; gap: .4rem; }
 /* Inline links get a taller hit area without changing the layout. */
@@ -55,10 +59,13 @@ header.top .in { max-width: 54rem; margin: 0 auto; padding: 0 1rem; min-height: 
 nav.tabs { display: flex; gap: .25rem; }
 nav.tabs a { display: inline-flex; align-items: center; gap: .4rem; min-height: var(--tap); padding: 0 .8rem; border-radius: 999px; color: var(--muted); text-decoration: none; font-size: .95rem; }
 nav.tabs a .short { display: none; }
+nav.tabs a, .brand { white-space: nowrap; }
+/* Between phone and wide screens, the short labels keep the bar on one line. */
+@media (min-width: 720px) and (max-width: 899px) { nav.tabs a .long { display: none; } nav.tabs a .short { display: inline; } nav.tabs a { padding: 0 .65rem; } }
 nav.tabs a[aria-current="page"] { background: var(--accent-soft); color: var(--ink); font-weight: 650; }
 nav.tabs a[aria-current="page"] .ico { color: var(--accent); }
 @media (max-width: 719px) {
-  nav.tabs { position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; background: var(--card); border-top: 1px solid var(--line);
+  nav.tabs { position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; background: color-mix(in srgb, var(--card) 86%, transparent); -webkit-backdrop-filter: saturate(1.6) blur(16px); backdrop-filter: saturate(1.6) blur(16px); border-top: 1px solid var(--line);
     padding: .2rem .25rem calc(.2rem + env(safe-area-inset-bottom)); justify-content: space-around; gap: 0; }
   nav.tabs a { flex: 1; flex-direction: column; gap: .1rem; padding: .3rem 0; border-radius: var(--r-sm); font-size: .75rem; min-height: 3.25rem; justify-content: center; }
   nav.tabs a .long { display: none; }
@@ -68,7 +75,7 @@ nav.tabs a[aria-current="page"] .ico { color: var(--accent); }
 }
 
 main { max-width: 54rem; margin: 0 auto; padding: 1rem 1rem 4rem; }
-h1 { font-size: 1.65rem; line-height: 1.2; margin: .5rem 0 .25rem; letter-spacing: -.02em; }
+h1 { font-size: 1.85rem; line-height: 1.15; margin: .6rem 0 .3rem; letter-spacing: -.025em; font-weight: 750; }
 .lede { color: var(--muted); margin: 0 0 1rem; }
 h2 { font-size: 1.15rem; line-height: 1.3; margin: 0; letter-spacing: -.01em; }
 h3 { font-size: .98rem; margin: 0 0 .4rem; }
@@ -117,6 +124,8 @@ select.small, input.small { width: auto; }
 button, .btn { font: inherit; font-size: .95rem; font-weight: 550; cursor: pointer; border-radius: var(--r-sm); min-height: var(--tap); padding: .4rem 1rem;
   border: 1px solid var(--line); background: var(--soft); color: var(--ink); white-space: nowrap; display: inline-flex; align-items: center; justify-content: center; gap: .4rem; text-decoration: none; }
 button:hover, .btn:hover { border-color: var(--muted); }
+button, .btn, nav.tabs a, nav.jump a, .pills a { transition: transform .08s ease, background-color .15s ease; }
+button:active, .btn:active, nav.tabs a:active, nav.jump a:active, .pills a:active { transform: scale(.97); }
 button.primary, .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 650; }
 button.ghost { background: transparent; border-color: transparent; color: var(--muted); }
 button.ghost:hover { border-color: var(--line); color: var(--ink); }
@@ -235,19 +244,94 @@ details > summary::-webkit-details-marker { display: none; }
 .tiers { display: grid; gap: .6rem; margin: .5rem 0 1rem; }
 .tiers button { width: 100%; min-height: 3.75rem; font-size: 1.1rem; white-space: normal; flex-direction: column; }
 .maplinks a { font-size: .84rem; padding: .6rem 0; }
+.stat b, .pct, .count, .ring-num b, .date .dn { font-variant-numeric: tabular-nums; }
+
+/* Pages slide into each other where the browser can (no script). */
+@view-transition { navigation: auto; }
+@media (prefers-reduced-motion: reduce) {
+  @view-transition { navigation: none; }
+  button, .btn, nav.tabs a, nav.jump a, .pills a { transition: none; }
+  button:active, .btn:active, nav.tabs a:active, nav.jump a:active, .pills a:active { transform: none; }
+}
+
+/* Today (/) */
+.today-head { margin: .25rem 0 1rem; }
+.today-head h1 { margin: .1rem 0 0; }
+.eyebrow { font-size: .75rem; font-weight: 750; text-transform: uppercase; letter-spacing: .07em; color: var(--accent); margin: 0; }
+.today-grid { display: grid; gap: 0 1rem; }
+@media (min-width: 720px) { .today-grid { grid-template-columns: 1fr 1fr; align-items: start; } }
+.today-cal { display: flex; align-items: center; gap: 1.1rem; }
+.ring-wrap { position: relative; width: 6.75rem; height: 6.75rem; flex: none; }
+.ring { width: 100%; height: 100%; transform: rotate(-90deg); }
+.ring circle { fill: none; stroke: var(--soft); stroke-width: 10; }
+.ring .fill { stroke: var(--accent); stroke-linecap: round; }
+.ring.over .fill { stroke: var(--bad); }
+.ring-num { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.1; }
+.ring-num b { font-size: 1.4rem; font-weight: 750; letter-spacing: -.02em; }
+.ring-num span { font-size: .72rem; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+.cal-text { min-width: 0; }
+.cal-text h2 { margin-bottom: .15rem; }
+.cal-text p { margin: .1rem 0; }
+.over-text { color: var(--bad); font-weight: 650; font-size: .9rem; }
+.big-line { display: flex; gap: .75rem; align-items: center; margin: .5rem 0 .75rem; }
+.big-line b { display: block; font-size: 1.1rem; font-weight: 650; }
+.pills { display: flex; gap: .4rem; flex-wrap: wrap; }
+.pills a { display: inline-flex; align-items: center; min-height: var(--tap); padding: 0 .9rem; border-radius: 999px; background: var(--soft); color: var(--ink); text-decoration: none; font-size: .92rem; font-weight: 550; }
+.rows.compact .what { flex-basis: 9rem; }
+.see { display: inline-flex; align-items: center; min-height: var(--tap); padding: 0 .3rem; font-weight: 600; font-size: .92rem; text-decoration: none; }
+.news q, .can-do q { quotes: "“" "”"; }
+.ver { font-size: .72rem; color: var(--muted); background: var(--soft); border-radius: 6px; padding: 0 .35rem; margin-left: .15rem; white-space: nowrap; }
+.areas { list-style: none; margin: 0; padding: 0; display: grid; gap: 0 1.5rem; }
+@media (min-width: 720px) { .areas { grid-template-columns: 1fr 1fr; } }
+.areas > li { padding: .7rem 0 .4rem; border-top: 1px solid var(--line); }
+.says { margin: 0; padding-left: 1.1rem; font-size: .94rem; }
+.says li { margin: .15rem 0; }
+.links { display: flex; flex-wrap: wrap; gap: 0 1rem; margin: .1rem 0 0; font-size: .92rem; }
+.links a { display: inline-block; padding: .6rem 0; font-weight: 550; }
 `;
 
 const HEADERS = { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'same-origin', 'X-Frame-Options': 'DENY' };
 const HEAD = `<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="robots" content="noindex"><meta name="color-scheme" content="light dark">`;
+<meta name="robots" content="noindex"><meta name="color-scheme" content="light dark">
+<link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/icon-180.png">`;
+// The owner's pages can be added to a phone's home screen and open full screen, like an app.
+const APP_HEAD = `<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#1e1d1b" media="(prefers-color-scheme: dark)">
+<meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Hub"><meta name="apple-mobile-web-app-status-bar-style" content="default">`;
+
+const MANIFEST = JSON.stringify({
+  name: 'Claude Hub', short_name: 'Hub', start_url: '/', scope: '/', display: 'standalone',
+  background_color: '#f6f5f1', theme_color: '#ffffff',
+  icons: [
+    { src: '/icon.svg', sizes: 'any', type: 'image/svg+xml' },
+    { src: '/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' },
+    { src: '/icon-180.png', sizes: '180x180', type: 'image/png' },
+  ],
+});
+const fromBase64 = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+const ASSETS = {
+  '/manifest.webmanifest': () => [MANIFEST, 'application/manifest+json'],
+  '/icon.svg': () => [ICON_SVG, 'image/svg+xml'],
+  '/icon-180.png': () => [fromBase64(ICON_180_PNG), 'image/png'],
+  '/icon-512.png': () => [fromBase64(ICON_512_PNG), 'image/png'],
+};
+
+/** The app manifest and icons, served to anyone: they say nothing about the owner. Null for other paths. */
+export function appAsset(pathname) {
+  const asset = ASSETS[pathname];
+  if (!asset) return null;
+  const [body, type] = asset();
+  return new Response(body, { headers: { 'Content-Type': type, 'Cache-Control': 'public, max-age=86400', 'X-Content-Type-Options': 'nosniff' } });
+}
+export const APP_ASSETS = Object.keys(ASSETS);
 
 /** A full page with the nav bar. */
 export function appPage(title, active, body, status = 200) {
   const nav = NAV.map(([href, label, short, ico]) =>
     `<a href="${href}"${href === active ? ' aria-current="page"' : ''}>${icon(ico)}<span class="long">${esc(label)}</span><span class="short">${esc(short)}</span></a>`
   ).join('');
-  const html = `<!doctype html><html lang="en"><head>${HEAD}<title>${esc(title)} · Claude Hub</title><style>${CSS}</style></head>
-<body class="has-tabs"><header class="top"><div class="in"><a class="brand" href="/setup">Claude Hub</a><nav class="tabs" aria-label="Pages">${nav}</nav></div></header><main>${body}</main></body></html>`;
+  const html = `<!doctype html><html lang="en"><head>${HEAD}${APP_HEAD}<title>${esc(title)} · Claude Hub</title><style>${CSS}</style></head>
+<body class="has-tabs"><header class="top"><div class="in"><a class="brand" href="/">Claude Hub</a><nav class="tabs" aria-label="Pages">${nav}</nav><a class="gear" href="/setup" aria-label="Settings" title="Settings">${icon('sliders')}</a></div></header><main>${body}</main></body></html>`;
   return new Response(html, { status, headers: HEADERS });
 }
 
@@ -316,8 +400,8 @@ export function act(action, fields, button, { cls = '', confirm, label } = {}) {
 }
 
 /** A section heading with an optional count and something on the right (trusted HTML). */
-export function sectionHead(title, { count, side = '' } = {}) {
-  return `<div class="sec-head"><h2>${esc(title)}${count !== undefined ? ` <span class="count">${esc(count)}</span>` : ''}</h2>${side}</div>`;
+export function sectionHead(title, { count, side = '', id } = {}) {
+  return `<div class="sec-head"><h2${id ? ` id="${esc(id)}"` : ''}>${esc(title)}${count !== undefined ? ` <span class="count">${esc(count)}</span>` : ''}</h2>${side}</div>`;
 }
 
 /** An empty state: what goes here, then the next step. Both are trusted HTML. */

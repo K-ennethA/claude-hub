@@ -1,6 +1,6 @@
 # Page design notes
 
-The owner's pages (`/media`, `/books`, `/kitchen`, `/places`, the quick-add pages `/books/intake`,
+The owner's pages (Today at `/`, `/media`, `/books`, `/kitchen`, `/places`, the quick-add pages `/books/intake`,
 `/media/intake`, `/places/intake` and `/food/intake`, `/food`, `/places/rank`, `/places/map`, and the import pages `/books/import` and `/media/import`) and the shared pages (`/s/<token>`) are
 plain server-rendered HTML forms. They are used mostly on a phone, often one-handed in a store.
 
@@ -8,6 +8,23 @@ These notes list the patterns borrowed from well-regarded apps for the same jobs
 patterns were taken: no names, artwork, colours or layouts were copied.
 
 ## Borrowed patterns
+
+**Today** (`/`), as in the summary screens of health, reading and TV-tracking apps:
+- Opens with the date and a greeting by the owner's clock, then one card per area, each linking to
+  its page: calories against the goal as a ring (numbers in text beside it, so the ring is never
+  the only cue), protein, meals and workouts; tonight's meal with how many groceries are left,
+  pantry items to use soon and open requests; three shows in progress, each with one button for
+  its next episode; three books in progress with progress bars; trips and occasions in the next
+  60 days with their reminders (the card is left out when there are none).
+- "New in your hub": the last three releases' changes for the owner, each with a phrase to say
+  to Claude (`WHATS_NEW` in `src/app/home.js`; add a line with each release that adds something the
+  owner would use). "What your hub can do": phrases by area and links to the pages for it. It is
+  open on a hub with nothing going on yet, folded otherwise. Features are found here, so the
+  server instructions (sent on every connection) don't have to list them.
+- Signed out, `/` is still the plain "hub is running" page, which says nothing about the owner;
+  its sign-in link comes back to Today.
+- Reads stay small: 19 queries and about 320 rows on three years of history (a test checks it).
+  Groceries are counted in SQL rather than loaded.
 
 **Grocery list**, as in AnyList, Bring! and OurGroceries:
 - Items are grouped by store section, in the order you walk a store: produce, bakery, meat and
@@ -144,8 +161,14 @@ Letterboxd:
   opens. Links send nothing until tapped, and `rel="noreferrer"` keeps the hub's address out.
 
 **General mobile**:
-- On phones the page links sit in a bar at the bottom, within thumb reach. On wide screens
-  they sit at the top.
+- On phones the page links sit in a bar at the bottom, within thumb reach, translucent over the
+  page. On wide screens they sit at the top; between 720 and 900px they use the short labels so
+  the bar stays on one line. Settings is a gear in the header, so the bar keeps five tabs.
+- Like an app: the pages have a manifest and an icon (`/manifest.webmanifest`, `/icon.svg`,
+  `/icon-180.png`, `/icon-512.png`, drawn in `src/app/icons.js` and served by the Worker without
+  signing in, since they say nothing about the owner), so "Add to Home Screen" opens Today full
+  screen. Pages slide into each other with CSS view transitions where the browser has them, and
+  buttons and tabs press in when tapped; both are off with reduced motion.
 - Tap targets are at least 44px. Fields use 16px text so phones do not zoom in.
 - The long kitchen page has a sticky row of section links and consistent section headers
   with counts.
@@ -155,5 +178,5 @@ Letterboxd:
 
 - Every form works without JavaScript. The only script copies a share link.
 - Light and dark mode both follow the system setting.
-- No external fonts, images, CDNs or trackers. Icons are inline SVG.
+- No external fonts, images, CDNs or trackers. Icons are inline SVG; the app icon is served by the Worker.
 - Every value is escaped with `esc()`. Tool calls and form action names did not change.

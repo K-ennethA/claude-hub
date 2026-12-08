@@ -1,4 +1,5 @@
-// The owner's pages for adding and browsing data by hand: /media, /books, /kitchen and /places,
+// The owner's pages: Today (/, home.js: today across the hub, what's new and what it can do), and
+// for adding and browsing data by hand: /media, /books, /kitchen and /places,
 // and the quick-add pages (/books/intake, /media/intake, /food/intake, /places/intake).
 // /food (restaurants and their ranking), /places/map (everything by city, with map links) and
 // /places/rank (rank a restaurant or place by comparison) sit under the Places tab.
@@ -16,7 +17,8 @@ import { ToolError } from '../core/tools.js';
 import { checkSession, readCookie, SESSION_COOKIE } from '../core/hub.js';
 import { toolContext } from '../core/context.js';
 import { loginPage, setupNeeded, redirect } from '../setup.js';
-import { appPage } from './shell.js';
+import { appPage, appAsset } from './shell.js';
+import home from './home.js';
 import { esc } from '../html.js';
 import media, { intake as mediaIntake } from './media.js';
 import books, { intake as booksIntake } from './books.js';
@@ -29,6 +31,7 @@ import rank from './rank.js';
 import { handleShared } from './shared.js';
 
 export const PAGES = {
+  '/': home,
   '/media': media, '/media/intake': mediaIntake, '/media/import': mediaImport,
   '/books': books, '/books/intake': booksIntake, '/books/import': booksImport,
   '/kitchen': kitchen,
@@ -57,11 +60,14 @@ export async function handleApp(request, env) {
   const url = new URL(request.url);
   const shared = url.pathname.startsWith('/s/') ? url.pathname.slice(3) : null;
   if (shared !== null) return handleShared(request, env, url, shared);
+  const asset = request.method === 'GET' && appAsset(url.pathname);
+  if (asset) return asset;
   const page = PAGES[url.pathname];
   if (!page) return null;
   if (!env.OWNER_PASSPHRASE) return setupNeeded();
   const signedIn = await checkSession(env.OWNER_PASSPHRASE, readCookie(request, SESSION_COOKIE));
-  if (!signedIn) return loginPage(undefined, url.pathname);
+  // Signed out, / is the plain "hub is running" page (setup.js), which says nothing about the owner.
+  if (!signedIn) return url.pathname === '/' ? null : loginPage(undefined, url.pathname);
 
   const ctx = await toolContext(env, 'web');
   if (request.method === 'GET') return render(page, ctx, url);

@@ -69,7 +69,7 @@ function parseRemind(v) {
   return out;
 }
 
-const remindText = (days) => days.map((d) => (d === 0 ? 'on the day' : d % 7 === 0 ? `${d / 7} week${d === 7 ? '' : 's'} before` : `${d} day${d === 1 ? '' : 's'} before`)).join(', ');
+export const remindText = (days) => days.map((d) => (d === 0 ? 'on the day' : d % 7 === 0 ? `${d / 7} week${d === 7 ? '' : 's'} before` : `${d} day${d === 1 ? '' : 's'} before`)).join(', ');
 
 function whenText(days) {
   if (days === 0) return 'today';

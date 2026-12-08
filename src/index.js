@@ -1,6 +1,6 @@
 // Worker entry.
 //
-//   /                Plain "hub is running" page.
+//   /                Plain "hub is running" page; signed in, the owner's Today page (src/app/home.js).
 //   /setup           Owner settings: connect Claude, time zone, API keys (src/setup.js).
 //   /media /books /kitchen  The owner's pages for adding and browsing by hand (src/app/).
 //   /s/<token>       What the owner shared through a link (a grant): src/app/shared.js.
@@ -25,6 +25,7 @@ import { TOOLS, serverInstructions } from './registry.js';
 import { esc, page } from './html.js';
 import { handleSetup } from './setup.js';
 import { handleApp, PAGES } from './app/index.js';
+import { APP_ASSETS } from './app/shell.js';
 import { VERSION } from './version.js';
 
 const SCOPE = 'hub';
@@ -217,7 +218,7 @@ export default {
     // OAuth needs https. Plain-http local dev serves the API, health and setup pages only.
     if (url.protocol !== 'https:') {
       const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-      if (url.pathname.startsWith('/api/') || url.pathname === '/health' || (local && (['/', '/setup'].includes(url.pathname) || url.pathname in PAGES || url.pathname.startsWith('/s/')))) {
+      if (url.pathname.startsWith('/api/') || url.pathname === '/health' || (local && (['/', '/setup'].includes(url.pathname) || url.pathname in PAGES || APP_ASSETS.includes(url.pathname) || url.pathname.startsWith('/s/')))) {
         return defaultHandler.fetch(request, env);
       }
       return json({ error: 'OAuth needs https; use an API key locally' }, 401);
