@@ -161,6 +161,16 @@ test('hub_people: list, one person, edits and merging', async () => {
   await assert.rejects(call(ctx, 'hub_people', { name: 'Jordan', rename: 'sam' }), /Sam already exists: use merge_into/);
   await assert.rejects(call(ctx, 'hub_people', { relation: 'friend' }), /Pass name/);
 
+  // Someone not logged with yet, added with what's known about them; never a second Sam.
+  const cece = await call(ctx, 'hub_people', { name: 'Cece', add: true, relation: 'friend', notes: "Bryan Cuevas's wife" });
+  assert.equal(cece.added, true);
+  assert.deepEqual([cece.person.name, cece.person.relation, cece.person.notes], ['Cece', 'friend', "Bryan Cuevas's wife"]);
+  assert.equal((await call(ctx, 'hub_people', { name: 'cece' })).person.notes, "Bryan Cuevas's wife");
+  assert.deepEqual((await call(ctx, 'hub_people', { name: 'Maya Lopez', add: true })).person.name, 'Maya Lopez');
+  await assert.rejects(call(ctx, 'hub_people', { name: 'sam', add: true }), /already Sam: leave out add/);
+  await assert.rejects(call(ctx, 'hub_people', { name: 'Cece', add: true, rename: 'C' }), /add makes a new person/);
+  for (const n of ['Cece', 'Maya Lopez']) await call(ctx, 'hub_people', { name: n, merge_into: 'Jordan' }); // tidy up for the counts below
+
   const renamed = await call(ctx, 'hub_people', { name: 'Sam', rename: 'Sam Lee' });
   assert.deepEqual(renamed.person.aliases, ['Sammie', 'Sam']);
   assert.equal((await call(ctx, 'hub_people', { name: 'sammie' })).person.name, 'Sam Lee');

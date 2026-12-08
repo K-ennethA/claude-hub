@@ -9,7 +9,7 @@
 // Everything is read by date window and limit: one query for the records of the page, one per
 // daily or dated type, one for live names per domain and one for the people of the listed records.
 import { defineTool, ToolError } from '../../core/tools.js';
-import { PEOPLE, RELATIONS, findPerson, loadPeople, matchPerson, personKey, peopleBackfill, splitNames, isPersonName } from '../../core/people.js';
+import { PEOPLE, RELATIONS, findPerson, loadPeople, matchPerson, personKey, peopleBackfill, splitNames, isPersonName, resolvePeople } from '../../core/people.js';
 import { LISTS } from '../../core/lists.js';
 import { parseDay, addDays } from '../media/util.js';
 import { clean, dayOf, timelineEntries, entryKey, itemEntries, fieldsOf, linesFor, byDay, sortLines, requireTrip, suggestKinds, tripRange } from './lines.js';
@@ -177,9 +177,11 @@ const people = defineTool({
     'things. Without name: everyone, most recently seen first, with how often (with = times together, recommended = suggestions). ' +
     'With name: that person, totals by kind, the latest things done together (dates and ratings: use for "what does Sam like?") and ' +
     'what they recommended. Also edits a person: rename, relation, notes, aliases, or merge_into another person when one was ' +
-    'logged under two names (moves everything over). Logging tools add people by themselves (their `with` argument).',
+    'logged under two names (moves everything over). Logging tools add people by themselves (their `with` argument); add: true adds ' +
+    'someone not logged with yet, with relation and notes ("Sam\'s wife is Cece": add Cece).',
   input: {
     name: { type: 'string', description: 'A person (name, alias or id). Omit to list everyone.' },
+    add: { type: 'boolean', description: 'Add name as a new person (with relation, notes, aliases). Fails if they already exist.' },
     rename: { type: 'string', description: 'New name; the old one is kept as an alias.' },
     relation: { type: 'string', enum: RELATIONS },
     notes: { type: 'string', description: 'Replaces notes ("" clears), e.g. "vegetarian, loves horror".' },
@@ -189,6 +191,7 @@ const people = defineTool({
   },
   handler: async (args, ctx) => {
     const edits = ['rename', 'relation', 'notes', 'aliases', 'merge_into'].filter((k) => args[k] !== undefined);
+    if (args.add) return addPerson(ctx, args, edits);
     if (!args.name) {
       if (edits.length) throw new ToolError('Pass name: the person to change.');
       return listPeople(ctx, args.limit ?? 20);
@@ -220,6 +223,22 @@ async function listPeople(ctx, limit) {
     more: all.length > limit ? `showing ${limit} of ${all.length}; pass limit for more` : undefined,
     note: all.length ? undefined : 'No people yet: they are added when logging with `with` (who was there) or `recommended_by`.',
   });
+}
+
+/**
+ * A person the owner hasn't logged anything with yet, with what's known about them. Never a second
+ * record for someone the hub knows (by name, alias or the only one with that first name).
+ */
+async function addPerson(ctx, args, edits) {
+  if (!args.name) throw new ToolError('Pass name: the person to add.');
+  if (args.rename !== undefined || args.merge_into !== undefined) throw new ToolError('add makes a new person: pass name, and relation, notes or aliases.');
+  const r = await resolvePeople(ctx.store, args.name);
+  if (!r.people.length) throw new ToolError(`"${args.name}" doesn't look like a person's name.`);
+  if (r.people.length > 1) throw new ToolError('Add one person at a time.');
+  if (!r.created.length) throw new ToolError(`"${args.name}" is already ${r.people[0].name}: leave out add to change them, or give a full name for someone else.`);
+  await ctx.store.put(PEOPLE, r.put[0]);
+  const out = edits.length ? await editPerson(ctx, { ...args, name: r.put[0].id }) : { person: personView(r.put[0]) };
+  return { ...out, added: true };
 }
 
 async function requirePerson(ctx, name) {
