@@ -439,12 +439,15 @@ export class Store {
    * Text search, first pass: records containing any word of `text` (ignoring case and accents,
    * plurals trimmed), newest first, up to `limit` (default 200). Rank them in code with search().
    * `every: true` keeps only records containing every word (a name looked up exactly).
+   * `text` as an array: records containing every word of any one of them (several names, one query).
    */
   async find(domain, { text, limit = 200, every = false, ...q } = {}) {
-    const words = searchWords(text);
+    const groups = Array.isArray(text) ? text.map(searchWords).filter((g) => g.length) : [searchWords(text)];
+    const words = groups.flat();
     if (!words.length) return this.list(domain, { ...q, limit });
     const base = this.#query(domain, q);
-    base.where.push(`(${words.map(() => 'instr(lower(data), ?) > 0').join(every ? ' AND ' : ' OR ')})`);
+    const all = Array.isArray(text) || every;
+    base.where.push(`(${groups.map((g) => `(${g.map(() => 'instr(lower(data), ?) > 0').join(all ? ' AND ' : ' OR ')})`).join(' OR ')})`);
     base.args.push(...words);
     const { results } = await this.db
       .prepare(`SELECT ${selectSql(q.fields)} FROM records WHERE ${base.where.join(' AND ')} ORDER BY ${orderSql(q.order)} LIMIT ?`)

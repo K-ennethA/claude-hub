@@ -2,9 +2,10 @@
 //
 // Records (domain 'fitness'):
 //   meal     { date, time?, meal, items: [{name, quantity?, calories, protein_g?, carbs_g?, fat_g?, fiber_g?, sugar_g?, sat_fat_g?, sodium_mg?,
-//              estimated?, grams?, food?, amount?, unit?, src?}], foods: [food ids], totals, estimated?, notes? }
+//              estimated?, grams?, food?, amount?, unit?, src?, matched?}], foods: [food ids], totals, estimated?, notes? }
 //            Each item's `food` is a food record (domain food, src/domains/food/memory.js) and `amount` its
 //            amount in that food's `unit`; nutrition the owner did not give comes from that memory.
+//            `matched`: the name of the owner's food it was taken for ("bagel" as their Sara Lee bagel).
 //   workout  { date, time?, kind, duration_min?, exercises: [...], distance?, distance_unit?, calories_burned?, effort?, muscle_groups?, notes?, routine?,
 //              derived at save time: exercise_keys, groups, group_sets, volume_kg?, distance_km? }
 //            An exercise: { name, sets?, reps? (number or per set), weight? (heaviest working), unit?, rpe?, superset?, distance?, duration_min?,
@@ -1877,7 +1878,9 @@ function fixItem(items, fix) {
   const { name, index, ...rest } = fix;
   const [given] = normalizeItems([{ name: items[i].name, ...rest }]);
   const cur = items[i];
-  const next = { name: cur.name, ...(cur.food ? { food: cur.food } : {}), quantity: given.quantity ?? cur.quantity };
+  // An item matched to a similar food (`matched`) that gets its own numbers is its own food after all.
+  const own = given.calories !== undefined && cur.matched;
+  const next = { name: cur.name, ...(cur.food && !own ? { food: cur.food, ...(cur.matched ? { matched: cur.matched } : {}) } : {}), quantity: given.quantity ?? cur.quantity };
   if (next.quantity === undefined) delete next.quantity;
   if (given.grams) next.grams = given.grams;
   if (given.calories !== undefined) {

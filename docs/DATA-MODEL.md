@@ -470,6 +470,19 @@ Each phase is shippable on its own and leaves every hub working.
   between them and pieces when a weight per unit is known; otherwise the hub asks for numbers.
   A portion outside the usual range (after 3 logs) is flagged. The answer's message says what
   came from history, what from USDA, and what looks unusual.
+- A name the owner hasn't logged with numbers finds their own food named with the same words and
+  more, when the main word agrees ("bagel" and "toasted bagel" are their "Sara Lee toaster-size
+  bagel"; "milk" is their "2% milk", not their "smoothie with milk"). It comes before USDA's
+  values and Claude's estimate, and the item keeps `matched` (that food's name). Two candidates
+  with different numbers are never guessed between: the answer asks which. A name's own history
+  wins over a similar food; when that history is only estimates and two or more of the owner's
+  foods with their own numbers differ, the answer still asks which, so a plain "bagel" logged
+  once from a guess doesn't quietly stand for every bagel after. A matched item that gets the owner's numbers in `fitness_update_entry`
+  becomes its own food, so the wrong food's facts are never overwritten. Whole words only, and
+  no typo matching: Claude spells the names. One more query (`Store.find` with several names),
+  only when an item isn't already known by its own numbers. No search index: FTS5 virtual tables
+  would stop `wrangler d1 export` (backups) from working, and an outside search service would
+  put the owner's data somewhere else.
 - `place` (with `new_place`, `rating`, item `rating`, `with`) logs the visit through
   `food_log_visit`, and `recipe` (`new_recipe`) the cook through `food_log_cooked`, in the same
   batch as the meal, linked `same_event`. `Store.stage()` collects the writes of several handlers

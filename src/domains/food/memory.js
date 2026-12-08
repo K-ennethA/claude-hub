@@ -287,7 +287,7 @@ export function mealPortions(meal, foods) {
  * `recipe`: the nutrition worked out from a recipe's ingredients (recipe-nutrition.js) when
  * `recipeId` names one, read in the same query as the foods.
  */
-export async function loadMemory(store, wanted, { recipeId } = {}) {
+export async function loadMemory(store, wanted, { recipeId, near = false } = {}) {
   const ids = [...new Set([...wanted.map((w) => w.id), ...(recipeId ? [recipeId] : [])])];
   const found = await store.getMany(FOOD, ids);
   const recipe = recipeId ? found.find((f) => f.id === recipeId && f.type === 'recipe')?.nutrition ?? null : null;
@@ -302,8 +302,73 @@ export async function loadMemory(store, wanted, { recipeId } = {}) {
       for (const k of f.keys || []) if (!byKey.has(k)) byKey.set(k, f);
     }
   }
+  // Names the owner hasn't given numbers for: their other foods named with the same words and
+  // more ("bagel" -> "Sara Lee toaster-size bagel"), one query for all of them; fillMeal() decides.
+  const similar = new Map();
+  if (near) {
+    const loose = [...new Set(wanted.filter((w) => w.key && w.id === foodIdOf(w.key) && !byKey.get(w.key)?.per_unit).map((w) => w.key))];
+    const texts = loose.map((k) => looseWords(k).join(' ')).filter(Boolean);
+    const found = texts.length ? await store.find(FOOD, { type: 'food', text: texts, limit: 50 }) : [];
+    for (const key of loose) {
+      const list = similarFoods(key, found);
+      if (!list.length) continue;
+      similar.set(key, list);
+      for (const f of list) if (!foods.has(f.id)) foods.set(f.id, f);
+    }
+  }
   const stats = await store.foodStats([...foods.keys()]);
-  return { foods, byKey, stats, recipe };
+  return { foods, byKey, stats, recipe, similar };
+}
+
+// Ways of serving that don't change the food: a toasted bagel is the bagel.
+const SERVED = new Set(['toasted', 'warmed', 'reheated', 'microwaved', 'heated']);
+const looseWords = (key) => key.split('-').filter((w) => !SERVED.has(w));
+
+/**
+ * The owner's foods whose name has every word of `key` and more: "bagel" finds "Sara Lee
+ * toaster-size bagel" and "toasted bagel" finds it too, but "everything bagel" doesn't. Whole words
+ * only (no typos: Claude spells the names), never a restaurant's dish, never the food itself.
+ */
+export function similarFoods(key, foods) {
+  const want = looseWords(key);
+  if (!want.length) return [];
+  return foods.filter((f) => {
+    if (f.type !== 'food' || f.kind === 'restaurant' || !f.keys?.length || f.key === key) return false;
+    const have = new Set(f.key.split('-'));
+    return want.every((w) => have.has(w));
+  });
+}
+
+/**
+ * What a food is, as opposed to what it's like: the last word of its name before any "with", comma
+ * or bracket ("Sara Lee toaster-size bagel" -> bagel, "protein smoothie with milk" -> smoothie).
+ */
+export function headWord(name) {
+  const words = foodWords(fold(name).split(/[(,;]|\bwith\b|\bw\//)[0]);
+  return words.length ? words[words.length - 1] : foodWords(name).at(-1);
+}
+
+/**
+ * The one food of the owner's that a name means, among similarFoods() that are the same thing
+ * (headWord: "milk" is their 2% milk, not their smoothie with milk): the only one that knows its
+ * numbers (owner's or from history), or the most eaten when they all agree within 5% per unit.
+ * Otherwise null, and `unsure` gets the names so the answer can ask which.
+ * `askOnly`: the name has history of its own (estimates only, never the owner's numbers), which is
+ * used; this only asks which, when two or more of the owner's own foods with their numbers differ,
+ * so a plain "bagel" logged once from a guess doesn't quietly stand for every bagel after.
+ */
+function closest(mem, key, name, unsure, { askOnly = false } = {}) {
+  const head = headWord(name);
+  const known = (mem.similar?.get(key) || [])
+    .filter((f) => headWord(f.name) === head)
+    .map((f) => ({ f, k: knowledge(f, mem.stats.get(f.id), null), times: mem.stats.get(f.id)?.times || 0 }))
+    .filter((c) => c.k && (!askOnly || c.k.source !== 'log'));
+  if (!known.length || (askOnly && known.length < 2)) return null;
+  const [first] = known;
+  const agree = known.every((c) => c.k.unit === first.k.unit && Math.abs(c.k.per_unit.calories - first.k.per_unit.calories) <= 0.05 * Math.max(1, first.k.per_unit.calories));
+  if (!askOnly && (known.length === 1 || agree)) return known.sort((a, b) => b.times - a.times)[0].f;
+  if (!agree) unsure.push(`${name}: your ` + known.slice(0, 3).map((c) => `${c.f.name} (${Math.round(c.k.per_unit.calories)} kcal per ${c.k.unit})`).join(' or '));
+  return null;
 }
 
 /** What memory knows about one food: per-unit nutrition, its unit and where it came from. */
@@ -370,7 +435,7 @@ const unitLabel = (u) => (u === 'piece' ? 'pieces' : u);
  * memory can't supply them. Returns { items, foods (records to save), stats (rows), notes }.
  */
 export function fillMeal(mem, plan, { date, mealId, placeId, recipe, previous, keep = false } = {}) {
-  const notes = { reused: [], usda: [], unusual: [], recipe: [] };
+  const notes = { reused: [], usda: [], unusual: [], recipe: [], unsure: [] };
   const changed = new Map();
   const rn = mem.recipe;
   const fromRecipe = rn?.per_serving && !rn.servings_unknown ? { per_unit: rn.per_serving, unit: 'piece', source: 'recipe' } : null;
@@ -379,13 +444,24 @@ export function fillMeal(mem, plan, { date, mealId, placeId, recipe, previous, k
     const name = it.name;
     let food = mem.foods.get(p.id) ?? (p.dish ? null : mem.byKey.get(p.key)) ?? null;
     const generic = p.dish ? (mem.foods.get(foodIdOf(p.key)) ?? mem.byKey.get(p.key) ?? null) : null;
-    const st = food ? mem.stats.get(food.id) : null;
+    let st = food ? mem.stats.get(food.id) : null;
     const q = parseQuantity(it.quantity);
     const given = it.calories !== undefined;
     const fact = given && !it.estimated;
     let k = null;
+    let like = null;
     if (!keep && !kept && !fact) {
-      const own = knowledge(food, st, p.dish ? null : p.key);
+      let own = knowledge(food, st, p.dish ? null : p.key);
+      // Not known by this name: the owner's own food with these words and more, before USDA's or Claude's guess.
+      if ((!own || own.source === 'usda') && !p.dish && !p.isRecipe && !p.it.food) {
+        const near = closest(mem, p.key, name, notes.unsure);
+        if (near) {
+          food = near;
+          st = mem.stats.get(near.id);
+          own = knowledge(near, st, null);
+          like = near.name;
+        }
+      } else if (own?.source === 'log' && !p.dish && !p.isRecipe && !p.it.food) closest(mem, p.key, name, notes.unsure, { askOnly: true });
       k = own && (!given || own.source !== 'usda') ? own : null;
       if (!k && !given && p.dish) k = knowledge(generic, generic && mem.stats.get(generic.id), p.key);
       if (p.isRecipe && fromRecipe && !given && (!own || own.source === 'usda')) k = fromRecipe;
@@ -418,12 +494,16 @@ export function fillMeal(mem, plan, { date, mealId, placeId, recipe, previous, k
         if (assumed && !it.quantity) it.quantity = fmtAmount(amount, k.unit);
         if (k.source === 'recipe') notes.recipe.push(`${name} (${r4(amount)} serving${amount === 1 ? '' : 's'})`);
         else {
-          const label = assumed ? `${name} (${fmtAmount(amount, k.unit)}${k.source === 'usda' ? '' : ', usual'})` : name;
+          const said = like ? `${name} as your ${like}` : name;
+          const label = assumed ? `${said} (${fmtAmount(amount, k.unit)}${k.source === 'usda' ? '' : ', usual'})` : said;
           (k.source === 'usda' ? notes.usda : notes.reused).push(label);
         }
       }
     } else if (!given) {
-      throw new ToolError(`calories missing for "${name}" and the hub has nothing on it yet: estimate calories (and macros) and set estimated: true`);
+      const which = notes.unsure.find((u) => u.startsWith(`${name}: `));
+      throw new ToolError(which
+        ? `calories missing for "${name}", which could be ${which.slice(name.length + 2)}: log it by that food's name to reuse its numbers, or estimate calories (estimated: true)`
+        : `calories missing for "${name}" and the hub has nothing on it yet: estimate calories (and macros) and set estimated: true`);
     }
     if (!k) {
       amount = amountIn(q, { unit, perUnit: food?.grams_per_unit, name, typical, grams: it.grams });
@@ -459,6 +539,7 @@ export function fillMeal(mem, plan, { date, mealId, placeId, recipe, previous, k
       changed.set(next.id, next);
     }
     it.food = next.id;
+    if (like) it.matched = like;
     return it;
   });
 
@@ -483,10 +564,10 @@ export function fillMeal(mem, plan, { date, mealId, placeId, recipe, previous, k
   return { items, foods: [...changed.values()], stats, notes };
 }
 
-/** loadMemory() and fillMeal() for one meal: at most three queries. */
+/** loadMemory() and fillMeal() for one meal: at most four queries. */
 export async function remember(store, items, opts = {}) {
   const plan = planItems(items, opts);
-  const mem = await loadMemory(store, wantedFor(plan, opts.previous), { recipeId: opts.recipe?.id });
+  const mem = await loadMemory(store, wantedFor(plan, opts.previous), { recipeId: opts.recipe?.id, near: true });
   return fillMeal(mem, plan, opts);
 }
 
@@ -531,6 +612,7 @@ export function memoryMessage(notes) {
   if (notes.usda.length) parts.push(`USDA values: ${notes.usda.join(', ')}.`);
   if (notes.recipe?.length) parts.push(`From the recipe's ingredients (estimated): ${notes.recipe.join(', ')}.`);
   if (notes.unusual.length) parts.push(`Check: ${notes.unusual.join('; ')}.`);
+  if (notes.unsure?.length) parts.push(`Which one? ${notes.unsure.join('; ')}: name it to reuse its numbers.`);
   return parts.join(' ');
 }
 
