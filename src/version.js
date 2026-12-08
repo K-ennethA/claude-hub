@@ -1,5 +1,5 @@
 // This hub's version and the public repository its updates come from.
 // Must match package.json ("version" and "claudeHub.upstream"); a test checks it, and
 // `npm run release` updates both.
-export const VERSION = '0.8.2';
+export const VERSION = '0.8.3';
 export const UPSTREAM = 'K-ennethA/claude-hub';
