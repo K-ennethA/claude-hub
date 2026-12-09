@@ -70,7 +70,7 @@ test('today across the hub, and one tap logs the next episode', async () => {
   await run('food_save_recipe', { name: 'Chicken tacos', time_min: 25, ingredients: ['1 lb chicken', 'tortillas'] });
   await run('kitchen_plan_meals', { add: [{ date: today, meal: 'dinner', recipe: 'Chicken tacos' }] });
   await run('kitchen_groceries', { add: ['limes', 'cilantro'] });
-  await run('hub_lists', { name: "Bryan's wedding", kind: 'occasion', date: addDays(today, 13), remind: [7, 1] });
+  await run('hub_lists', { name: "Sam's wedding", kind: 'occasion', date: addDays(today, 13), remind: [7, 1] });
   await run('hub_lists', { name: 'Far away trip', kind: 'trip', date: addDays(today, 200) });
 
   const html = await page(e, cookie);
@@ -85,7 +85,7 @@ test('today across the hub, and one tap logs the next episode', async () => {
   assert.match(html, /Watched S1E4/);
   assert.match(html, /Piranesi/);
   assert.match(html, /style="width:25%"/);
-  assert.match(html, /Bryan&#39;s wedding/);
+  assert.match(html, /Sam&#39;s wedding/);
   assert.match(html, /In 13 days/);
   assert.match(html, /reminder 1 week before, 1 day before/);
   assert.doesNotMatch(html, /Far away trip/, 'only the next 60 days');

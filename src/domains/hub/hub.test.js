@@ -162,14 +162,14 @@ test('hub_people: list, one person, edits and merging', async () => {
   await assert.rejects(call(ctx, 'hub_people', { relation: 'friend' }), /Pass name/);
 
   // Someone not logged with yet, added with what's known about them; never a second Sam.
-  const cece = await call(ctx, 'hub_people', { name: 'Cece', add: true, relation: 'friend', notes: "Bryan Cuevas's wife" });
-  assert.equal(cece.added, true);
-  assert.deepEqual([cece.person.name, cece.person.relation, cece.person.notes], ['Cece', 'friend', "Bryan Cuevas's wife"]);
-  assert.equal((await call(ctx, 'hub_people', { name: 'cece' })).person.notes, "Bryan Cuevas's wife");
-  assert.deepEqual((await call(ctx, 'hub_people', { name: 'Maya Lopez', add: true })).person.name, 'Maya Lopez');
+  const robin = await call(ctx, 'hub_people', { name: 'Robin', add: true, relation: 'friend', notes: "Alex Rivera's wife" });
+  assert.equal(robin.added, true);
+  assert.deepEqual([robin.person.name, robin.person.relation, robin.person.notes], ['Robin', 'friend', "Alex Rivera's wife"]);
+  assert.equal((await call(ctx, 'hub_people', { name: 'robin' })).person.notes, "Alex Rivera's wife");
+  assert.deepEqual((await call(ctx, 'hub_people', { name: 'Taylor Lopez', add: true })).person.name, 'Taylor Lopez');
   await assert.rejects(call(ctx, 'hub_people', { name: 'sam', add: true }), /already Sam: leave out add/);
-  await assert.rejects(call(ctx, 'hub_people', { name: 'Cece', add: true, rename: 'C' }), /add makes a new person/);
-  for (const n of ['Cece', 'Maya Lopez']) await call(ctx, 'hub_people', { name: n, merge_into: 'Jordan' }); // tidy up for the counts below
+  await assert.rejects(call(ctx, 'hub_people', { name: 'Robin', add: true, rename: 'C' }), /add makes a new person/);
+  for (const n of ['Robin', 'Taylor Lopez']) await call(ctx, 'hub_people', { name: n, merge_into: 'Jordan' }); // tidy up for the counts below
 
   const renamed = await call(ctx, 'hub_people', { name: 'Sam', rename: 'Sam Lee' });
   assert.deepEqual(renamed.person.aliases, ['Sammie', 'Sam']);
@@ -188,7 +188,7 @@ test('hub_people: list, one person, edits and merging', async () => {
 
 test('hub_lists reminders: days before an occasion, due once each, again after a new date', async () => {
   const ctx = testContext(); // 2026-12-01 in Los Angeles
-  const w = await call(ctx, 'hub_lists', { name: "Bryan's wedding", date: '2026-12-20', place: 'Long Beach', remind: [14, 1] });
+  const w = await call(ctx, 'hub_lists', { name: "Sam's wedding", date: '2026-12-20', place: 'Long Beach', remind: [14, 1] });
   assert.deepEqual([w.occasion.kind, w.occasion.remind], ['occasion', '2 weeks before, 1 day before']);
   // "Remind me to renew my passport on Dec 3": an occasion reminding on the day.
   const pass = await call(ctx, 'hub_lists', { name: 'Renew passport', date: '2026-12-03', remind: '0' });
@@ -211,17 +211,17 @@ test('hub_lists reminders: days before an occasion, due once each, again after a
   ctx.setNow('2026-12-08T17:00:00Z');
   const d2 = await call(ctx, 'hub_lists', { due: true });
   assert.deepEqual(d2.due.length, 1);
-  assert.match(d2.due[0], /^Bryan's wedding in 12 days \(.*2026-12-20, Long Beach\)/);
+  assert.match(d2.due[0], /^Sam's wedding in 12 days \(.*2026-12-20, Long Beach\)/);
   ctx.setNow('2026-12-19T17:00:00Z');
   assert.match((await call(ctx, 'hub_lists', { due: true })).due[0], /wedding tomorrow/);
   assert.deepEqual((await call(ctx, 'hub_lists', { due: true })).due, undefined);
 
   // A new date reminds again; [] stops reminding; the overview says what reminds.
-  await call(ctx, 'hub_lists', { name: "Bryan's wedding", date: '2027-01-10' });
+  await call(ctx, 'hub_lists', { name: "Sam's wedding", date: '2027-01-10' });
   assert.match(JSON.stringify(await call(ctx, 'hub_lists', {})), /remind 2 weeks before, 1 day before/);
   ctx.setNow('2026-12-28T17:00:00Z');
   assert.match((await call(ctx, 'hub_lists', { due: true })).due[0], /wedding in 13 days/);
-  await call(ctx, 'hub_lists', { name: "Bryan's wedding", remind: [] });
+  await call(ctx, 'hub_lists', { name: "Sam's wedding", remind: [] });
   ctx.setNow('2027-01-09T17:00:00Z');
   assert.deepEqual((await call(ctx, 'hub_lists', { due: true })).due, undefined);
   await assert.rejects(call(ctx, 'hub_lists', { due: true, name: 'x' }), /call of its own/);

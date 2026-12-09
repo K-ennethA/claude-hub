@@ -22,7 +22,7 @@ const AHEAD_DAYS = 60;
  * three. Add a line here with each release that adds something the owner would use.
  */
 export const WHATS_NEW = [
-  ['0.8.4', 'Reminders on trips and occasions', 'remind me two weeks before Bryan\'s wedding on Dec 20', 'They show under Coming up here, and the daily hub-reminders task sends them.'],
+  ['0.8.4', 'Reminders on trips and occasions', 'remind me two weeks before Sam\'s wedding on Dec 20', 'They show under Coming up here, and the daily hub-reminders task sends them.'],
   ['0.8.3', 'Add people before you log with them', 'add my sister Ana, she\'s vegetarian', 'Then "had dinner with Ana" links to her.'],
   ['0.8.2', 'Your own foods, from shorter names', 'had a bagel', 'Uses the numbers of the bagel you usually log, not a generic estimate.'],
 ];

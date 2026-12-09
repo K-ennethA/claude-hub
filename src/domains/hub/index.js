@@ -178,7 +178,7 @@ const people = defineTool({
     'With name: that person, totals by kind, the latest things done together (dates and ratings: use for "what does Sam like?") and ' +
     'what they recommended. Also edits a person: rename, relation, notes, aliases, or merge_into another person when one was ' +
     'logged under two names (moves everything over). Logging tools add people by themselves (their `with` argument); add: true adds ' +
-    'someone not logged with yet, with relation and notes ("Sam\'s wife is Cece": add Cece).',
+    'someone not logged with yet, with relation and notes ("Sam\'s wife is Robin": add Robin).',
   input: {
     name: { type: 'string', description: 'A person (name, alias or id). Omit to list everyone.' },
     add: { type: 'boolean', description: 'Add name as a new person (with relation, notes, aliases). Fails if they already exist.' },
