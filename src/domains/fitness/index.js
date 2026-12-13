@@ -18,7 +18,11 @@
 //              weekly_rate? (weight change per week wanted, negative to lose), by_weekday?: { sat: { calories: 2600 }, ... },
 //              fasting_hours? (a daily fasting target: 16 is 16:8) }
 //   pr       id 'pr_<exercise key>_<metric>': the best so far, derived from workouts
-//            { date, key, metric: weight|e1rm|reps|distance, exercise, value, unit, cmp (kg/km/reps), workout_id, previous?, previous_date? }
+//            { date, key, metric: weight|e1rm|reps|distance|pace|speed|time_<race>, exercise, value, unit,
+//              cmp (kg/km/reps; km/h for pace, speed and race times, so higher is better), workout_id, previous?, previous_date? }
+//            pace ("9:02" per "/mi") and speed (rides, mph) come from distance + duration_min; time_1mi, time_5k,
+//            time_10k, time_half and time_marathon from runs within 2.5% of that distance (lib.js RACES).
+//            A workout's pace is not stored: answers work it out from distance and duration_min.
 // `date` is the owner's local day (YYYY-MM-DD); `time` is local HH:MM.
 // A workout done with someone is linked `with` them (src/core/people.js); the record has no names.
 // A meal logged with a place or recipe is linked `same_event` to the visit or cook it also logged.
@@ -38,6 +42,7 @@ import {
   localParts, addDays, daysBetween, weekdayMon0, parseDay, resolveWhen, MEALS, mealName, mealFromTime, KINDS, CARDIO_KINDS,
   workoutKind, singularWords, exerciseKey, muscleGroupsFor, normalizeExercise, exerciseVolume, exerciseSummary,
   bestSet, groupSets, emaTrend, weekdayList, weekdayOf, WEEKDAYS, SET_TYPES, setsLine,
+  knownKind, clock as raceClock, paceText, paceOf, paceSeconds, MIN_PACE_KM, RACES, raceFor, MAX_DISTANCE, checkDistance,
 } from './lib.js';
 import { remember, forget, undoneMeals, foodsOf, memoryMessage, foodMemoryBackfill, foodKey, perUnitOf, scale, amountIn, parseQuantity } from '../food/memory.js';
 import { logVisit, logCooked, visitHighlight } from '../food/index.js';
@@ -146,12 +151,16 @@ function compactWorkout(r, { full = false } = {}) {
   if (r.time) out.time = r.time;
   out.kind = r.kind;
   for (const k of ['duration_min', 'distance', 'distance_unit', 'calories_burned', 'effort']) if (r[k] !== undefined) out[k] = r[k];
+  const pace = workoutPace(r);
+  if (pace) out.pace = pace;
   if (full) {
-    // Each lift with its estimated 1RM (best working set, Epley); sets listed one by one as a line.
+    // Each lift with its estimated 1RM (best working set, Epley); sets listed one by one as a line;
+    // distance work with its pace.
     if (r.exercises?.length) out.exercises = r.exercises.map((e) => {
       const b = bestSet(e);
       const row = e.sets_detail ? { name: e.name, ...(e.superset ? { superset: e.superset } : {}), sets: setsLine(e) } : { ...e };
-      return b ? { ...row, e1rm: b.e1rm } : row;
+      const p = paceOf(knownKind(e.name) || r.kind, e.distance, e.distance_unit, e.duration_min);
+      return { ...row, ...(b ? { e1rm: b.e1rm } : {}), ...(p ? { pace: p.text } : {}) };
     });
     if (r.muscle_groups?.length) out.muscle_groups = r.muscle_groups;
   } else if (r.exercises?.length) out.summary = r.exercises.map(exerciseSummary).join('; ');
@@ -324,10 +333,11 @@ function buildWorkout(input, ctx, existing, prefs) {
     if (!Array.isArray(ex)) throw new ToolError('exercises must be a list');
     rec.exercises = ex.map((e, i) => normalizeExercise(e, i, prefs));
   }
-  const d = distanceQty(pick('distance'), 'distance', { min: 0, max: 1000 });
+  const d = distanceQty(pick('distance'), 'distance', { min: 0, max: MAX_DISTANCE });
   if (d.value !== undefined) {
     rec.distance = d.value;
     rec.distance_unit = distanceUnit(input.distance_unit) || d.unit || existing?.distance_unit || prefs.distanceUnit;
+    checkDistance(rec.distance, rec.distance_unit, 'distance');
   }
   const cal = num(pick('calories_burned'), 'calories_burned', { min: 0, max: 10000 });
   if (cal !== undefined) rec.calories_burned = Math.round(cal);
@@ -436,13 +446,43 @@ function buildMeasurement(input, ctx, existing, prefs) {
 // ---------- personal records ----------
 
 /**
+ * Distance work in a workout, each with the kind its pace reads as and the minutes it took when
+ * known: its exercises with a distance, and the workout's own distance. The workout's minutes
+ * only count for its distance when it has no exercises (a lifting session's hour is not a pace).
+ */
+function distanceParts(w) {
+  const out = [];
+  for (const e of w.exercises || []) if (e.distance > 0) out.push({ name: e.name, kind: knownKind(e.name) || w.kind, distance: e.distance, unit: e.distance_unit, minutes: e.duration_min });
+  if (w.distance > 0) out.push({ name: w.kind, kind: w.kind, distance: w.distance, unit: w.distance_unit, minutes: w.exercises?.length ? undefined : w.duration_min });
+  return out;
+}
+
+/** "9:02 /mi" for a workout done over one distance in a known time, else undefined. */
+function workoutPace(w) {
+  const parts = distanceParts(w).filter((p) => p.minutes > 0);
+  return parts.length === 1 ? paceOf(parts[0].kind, parts[0].distance, parts[0].unit, parts[0].minutes)?.text : undefined;
+}
+
+/**
  * Comparable metrics in a workout: heaviest working weight, best estimated 1RM (Epley, from the
- * best working set of 12 reps or fewer), most reps (bodyweight), longest distance.
+ * best working set of 12 reps or fewer), most reps (bodyweight), longest distance; with a time,
+ * fastest pace (or speed, for rides) over at least MIN_PACE_KM, and for runs the fastest time
+ * at a race distance it matches.
  */
 function workoutMetrics(w) {
   const list = [...(w.exercises || [])];
   if (w.distance !== undefined) list.push({ name: w.kind, distance: w.distance, distance_unit: w.distance_unit });
   const out = [];
+  for (const d of distanceParts(w)) {
+    const p = paceOf(d.kind, d.distance, d.unit, d.minutes);
+    if (!p) continue;
+    const key = exerciseKey(d.name);
+    const km = toKm(d.distance, d.unit);
+    const cmp = round(p.kmh, 4);
+    if (km >= (MIN_PACE_KM[d.kind] ?? 1)) out.push({ key, name: d.name, metric: p.metric, value: p.value, unit: p.unit, cmp, kind: d.kind, dunit: d.unit });
+    const race = d.kind === 'run' && raceFor(km);
+    if (race) out.push({ key, name: d.name, metric: race.metric, value: raceClock((race.km / p.kmh) * 3600), unit: race.label, cmp });
+  }
   for (const e of list) {
     const key = exerciseKey(e.name);
     if (e.weight > 0) {
@@ -461,12 +501,23 @@ function workoutMetrics(w) {
 function convertMetric(m, cmpValue) {
   if (m.metric === 'weight' || m.metric === 'e1rm') return round(convertWeight(cmpValue, 'kg', m.unit), 1);
   if (m.metric === 'distance') return round(convertDistance(cmpValue, 'km', m.unit), 2);
+  if (m.metric === 'pace' || m.metric === 'speed') return paceText(m.kind, m.dunit, cmpValue).value;
+  const race = RACES.find((r) => r.metric === m.metric);
+  if (race) return raceClock((race.km / cmpValue) * 3600);
   return cmpValue;
+}
+
+/** A PR in words: "run 5K in 26:40 (was 27:12)", "run pace 8:45 /mi", "bench press est. 1RM 205 lb". */
+function prText(p) {
+  const was = p.previous !== undefined ? ` (was ${p.previous})` : '';
+  if (p.metric?.startsWith('time_')) return `${p.exercise} ${p.unit} in ${p.value}${was}`;
+  const label = { e1rm: ' est. 1RM', pace: ' pace', speed: ' speed' }[p.metric] || '';
+  return `${p.exercise}${label} ${p.value} ${p.unit}${was}`;
 }
 
 const prId = (key, metric) => `pr_${key}_${metric}`;
 // What reads of workouts for PRs need (id, date and created_at always come back).
-const PR_FIELDS = ['time', 'kind', 'exercises', 'distance', 'distance_unit'];
+const PR_FIELDS = ['time', 'kind', 'exercises', 'distance', 'distance_unit', 'duration_min'];
 
 /** The best value per exercise+metric within one workout, by pr id. */
 function topMetrics(w) {
@@ -502,7 +553,7 @@ function applyWorkout(state, w) {
 }
 
 /** A PR as answers show it. */
-const prRow = (p) => ({ date: p.date, exercise: p.exercise, metric: p.metric, value: p.value, unit: p.unit, previous: p.previous });
+const prRow = (p) => ({ date: p.date, exercise: p.exercise, metric: p.metric, value: p.value, unit: p.unit, previous: p.previous, text: prText(p) });
 
 /** PRs set (an earlier best beaten) between since and until, newest first, plus how many there are. */
 async function prsBetween(ctx, since, until, limit = 10) {
@@ -1090,7 +1141,7 @@ const logWorkout = defineTool({
   echo: ['entry', 'week'],
   description:
     'Log a workout ("log my workout: bench 3x8 at 185, squats 5x5 at 225", "ran 3 miles in 28 minutes"). ' +
-    'Put lifts in exercises (one per exercise, sets/reps/weight/unit; sets may list each set with its type and RPE); put a run/ride/swim distance in distance. ' +
+    'Put lifts in exercises (one per exercise, sets/reps/weight/unit; sets may list each set with its type and RPE); put a run/ride/swim distance in distance, with duration_min for its pace (a timed run is also checked against fastest pace and the mile, 5K, 10K, half and marathon times). ' +
     'routine: do a saved routine ("log push day"): its exercises are filled with what was last done for each (exercises given replace or add to them). save_routine: save this workout\'s exercises as a routine ("save this as push day"); with save_only, save it without logging a workout. ' +
     'Returns a message (new personal records vs all earlier workouts, workouts in the last 7 days vs the weekly goal, anything notable), new_prs and the entry id.',
   input: {
@@ -1146,10 +1197,12 @@ const logWorkout = defineTool({
     out.new_prs = prs;
     if (firsts.size) out.first_time = [...firsts];
     out.week = { workouts_last_7_days: week, ...(goals.workouts_per_week !== undefined ? { goal: goals.workouts_per_week } : {}) };
-    let msg = `Logged ${entry.kind}${routine ? ` (${routine.name})` : ''}${entry.duration_min ? ` (${entry.duration_min} min)` : ''}${people.names.length ? ` with ${people.names.join(', ')}` : ''}.`;
+    const pace = workoutPace(entry);
+    const facts = [entry.distance !== undefined ? `${entry.distance} ${entry.distance_unit}` : '', entry.duration_min ? `${entry.duration_min} min` : '', pace || ''].filter(Boolean);
+    let msg = `Logged ${entry.kind}${routine ? ` (${routine.name})` : ''}${facts.length ? ` (${facts.join(', ')})` : ''}${people.names.length ? ` with ${people.names.join(', ')}` : ''}.`;
     if (routine) msg += ' Sets and weights from the last time you did each exercise.';
     if (saved) msg += ` Saved as routine ${saved.name}.`;
-    if (prs.length) msg += ` New PR${prs.length > 1 ? 's' : ''}: ${prs.map((p) => `${p.exercise}${p.metric === 'e1rm' ? ' est. 1RM' : ''} ${p.value} ${p.unit} (was ${p.previous})`).join(', ')}.`;
+    if (prs.length) msg += ` New PR${prs.length > 1 ? 's' : ''}: ${prs.map(prText).join(', ')}.`;
     const goal = goals.workouts_per_week;
     msg += ` ${week} workout${week === 1 ? '' : 's'} in the last 7 days${goal !== undefined && week !== goal ? ` (goal ${goal})` : ''}.`;
     const met = goal !== undefined && week === goal ? `That meets your goal of ${goal} a week` : '';
@@ -1485,6 +1538,69 @@ const SET_GROUPS = MUSCLE_GROUPS.filter((g) => g !== 'cardio');
 const MAX_PROGRESS_ROWS = 60;
 
 /**
+ * Progress at a distance activity (fitness_stats exercise "run", "rowing", "bike"): per session
+ * its distance (in the owner's unit), minutes and pace; weekly totals past 60 sessions; the
+ * fastest session in the period and pace_change (first vs last timed session, in seconds per
+ * unit, negative = faster, or speed for rides); all-time bests from its pr records.
+ */
+async function distanceProgress(ctx, key, prs, since, until, prefs) {
+  const u = prefs.distanceUnit;
+  const ws = (await ctx.store.list(D, { type: 'workout', since, until, where: { exercise_keys: { has: key } }, fields: PR_FIELDS, limit: 400 })).sort(byWhenAsc);
+  let kind = null;
+  const sessions = [];
+  for (const w of ws) {
+    const parts = distanceParts(w).filter((p) => exerciseKey(p.name) === key);
+    if (!parts.length) continue;
+    kind ??= parts[0].kind;
+    const km = parts.reduce((s, p) => s + toKm(p.distance, p.unit), 0);
+    const timed = parts.every((p) => p.minutes > 0);
+    sessions.push({ date: w.date, km, minutes: timed ? parts.reduce((s, p) => s + p.minutes, 0) : null });
+  }
+  let rows = sessions;
+  let per = 'session';
+  if (sessions.length > MAX_PROGRESS_ROWS) {
+    const weeks = new Map();
+    for (const s of sessions) {
+      const mon = addDays(s.date, -weekdayMon0(s.date));
+      const cur = weeks.get(mon) ?? { date: mon, km: 0, minutes: 0, untimed: false };
+      cur.km += s.km;
+      if (s.minutes === null) cur.untimed = true;
+      else cur.minutes += s.minutes;
+      weeks.set(mon, cur);
+    }
+    rows = [...weeks.values()].map((s) => ({ ...s, minutes: s.untimed ? null : s.minutes }));
+    per = 'week';
+  }
+  const paceAt = (s) => (s.minutes ? paceText(kind, u, s.km / (s.minutes / 60)) : null);
+  const name = prs.find((p) => p.metric === 'distance')?.exercise ?? key;
+  const out = { name, unit: u, sessions: sessions.length, per, columns: ['date', 'distance', 'minutes', 'pace'] };
+  out.rows = rows.map((s) => [s.date, round(convertDistance(s.km, 'km', u), 2), s.minutes === null ? null : round(s.minutes, 1), paceAt(s)?.text ?? null]);
+  const timed = sessions.filter((s) => s.minutes);
+  if (timed.length) {
+    const top = timed.reduce((a, s) => (s.km / s.minutes > a.km / a.minutes ? s : a));
+    out.best_in_period = { date: top.date, distance: round(convertDistance(top.km, 'km', u), 2), minutes: top.minutes, pace: paceAt(top).text };
+  }
+  if (timed.length > 1) {
+    // First timed session vs the last: faster or slower, in the pace's own terms.
+    const kmh = (s) => s.km / (s.minutes / 60);
+    const [a, b] = [timed[0], timed.at(-1)];
+    const pb = paceText(kind, u, kmh(b));
+    if (pb.metric === 'speed') {
+      const d = round(pb.value - paceText(kind, u, kmh(a)).value, 1);
+      out.pace_change = { value: d, text: d === 0 ? 'same speed' : `${Math.abs(d)} ${pb.unit} ${d > 0 ? 'faster' : 'slower'}` };
+    } else {
+      const d = Math.round(paceSeconds(kind, u, kmh(b)) - paceSeconds(kind, u, kmh(a)));
+      out.pace_change = { seconds: d, text: d === 0 ? 'same pace' : `${raceClock(Math.abs(d))} ${pb.unit} ${d < 0 ? 'faster' : 'slower'}` };
+    }
+  }
+  const allTime = {};
+  for (const p of prs) allTime[p.metric] = { value: p.value, unit: p.unit, date: p.date, text: prText({ ...p, previous: undefined }) };
+  out.all_time = allTime;
+  if (!sessions.length) out.note = `not done between ${since} and ${until}; widen the period`;
+  return out;
+}
+
+/**
  * One lift's progress over since..until (fitness_stats exercise): per session its best working
  * set by estimated 1RM, the 1RM itself, working sets and volume; weekly bests when there are
  * more than 60 sessions. Workouts with the lift are found in SQL by exercise_keys, so only those
@@ -1492,8 +1608,11 @@ const MAX_PROGRESS_ROWS = 60;
  * press), else a unique lift whose name contains the words.
  */
 async function exerciseProgress(ctx, name, since, until, prefs) {
-  let key = exerciseKey(name);
-  let prs = await ctx.store.list(D, { type: 'pr', where: { key }, limit: 10 });
+  const kind = knownKind(name);
+  let key = exerciseKey(kind && CARDIO_KINDS.has(kind) ? kind : name); // "running" is the run kind
+  let prs = await ctx.store.list(D, { type: 'pr', where: { key }, limit: 20 });
+  const lifts = ['weight', 'e1rm', 'reps'];
+  if (prs.length && !prs.some((p) => lifts.includes(p.metric))) return distanceProgress(ctx, key, prs, since, until, prefs);
   if (!prs.length) {
     const known = [...new Map((await ctx.store.list(D, { type: 'pr', where: { metric: { in: ['weight', 'reps'] } }, fields: ['key', 'exercise'], limit: 300 })).map((p) => [p.key, p])).values()];
     const hits = known.filter((p) => p.key.includes(key) || key.includes(p.key));
@@ -1585,7 +1704,7 @@ const stats = defineTool({
   description:
     'Trends over a period: average daily calories/macros on logged days vs goals (each day against its own target), days logged and logging streaks, by_day [calories, protein_g, carbs_g, fat_g] for charts (periods up to 31 days), workouts by kind, minutes, lifting volume, distance, working sets per week by muscle group, workout-week streak, ' +
     'fasting (average first and last meal, eating window and hours fasted, from meal times; days met vs the fasting target), weight (with the trend weight, its weekly rate and ETA to the target), body fat and measurements, PRs set in the period (newest 10; prs_total when there are more), and expenditure: maintenance calories measured from intake and the trend weight over the last 28 days, with daily calories for a weekly rate (the goal\'s weekly_rate, or toward target_weight), or what data it still needs. ' +
-    'top_foods: true adds which foods gave the most calories and protein ("where do my calories come from"). exercise: one lift\'s progress instead ("how has my bench progressed"): best set, estimated 1RM, sets and volume per session (default the last year). ' +
+    'top_foods: true adds which foods gave the most calories and protein ("where do my calories come from"). exercise: one lift\'s progress instead ("how has my bench progressed"): best set, estimated 1RM, sets and volume per session (default the last year); for a run, ride, swim or row ("is my running getting faster"): distance, minutes and pace per session, the change in pace and its best times. ' +
     `period: week (last 7 days), month (last 30), year (last 365), or give since/until for a custom range of up to ${MAX_STATS_DAYS} days (e.g. a calendar month).`,
   input: {
     period: { type: 'string', enum: ['week', 'month', 'year', 'custom'], description: 'Default week (year with exercise)' },
@@ -1593,7 +1712,7 @@ const stats = defineTool({
     until: { type: 'string', description: 'YYYY-MM-DD (custom range end, inclusive; default today)' },
     top_foods: { type: 'boolean', description: 'Also list the foods that gave the most calories and the most protein in the period' },
     micros: { type: 'boolean', description: 'Also average sugar, saturated fat and sodium (shown anyway for those with a goal)' },
-    exercise: { type: 'string', description: 'A lift, e.g. "bench" or "squat": answer with its progress over the period only' },
+    exercise: { type: 'string', description: 'A lift ("bench", "squat") or a distance activity ("run", "bike"): answer with its progress over the period only' },
   },
   readOnly: true,
   handler: async (args, ctx) => {
@@ -2159,7 +2278,7 @@ export default {
   tools: [logMeal, logWorkout, logWeight, setGoals, getGoalsTool, daySummary, stats, searchTool, suggestWorkout, updateEntry, deleteEntry],
   // fitness-prs-e1rm replays the same way on hubs that built their records before estimated 1RMs:
   // the records they have are never beaten by replaying, so only the new e1rm ones are made.
-  backfills: [workoutFieldsBackfill, prBackfill, foldBackfill('fitness-search-fold', D), foodMemoryBackfill(D), workoutSetsBackfill, { ...prBackfill, name: 'fitness-prs-e1rm' }],
+  backfills: [workoutFieldsBackfill, prBackfill, foldBackfill('fitness-search-fold', D), foodMemoryBackfill(D), workoutSetsBackfill, { ...prBackfill, name: 'fitness-prs-e1rm' }, { ...prBackfill, name: 'fitness-prs-pace' }],
   timeline: timelineEntries,
   recap, // a month or year in review (recap.js)
   // Food memory (food_stats) is derived from meals, so an undo of meals updates it (src/core/changes.js).

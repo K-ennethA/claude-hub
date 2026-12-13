@@ -76,6 +76,11 @@ function qty(v, field, table, opts) {
 }
 export const weightQty = (v, field, opts) => qty(v, field, WEIGHT_UNITS, opts);
 export const distanceQty = (v, field, opts) => qty(v, field, DISTANCE_UNITS, opts);
+// Distances are numbers up to 1,000,000 (meters or yards) and at most 1000 km in any unit.
+export const MAX_DISTANCE = 1000000;
+export function checkDistance(value, unit, field) {
+  if (toKm(value, unit) > 1000) throw new ToolError(`${field} ${value} ${unit} is out of range (up to 1000 km)`);
+}
 
 export const toKg = (w, unit) => w * KG_PER[unit || 'lb'];
 export const convertWeight = (w, from, to) => (from === to ? w : (w * KG_PER[from]) / KG_PER[to]);
@@ -228,6 +233,75 @@ export function workoutKind(v) {
   return KIND_LOOKUP[k] || KIND_LOOKUP[k.replace(/s$/, '')] || k.slice(0, 40);
 }
 
+// ---------- pace ----------
+
+/** The known kind an exercise or activity name stands for ("jog" -> run), or undefined. */
+export function knownKind(name) {
+  const k = String(name ?? '').trim().toLowerCase().replace(/[^a-z ]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return KIND_LOOKUP[k] || KIND_LOOKUP[k.replace(/s$/, '')];
+}
+
+/** 1597.4 seconds -> "26:37"; over an hour "1:52:10". */
+export function clock(sec) {
+  const s = Math.round(sec);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const pad = (n) => String(n).padStart(2, '0');
+  return h ? `${h}:${pad(m)}:${pad(s % 60)}` : `${m}:${pad(s % 60)}`;
+}
+
+/**
+ * How a kind's pace reads, by the distance unit it was logged in: rides as speed (mph or km/h),
+ * swims per 100 yd or m, rows per 500 m, everything else per mile or km. `km` is the length the
+ * pace is per (or the speed's unit length).
+ */
+function paceStyle(kind, unit) {
+  const metric = unit === 'km' || unit === 'm';
+  if (kind === 'cycle') return metric ? { speed: 'km/h', km: 1 } : { speed: 'mph', km: KM_PER.mi };
+  if (kind === 'swim') return unit === 'yd' || unit === 'mi' ? { per: '100 yd', km: 100 * KM_PER.yd } : { per: '100 m', km: 0.1 };
+  if (kind === 'row') return { per: '500 m', km: 0.5 };
+  return metric ? { per: 'km', km: 1 } : { per: 'mi', km: KM_PER.mi };
+}
+
+/** A speed in km/h shown as the kind's pace: { metric: 'pace'|'speed', value ("9:02" or 15.2), unit ("/mi", "mph"), text }. */
+export function paceText(kind, unit, kmh) {
+  const st = paceStyle(kind, unit);
+  if (st.speed) {
+    const value = round(kmh / st.km, 1);
+    return { metric: 'speed', value, unit: st.speed, text: `${value} ${st.speed}` };
+  }
+  const value = clock((st.km / kmh) * 3600);
+  return { metric: 'pace', value, unit: `/${st.per}`, text: `${value} /${st.per}` };
+}
+
+/** Seconds per pace length (per mile, km, 100 m...) at a speed in km/h; null for kinds shown as speed. */
+export function paceSeconds(kind, unit, kmh) {
+  const st = paceStyle(kind, unit);
+  return st.speed ? null : (st.km / kmh) * 3600;
+}
+
+/** Pace for a distance done in some minutes: paceText plus kmh, or null without both. */
+export function paceOf(kind, distance, unit, minutes) {
+  if (!(distance > 0) || !(minutes > 0)) return null;
+  const kmh = toKm(distance, unit) / (minutes / 60);
+  return { kmh, ...paceText(kind, unit, kmh) };
+}
+
+// The shortest distance whose pace counts toward a pace record (others: 1 km), so a quick
+// 200 m dash doesn't become the run pace to beat.
+export const MIN_PACE_KM = { swim: 0.1, row: 0.5, cycle: 3 };
+
+// Race distances with a fastest-time record, for runs that come within 2.5% of one
+// (3.1 miles is a 5K; 3 miles is not).
+export const RACES = [
+  { metric: 'time_1mi', label: 'mile', km: KM_PER.mi },
+  { metric: 'time_5k', label: '5K', km: 5 },
+  { metric: 'time_10k', label: '10K', km: 10 },
+  { metric: 'time_half', label: 'half marathon', km: 21.0975 },
+  { metric: 'time_marathon', label: 'marathon', km: 42.195 },
+];
+export const raceFor = (km) => RACES.find((r) => Math.abs(km - r.km) / r.km <= 0.025);
+
 function singular(t) {
   return t.length > 3 && t.endsWith('s') && !/(ss|us|is)$/.test(t) ? t.slice(0, -1) : t;
 }
@@ -374,10 +448,11 @@ export function normalizeExercise(e, i, prefs) {
   }
   const rpe = rpeOf(e.rpe, f('rpe'));
   if (rpe !== undefined) out.rpe = rpe;
-  const d = distanceQty(e.distance, f('distance'), { min: 0, max: 1000 });
+  const d = distanceQty(e.distance, f('distance'), { min: 0, max: MAX_DISTANCE });
   if (d.value !== undefined) {
     out.distance = d.value;
     out.distance_unit = distanceUnit(e.distance_unit, f('distance_unit')) || d.unit || prefs.distanceUnit;
+    checkDistance(out.distance, out.distance_unit, f('distance'));
   }
   const dur = num(e.duration_min, f('duration_min'), { min: 0, max: 1440 });
   if (dur !== undefined) out.duration_min = dur;

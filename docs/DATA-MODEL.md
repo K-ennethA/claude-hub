@@ -852,6 +852,22 @@ Each phase is shippable on its own and leaves every hub working.
   - Map links are not in tool answers (Claude can make them).
   - `food_log_visit` takes no coordinates.
 
+**Pace: Done.**
+- A workout's pace is worked out when it is shown, from its distance and `duration_min` (nothing stored): per mile
+  or km for runs, walks and hikes, mph or km/h for rides, per 100 m or yd for swims, per 500 m for rows. An
+  exercise with its own distance and minutes (a 2000 m row in a circuit) has its own; a workout's minutes count for
+  its distance only when it has no exercises, so a lifting hour is never a pace. `fitness_log_workout` says it
+  ("Logged run (3.1 mi, 26 min, 8:23 /mi)").
+- New PR metrics, with `cmp` in km/h so higher is still better: `pace` (or `speed` for rides) over at least 1 km
+  (swims 100 m, rows 500 m, rides 3 km), and for runs `time_1mi`, `time_5k`, `time_10k`, `time_half` and
+  `time_marathon` when the run is within 2.5% of that distance (3.1 mi is a 5K, 3 mi is not). PR rows gain `text`
+  ("run 5K in 26:03 (was 27:04)").
+- `fitness_stats` `exercise` for a distance activity ("run", "running", "bike"): distance, minutes and pace per
+  session (weekly totals past 60), the fastest session, `pace_change` first to last, and all-time bests.
+- Distances in meters or yards may go past 1000 (a 2000 m row); 1000 km is the limit in any unit.
+- No migration. Backfill `fitness-prs-pace` replays workouts, as `fitness-prs-e1rm` did; only the new records
+  are new.
+
 **Later, opt-in:** photo attachments (R2), live USDA and barcode lookups, sharing between hubs.
 
 ## 7. Tools: more done on the server, not more tools

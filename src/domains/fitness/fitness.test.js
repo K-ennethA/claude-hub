@@ -129,7 +129,8 @@ test('log workout: distance PRs and validation', async () => {
   assert.equal(r.new_prs[0].previous, 4.83); // 3 mi in km
   const shorter = await run('fitness_log_workout', { kind: 'run', distance: 2, duration_min: 18 }, ctx);
   assert.equal(shorter.entry.distance_unit, 'mi', 'defaults to miles for lb users');
-  assert.deepEqual(shorter.new_prs, []);
+  // Not the longest run, but the fastest: 9:00 a mile beats the first run's 9:20.
+  assert.deepEqual(shorter.new_prs, [{ exercise: 'run', metric: 'pace', value: '9:00', unit: '/mi', previous: '9:20', previous_date: '2026-11-20' }]);
   const climbing = await run('fitness_log_workout', { kind: 'Rock Climbing', duration_min: 90 }, ctx);
   assert.equal(climbing.entry.kind, 'rock climbing');
 
@@ -137,6 +138,47 @@ test('log workout: distance PRs and validation', async () => {
   await assert.rejects(run('fitness_log_workout', { kind: 'run', duration_min: 20, effort: 11 }, ctx), /effort 11 is out of range/);
   await assert.rejects(run('fitness_log_workout', { kind: 'strength', exercises: [{ name: 'curl', weight: 30, unit: 'stone' }] }, ctx), /lb or kg/);
   await assert.rejects(run('fitness_log_workout', { kind: 'run', distance: 3, distance_unit: 'leagues' }, ctx), /mi, km, m or yd/);
+});
+
+test('pace: shown per kind, fastest pace and race-time PRs, short dashes and lifting sessions left out, run progress', async () => {
+  const ctx = testContext();
+  const first = await run('fitness_log_workout', { kind: 'run', distance: 3.1, duration_min: 27, date: '2026-11-10' }, ctx);
+  assert.equal(first.entry.pace, '8:43 /mi');
+  assert.match(first.message, /^Logged run \(3\.1 mi, 27 min, 8:43 \/mi\)\./);
+  assert.deepEqual(first.new_prs, [], 'a first run sets records but beats none');
+
+  // 3.1 miles is a 5K: a faster one beats both the pace and the 5K time.
+  const faster = await run('fitness_log_workout', { kind: 'run', distance: 3.1, duration_min: 26, date: '2026-11-20' }, ctx);
+  assert.deepEqual(faster.new_prs.map((p) => [p.metric, p.value, p.previous]), [['pace', '8:23', '8:43'], ['time_5k', '26:03', '27:04']]);
+  assert.match(faster.message, /New PRs: run pace 8:23 \/mi \(was 8:43\), run 5K in 26:03 \(was 27:04\)\./);
+
+  // A 0.1 mile dash is too short for the pace record; 3 miles is not a 5K.
+  const dash = await run('fitness_log_workout', { kind: 'run', distance: 0.1, duration_min: 0.6, date: '2026-11-21' }, ctx);
+  assert.equal(dash.entry.pace, '6:00 /mi');
+  assert.deepEqual(dash.new_prs, []);
+  const three = await run('fitness_log_workout', { kind: 'run', distance: 3, duration_min: 30, date: '2026-11-22' }, ctx);
+  assert.deepEqual(three.new_prs, []);
+
+  // Rides read as speed, swims per 100 m, rows per 500 m (also as an exercise inside a session).
+  assert.equal((await run('fitness_log_workout', { kind: 'bike ride', distance: 20, duration_min: 60 }, ctx)).entry.pace, '20 mph');
+  assert.equal((await run('fitness_log_workout', { kind: 'swim', distance: '1000 m', duration_min: 20 }, ctx)).entry.pace, '2:00 /100 m');
+  const hiit = await run('fitness_log_workout', { kind: 'hiit', duration_min: 40, exercises: [{ name: 'rowing', distance: 2000, distance_unit: 'm', duration_min: 8 }, { name: 'burpees', sets: 3, reps: 10 }] }, ctx);
+  assert.equal(hiit.entry.exercises[0].pace, '2:00 /500 m');
+  assert.equal(hiit.entry.pace, '2:00 /500 m', 'one timed distance: the workout reads at its pace');
+  // A lifting hour with a mile walked is not a pace.
+  const lift = await run('fitness_log_workout', { kind: 'strength', duration_min: 60, distance: 1, exercises: [{ name: 'squat', sets: 3, reps: 5, weight: 200 }] }, ctx);
+  assert.equal(lift.entry.pace, undefined);
+  // Meters and yards go past 1000 (the 2000 m row above); 1000 km is the limit in any unit.
+  await assert.rejects(run('fitness_log_workout', { kind: 'cycle', distance: 1200, distance_unit: 'km', duration_min: 60 }, ctx), /up to 1000 km/);
+
+  // Progress for "running": sessions with pace, the fastest, the change, all-time bests in words.
+  const p = (await run('fitness_stats', { exercise: 'running', period: 'custom', since: '2026-11-01', until: '2026-11-30' }, ctx)).exercise;
+  assert.deepEqual(p.columns, ['date', 'distance', 'minutes', 'pace']);
+  assert.deepEqual(p.rows, [['2026-11-10', 3.1, 27, '8:43 /mi'], ['2026-11-20', 3.1, 26, '8:23 /mi'], ['2026-11-21', 0.1, 0.6, '6:00 /mi'], ['2026-11-22', 3, 30, '10:00 /mi']]);
+  assert.equal(p.best_in_period.pace, '6:00 /mi');
+  assert.deepEqual(p.pace_change, { seconds: 77, text: '1:17 /mi slower' });
+  assert.equal(p.all_time.time_5k.text, 'run 5K in 26:03');
+  assert.equal(p.all_time.pace.text, 'run pace 8:23 /mi');
 });
 
 test('log weight: units, change since previous, target', async () => {
@@ -239,7 +281,7 @@ test('stats: averages, streaks, workouts, volume, weight trend, PRs in range', a
   assert.equal(s.workouts.this_week_so_far, 1);
   assert.equal(s.workouts.weeks_meeting_goal_streak, 2);
   assert.equal(s.workouts.consecutive_days_streak, 1);
-  assert.deepEqual(s.prs.map((p) => [p.exercise, p.metric, p.value, p.previous]).sort(), [['run', 'distance', 4, 3], ['squat', 'e1rm', 245, 233.3], ['squat', 'weight', 210, 200]]);
+  assert.deepEqual(s.prs.map((p) => [p.exercise, p.metric, p.value, p.previous]).sort(), [['run', 'distance', 4, 3], ['run', 'pace', '9:30', '10:00'], ['squat', 'e1rm', 245, 233.3], ['squat', 'weight', 210, 200]]);
   assert.equal(s.weight.change, -1.5);
   assert.equal(s.weight.start.weight, 182);
 
@@ -424,8 +466,9 @@ test('pr records: rebuilding from old-shaped workouts gives the same values as l
     await run('fitness_log_workout', { ...args, date, time: i % 2 ? '18:00' : '07:00' }, logged);
   }
   const want = await prs(logged);
-  assert.deepEqual(want.map((p) => p.id), ['pr_benchpress_e1rm', 'pr_benchpress_weight', 'pr_pullup_reps', 'pr_run_distance']);
-  assert.ok(want.every((p) => p.previous !== undefined && p.date > '2025-06-01'), 'records beaten late in the history');
+  assert.deepEqual(want.map((p) => p.id), ['pr_benchpress_e1rm', 'pr_benchpress_weight', 'pr_pullup_reps', 'pr_run_distance', 'pr_run_pace', 'pr_run_time_10k', 'pr_run_time_5k']);
+  // Race times are hit only by the few runs that land on 5K or 10K; the rest are beaten all along.
+  assert.ok(want.filter((p) => !p.metric.startsWith('time_')).every((p) => p.previous !== undefined && p.date > '2025-06-01'), 'records beaten late in the history');
 
   // The same workouts as an existing hub has them: no derived fields, no pr records.
   const workouts = (await logged.store.list('fitness', { type: 'workout', all: true })).map((w) => {
