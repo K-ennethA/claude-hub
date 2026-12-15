@@ -43,6 +43,7 @@ import {
   workoutKind, singularWords, exerciseKey, muscleGroupsFor, normalizeExercise, exerciseVolume, exerciseSummary,
   bestSet, groupSets, emaTrend, weekdayList, weekdayOf, WEEKDAYS, SET_TYPES, setsLine,
   knownKind, clock as raceClock, paceText, paceOf, paceSeconds, MIN_PACE_KM, RACES, raceFor, MAX_DISTANCE, checkDistance,
+  implausiblePace, implausibleBurn, MEAL_KCAL,
 } from './lib.js';
 import { remember, forget, undoneMeals, foodsOf, memoryMessage, foodMemoryBackfill, foodKey, perUnitOf, scale, amountIn, parseQuantity } from '../food/memory.js';
 import { logVisit, logCooked, visitHighlight } from '../food/index.js';
@@ -457,6 +458,16 @@ function distanceParts(w) {
   return out;
 }
 
+/**
+ * What looks misread in a workout (a pace or speed outside what its kind allows, more kcal a
+ * minute than anyone burns), as phrases for the answer; [] when nothing does.
+ */
+function workoutChecks(w) {
+  const out = distanceParts(w).filter((p) => p.minutes > 0).map((p) => implausiblePace(p.kind, p.distance, p.unit, p.minutes));
+  out.push(implausibleBurn(w.calories_burned, w.duration_min));
+  return out.filter(Boolean);
+}
+
 /** "9:02 /mi" for a workout done over one distance in a known time, else undefined. */
 function workoutPace(w) {
   const parts = distanceParts(w).filter((p) => p.minutes > 0);
@@ -475,7 +486,7 @@ function workoutMetrics(w) {
   const out = [];
   for (const d of distanceParts(w)) {
     const p = paceOf(d.kind, d.distance, d.unit, d.minutes);
-    if (!p) continue;
+    if (!p || implausiblePace(d.kind, d.distance, d.unit, d.minutes)) continue; // a misread time sets no pace record
     const key = exerciseKey(d.name);
     const km = toKm(d.distance, d.unit);
     const cmp = round(p.kmh, 4);
@@ -1001,7 +1012,16 @@ const WORKOUT_FIELDS = {
  * or a meal id. Returns { items, meal (its slot), label }. One or two queries.
  */
 async function repeatSource(ctx, repeat, slot, date) {
-  const r = String(repeat).trim();
+  let r = String(repeat).trim();
+  // "yesterday's breakfast", "last lunch", "breakfast on 2026-12-13": the meal named is the one to copy.
+  if (/\s/.test(r)) {
+    const words = r.toLowerCase().replace(/['’]s\b/g, '').split(/\s+/);
+    const at = words.findIndex((w) => { try { return !!mealName(w); } catch { return false; } });
+    if (at >= 0) {
+      slot = mealName(words[at]);
+      r = words.filter((w, i) => i !== at && !/^(on|from|of|for|the|my)$/.test(w)).join(' ') || 'last';
+    }
+  }
   const copy = (m) => m.items.map(({ amount, unit, src, ...it }) => it);
   if (/^(the |my )?usual$/i.test(r)) {
     if (!slot) throw new ToolError('repeat "usual" needs meal (breakfast, lunch, dinner or snack)');
@@ -1057,13 +1077,14 @@ const logMeal = defineTool({
     'Calories and macros come from the hub\'s food memory when left out: the owner\'s own history of that food scaled to the quantity (or their usual portion), then USDA values for common foods. ' +
     'Give numbers the owner said (they are logged as given, even with estimated: true); for a food the hub may not know (a new dish), ESTIMATE calories (and protein_g, carbs_g, fat_g) and set estimated: true; if memory lacks a food it says so in an error. ' +
     'place: food from a restaurant (logs the visit in food too, items as its dishes); recipe: home cooking (logs the cook too). repeat: the same food as an earlier meal ("same breakfast as yesterday", "my usual lunch"). ' +
-    'meal is inferred from the local time when omitted. Returns a message (what was logged, what memory filled in or flagged, the day\'s totals vs goals, anything notable) and the entry id for fixes.',
+    'Pass meal for real meals (a late lunch at 15:30 is lunch); left out it is worked out from the time and size. Returns a message (what was logged, what memory filled in or flagged, the day\'s totals vs goals, anything notable) and the entry id for fixes.',
   input: {
     items: { type: 'array', items: ITEM_SCHEMA, description: 'Foods eaten, one per item' },
-    meal: { type: 'string', description: 'breakfast, lunch, dinner or snack (supper, brunch, dessert… are mapped). Default: from the time of day.' },
+    meal: { type: 'string', description: `breakfast, lunch, dinner or snack (supper, brunch, dessert… are mapped). Pass breakfast, lunch or dinner for a real meal whatever the hour, snack only for a snack. Left out: breakfast before 11:00, lunch to 15:00, dinner 16:30-22:00; between those a plate of ${MEAL_KCAL}+ kcal or a restaurant meal is the nearer main meal, else a snack.` },
     ...WHEN_INPUT,
     notes: { type: 'string', description: 'How it felt etc.' },
-    repeat: { type: 'string', description: 'Eat again what an earlier meal had: "usual" (most frequent for this meal over 30 days), "last", a day ("yesterday"; with meal for which one) or a meal id. items adds to it' },
+    repeat: { type: 'string', description: 'Eat again what an earlier meal had, with the numbers it was logged with: "usual" (most frequent for this meal over 30 days), "last", a day ("yesterday"), a day and meal ("yesterday\'s breakfast", "last lunch") or a meal id. meal sets where the copy is filed; items adds to it' },
+    same_as: { type: 'string', description: 'Same as repeat ("same as yesterday\'s breakfast")' },
     place: { type: 'string', description: 'Restaurant/café it came from (name or id): also logs the visit in food (food_log_visit), items as dishes' },
     new_place: { type: 'boolean', description: 'With place: create a new place even if a similar name exists' },
     recipe: { type: 'string', description: 'Home recipe cooked (name or id): also logs the cook in food (food_log_cooked). Items default to one serving of it; leave out its calories to use memory, else the recipe\'s nutrition per serving from its ingredients' },
@@ -1078,15 +1099,17 @@ const logMeal = defineTool({
       throw new ToolError('rating, with and trip go with place or recipe (they are saved on the visit or cook in food): name where it came from');
     }
     const goals = await getGoals(ctx);
+    if (args.repeat !== undefined && args.same_as !== undefined) throw new ToolError('give repeat or same_as, not both (they are the same thing)');
+    const again = args.repeat ?? args.same_as;
     let raw = args.items === undefined ? [] : normalizeItems(args.items, { allowEmpty: true });
     let draft = buildMeal(args, ctx, null, []);
     let repeated;
-    if (args.repeat !== undefined) {
-      repeated = await repeatSource(ctx, args.repeat, mealName(args.meal), draft.date);
+    if (again !== undefined) {
+      repeated = await repeatSource(ctx, again, mealName(args.meal), draft.date);
       raw = [...normalizeItems(repeated.items), ...raw];
       if (!args.meal) draft = { ...draft, meal: repeated.meal };
     }
-    if (!raw.length && args.recipe === undefined) throw new ToolError('items is required (or repeat, or recipe)');
+    if (!raw.length && args.recipe === undefined) throw new ToolError('items is required (or repeat / same_as, or recipe)');
 
     // The visit or cook is staged with the meal, so everything lands in one batch.
     const tx = ctx.store.stage();
@@ -1110,6 +1133,8 @@ const logMeal = defineTool({
     }
     raw = raw.map(({ rating, ...it }) => it);
     const mem = await remember(tx, raw, { date: draft.date, mealId, dishIds, placeId: visit?.visit.place_id, recipe });
+    // No meal said: the time decides, with the size and a restaurant settling the hours between meals.
+    if (args.meal === undefined && !repeated && draft.time) draft = { ...draft, meal: mealFromTime(draft.time, { calories: sumMacros(mem.items).calories, place: !!visit }) };
     const rec = withItems({ ...draft, id: mealId }, mem.items);
     const res = await tx.apply({ put: { [D]: [rec], ...(mem.foods.length ? { food: mem.foods } : {}) }, link, foodStats: mem.stats });
     const entry = res.put[D][0];
@@ -1143,6 +1168,7 @@ const logWorkout = defineTool({
     'Log a workout ("log my workout: bench 3x8 at 185, squats 5x5 at 225", "ran 3 miles in 28 minutes"). ' +
     'Put lifts in exercises (one per exercise, sets/reps/weight/unit; sets may list each set with its type and RPE); put a run/ride/swim distance in distance, with duration_min for its pace (a timed run is also checked against fastest pace and the mile, 5K, 10K, half and marathon times). ' +
     'routine: do a saved routine ("log push day"): its exercises are filled with what was last done for each (exercises given replace or add to them). save_routine: save this workout\'s exercises as a routine ("save this as push day"); with save_only, save it without logging a workout. ' +
+    'From a treadmill or bike console photo: cross-check the time you read against the distance and the speed or pace the console shows, and ask only if they disagree; a pace, speed or burn no one could do is flagged under check and sets no pace record. ' +
     'Returns a message (new personal records vs all earlier workouts, workouts in the last 7 days vs the weekly goal, anything notable), new_prs and the entry id.',
   input: {
     ...WORKOUT_FIELDS, ...WHEN_INPUT, notes: { type: 'string' }, with: withInput('they trained with'), trip: tripInput(),
@@ -1203,6 +1229,11 @@ const logWorkout = defineTool({
     if (routine) msg += ' Sets and weights from the last time you did each exercise.';
     if (saved) msg += ` Saved as routine ${saved.name}.`;
     if (prs.length) msg += ` New PR${prs.length > 1 ? 's' : ''}: ${prs.map(prText).join(', ')}.`;
+    const check = workoutChecks(entry);
+    if (check.length) {
+      out.check = check;
+      msg += ` Check: ${check.join('; ')}. The time, distance or calories may be misread; no pace record was set from it (fitness_update_entry fixes it).`;
+    }
     const goal = goals.workouts_per_week;
     msg += ` ${week} workout${week === 1 ? '' : 's'} in the last 7 days${goal !== undefined && week !== goal ? ` (goal ${goal})` : ''}.`;
     const met = goal !== undefined && week === goal ? `That meets your goal of ${goal} a week` : '';

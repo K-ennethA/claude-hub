@@ -956,3 +956,55 @@ test('combined items: one item naming two foods is flagged; repeat copies the nu
   const same = await run('fitness_log_meal', { repeat: 'yesterday', meal: 'breakfast' }, ctx);
   assert.deepEqual([same.entry.items.map((i) => i.calories), same.entry.totals.calories], [[115, 95], 210]);
 });
+test('meal left out: the time decides, and between meals a big plate or a restaurant meal is the nearer main meal', async () => {
+  const ctx = testContext();
+  const log = (time, items, extra = {}) => run('fitness_log_meal', { date: '2026-11-30', time, items, ...extra }, ctx).then((r) => r.entry.meal);
+  assert.equal(await log('10:43', [{ name: 'bagel', calories: 130, estimated: true }]), 'breakfast');
+  assert.equal(await log('12:46', [{ name: 'fajitas', calories: 690, estimated: true }]), 'lunch');
+  // 15:22, a French dip with fries and lemonade: a meal, nearer lunch.
+  assert.equal(await log('15:22', [{ name: 'French dip sandwich', calories: 800, estimated: true }, { name: 'fries', calories: 400, estimated: true }, { name: 'pink lemonade', calories: 180, estimated: true }]), 'lunch');
+  // 16:08, two tenders: a snack at home, a meal from a restaurant (nearer dinner).
+  assert.equal(await log('16:08', [{ name: 'chicken tenders', quantity: '2', calories: 170, estimated: true }]), 'snack');
+  assert.equal(await log('16:08', [{ name: 'chicken tenders', quantity: '2', calories: 170, estimated: true }], { place: "Portillo's", new_place: true }), 'dinner');
+  assert.equal(await log('16:26', [{ name: 'flan', calories: 220, estimated: true }]), 'snack');
+  assert.equal(await log('16:45', [{ name: 'flan', calories: 220, estimated: true }]), 'dinner');
+  assert.equal(await log('23:30', [{ name: 'popcorn', calories: 150, estimated: true }]), 'snack');
+  assert.equal(await log('23:30', [{ name: 'pizza', quantity: '3 slices', calories: 850, estimated: true }]), 'dinner');
+  // Said is said.
+  assert.equal(await log('15:22', [{ name: 'pizza', calories: 850, estimated: true }], { meal: 'snack' }), 'snack');
+});
+
+test('workout check: a pace or speed no one could do, or too many kcal a minute, is flagged and sets no pace record', async () => {
+  const ctx = testContext();
+  // A treadmill photo's 71 minutes read as 17: 8 miles at 2:08 a mile.
+  const bad = await run('fitness_log_workout', { kind: 'run', distance: 8, distance_unit: 'mi', duration_min: 17, calories_burned: 400 }, ctx);
+  assert.match(bad.message, /Check: 8 mi in 17:00 is 2:08 \/mi/);
+  assert.deepEqual(bad.check?.length, 1);
+  assert.ok(!(await prs(ctx)).some((p) => p.metric === 'pace' || p.metric.startsWith('time_')), 'no pace or race record from it');
+  // A bike console's 56:22 read as 5.6 minutes: 125 mph and 54 kcal a minute.
+  const bike = await run('fitness_log_workout', { kind: 'cycle', distance: 11.7, distance_unit: 'mi', duration_min: 5.6, calories_burned: 300 }, ctx);
+  assert.match(bike.message, /11\.7 mi in 5:36 is 125\.4 mph/);
+  assert.match(bike.message, /300 kcal in 5:36 is 54 kcal a minute/);
+  // Real ones pass without a word and set their records.
+  const ok = await run('fitness_log_workout', { kind: 'run', distance: 2, distance_unit: 'mi', duration_min: 17.75, calories_burned: 236 }, ctx);
+  assert.doesNotMatch(ok.message, /Check:/);
+  assert.equal(ok.check, undefined);
+  const ride = await run('fitness_log_workout', { kind: 'cycle', distance: 11.7, distance_unit: 'mi', duration_min: 56.4, calories_burned: 300 }, ctx);
+  assert.doesNotMatch(ride.message, /Check:/);
+  assert.ok((await prs(ctx)).some((p) => p.metric === 'pace'));
+  assert.ok((await prs(ctx)).some((p) => p.metric === 'speed' && p.value === 12.4));
+});
+
+test('repeat: "yesterday\'s breakfast", "last lunch" and same_as; a combined name memory doesn\'t know is sent back to split', async () => {
+  const ctx = testContext();
+  await run('fitness_log_meal', { meal: 'breakfast', date: '2026-11-30', items: [{ name: 'bagel', quantity: '1/2', calories: 115, estimated: true }, { name: 'peanut butter', quantity: '1 tbsp', calories: 95, estimated: true }] }, ctx);
+  await run('fitness_log_meal', { meal: 'lunch', date: '2026-11-30', items: [{ name: 'turkey sandwich', calories: 450, estimated: true }] }, ctx);
+  const b = await run('fitness_log_meal', { repeat: "yesterday's breakfast" }, ctx);
+  assert.deepEqual([b.entry.meal, b.entry.totals.calories], ['breakfast', 210]);
+  const l = await run('fitness_log_meal', { same_as: 'last lunch' }, ctx);
+  assert.deepEqual([l.entry.meal, l.entry.totals.calories], ['lunch', 450]);
+  const s = await run('fitness_log_meal', { same_as: 'breakfast yesterday', meal: 'snack' }, ctx);
+  assert.deepEqual([s.entry.meal, s.entry.totals.calories], ['snack', 210]);
+  await assert.rejects(run('fitness_log_meal', { repeat: 'yesterday', same_as: 'last' }, ctx), /repeat or same_as/);
+  await assert.rejects(run('fitness_log_meal', { items: [{ name: 'half bagel with 1 tbsp peanut butter' }] }, ctx), /more than one food: give each as its own item/);
+});

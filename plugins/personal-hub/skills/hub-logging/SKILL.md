@@ -45,8 +45,10 @@ briefly. Don't interview them.
   cups"), briefly.
 - **Ask only when a guess could be badly wrong.** For example, "a plate of pasta" at home vs a
   restaurant can differ by 2x. Otherwise assume a normal portion and log it. One question at most.
-- **`meal`:** use the word they used. Otherwise pick by time of day: breakfast before 11:00,
-  lunch until 15:00, dinner from 17:00, and snack otherwise.
+- **`meal`:** use the word they used. A real meal is breakfast, lunch or dinner whatever the
+  hour (a French dip at 15:20 is a late lunch); `snack` is only for snacks. Left out, the hub
+  goes by time (breakfast before 11:00, lunch until 15:00, dinner from 16:30) and, between
+  meals, by size or a restaurant.
 - Restaurant chains and packaged foods: use the published numbers you know.
 
 ## Dates and times
@@ -60,6 +62,11 @@ hub fills in today in the user's time zone. Never convert to UTC.
 `exercises` can be plain strings in the user's words ("bench 3x8 at 185") or objects
 `{name, sets, reps, weight, unit}`. Include `duration_min` and `kind` (strength, run, walk, cycle,
 swim, hiit, yoga, sport...). Mention any new personal records the tool returns.
+
+From a treadmill or bike console photo, read time, distance and calories, and check the time
+against the distance and the speed or pace the console shows (small digits are easy to misread:
+17:12 vs 71:12). Ask only if they disagree. If the answer has a `check` (a pace no one could do),
+say so and fix the entry with `fitness_update_entry` once they confirm.
 
 ## People
 

@@ -515,8 +515,15 @@ Each phase is shippable on its own and leaves every hub working.
   `food_log_visit`, and `recipe` (`new_recipe`) the cook through `food_log_cooked`, in the same
   batch as the meal, linked `same_event`. `Store.stage()` collects the writes of several handlers
   for one commit. `repeat` logs an earlier meal again: "usual" (the most frequent set of foods
-  for that meal over 30 days), "last", a day or a meal id; its items keep the numbers they were
-  logged with.
+  for that meal over 30 days), "last", a day, a day and meal ("yesterday's breakfast", "last
+  lunch") or a meal id; `same_as` is the same. Its items keep the numbers they were logged with.
+- `meal` left out: breakfast 04:00-11:00, lunch to 15:00, dinner 16:30-22:00 (lib.js
+  `mealFromTime`); between those and at night a snack, unless the meal is 400+ kcal or from a
+  place, then the nearer main meal. Worked out after memory fills the calories.
+- Workouts: a distance in a time outside the kind's speed range (lib.js `SPEED_RANGE`) or more
+  than 25 kcal a minute is returned as `check` in the answer, and `workoutMetrics` skips its pace
+  and race-time metrics, so a misread time never becomes a record (when logging and when
+  records are rebuilt alike). Distance records still count.
 - `fitness_update_entry` takes `item` to fix one item: nutrition given replaces the item's and
   sticks, estimated or not (without `estimated` it is saved on the food, so later logs use it);
   macros alone are added to the item's calories; a new quantity alone rescales. `fitness_delete_entry` takes a meal

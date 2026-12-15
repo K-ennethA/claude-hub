@@ -197,12 +197,23 @@ export function mealName(v) {
   if (MEAL_ALIASES[k]) return MEAL_ALIASES[k];
   throw new ToolError(`meal must be one of: ${MEALS.join(', ')} (got "${v}")`);
 }
-export function mealFromTime(time) {
-  const h = Number(time.slice(0, 2));
-  if (h >= 4 && h < 11) return 'breakfast';
-  if (h >= 11 && h < 15) return 'lunch';
-  if (h >= 17 && h < 22) return 'dinner';
-  return 'snack';
+// A plate this big is a meal whatever the hour (a late lunch, not a 1,380 kcal snack).
+export const MEAL_KCAL = 400;
+/**
+ * The meal a local time means when none was said: breakfast 04:00-11:00, lunch to 15:00,
+ * dinner 16:30-22:00. Between them, and late at night, a snack, unless it was a meal by its
+ * size (`calories` MEAL_KCAL or more) or came from a restaurant (`place`): then the nearer main
+ * meal (in the afternoon gap, lunch or dinner by the clock; at night, dinner).
+ */
+export function mealFromTime(time, { calories, place = false } = {}) {
+  const [h, m] = time.split(':').map(Number);
+  const t = h * 60 + (m || 0);
+  if (t >= 240 && t < 660) return 'breakfast';
+  if (t >= 660 && t < 900) return 'lunch';
+  if (t >= 990 && t < 1320) return 'dinner';
+  if (!place && !(calories >= MEAL_KCAL)) return 'snack';
+  if (t >= 900 && t < 990) return t - 900 < 990 - t ? 'lunch' : 'dinner';
+  return 'dinner';
 }
 
 // ---------- workouts ----------
@@ -285,6 +296,26 @@ export function paceOf(kind, distance, unit, minutes) {
   if (!(distance > 0) || !(minutes > 0)) return null;
   const kmh = toKm(distance, unit) / (minutes / 60);
   return { kmh, ...paceText(kind, unit, kmh) };
+}
+
+// Speeds (km/h) a kind can be done at: outside them the time or distance was most likely misread
+// (a console photo's 71 minutes read as 17). Faster than world class, or slower than a stroll.
+export const SPEED_RANGE = { run: [3, 25], walk: [1, 10], hike: [0.5, 10], cycle: [3, 70], swim: [0.3, 8], row: [2, 25] };
+// More than this burned a minute is no workout either (a fast run is about 15).
+export const MAX_KCAL_PER_MIN = 25;
+
+/** "8 mi in 17:00 is 2:08 /mi" when a distance in some minutes is outside what the kind allows, else null. */
+export function implausiblePace(kind, distance, unit, minutes) {
+  const range = SPEED_RANGE[kind];
+  const p = range ? paceOf(kind, distance, unit, minutes) : null;
+  if (!p || (p.kmh >= range[0] && p.kmh <= range[1])) return null;
+  return `${distance} ${unit} in ${clock(minutes * 60)} is ${p.text}`;
+}
+
+/** "300 kcal in 5:36 is 54 kcal a minute" when that's more than anyone burns, else null. */
+export function implausibleBurn(calories, minutes) {
+  if (!(calories > 0) || !(minutes > 0) || calories / minutes <= MAX_KCAL_PER_MIN) return null;
+  return `${calories} kcal in ${clock(minutes * 60)} is ${Math.round(calories / minutes)} kcal a minute`;
 }
 
 // The shortest distance whose pace counts toward a pace record (others: 1 km), so a quick

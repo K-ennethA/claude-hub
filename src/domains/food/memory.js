@@ -520,6 +520,7 @@ export function fillMeal(mem, plan, { date, mealId, placeId, recipe, previous, k
         }
       }
     } else if (!given) {
+      if (looksCombined(name)) throw new ToolError(`"${name}" looks like more than one food: give each as its own item with its quantity (e.g. {"name": "bagel", "quantity": "1/2"}, {"name": "peanut butter", "quantity": "1 tbsp"}), so the hub can use what it knows of each`);
       const which = notes.unsure.find((u) => u.startsWith(`${name}: `));
       throw new ToolError(which
         ? `calories missing for "${name}", which could be ${which.slice(name.length + 2)}: log it by that food's name to reuse its numbers, or estimate calories (estimated: true)`
