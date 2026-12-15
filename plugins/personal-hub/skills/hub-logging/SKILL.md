@@ -35,7 +35,12 @@ briefly. Don't interview them.
   For a dish it may not know (new, or from a new restaurant), estimate `calories`, `protein_g`,
   `carbs_g` and `fat_g` and set `estimated: true`. If it lacks a food it says so: retry with
   your estimate. If they gave a number ("650 cal", a label), send it without `estimated`: it
-  becomes what the hub knows for that food.
+  becomes what the hub knows for that food. Any number you send is logged as given, so leave
+  the numbers out rather than guess for a food the hub knows.
+- **One food per item, amount in `quantity`:** "half bagel with 1 tbsp peanut butter" is
+  `bagel` (½) and `peanut butter` (1 tbsp), never one item; that is what lets "same as yesterday"
+  (`repeat`) log the same numbers again. If the answer says a food has no protein, carbs or fat,
+  ask for them (a label) and add them with `fitness_update_entry` `item: {name, protein_g, ...}`.
 - **Pass through what the message says** it filled in or flagged ("bigger than your usual 1.5
   cups"), briefly.
 - **Ask only when a guess could be badly wrong.** For example, "a plate of pasta" at home vs a

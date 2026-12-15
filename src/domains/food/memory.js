@@ -15,9 +15,9 @@
 // nutrition was scaled in); the meal lists its foods (`foods`, sorted), so a food's meals are one
 // SQL filter and the same foods give the same list ("my usual lunch").
 //
-// Where nutrition comes from, best first: numbers the owner gave (estimated false); the food's
-// saved facts; its history (food_stats); Claude's estimate; the bundled USDA table
-// (nutrition.js). Details, and the order at a restaurant, in fillMeal(). Nothing copies last time's calories: nutrition is kept per unit and scaled to the
+// Where nutrition comes from, best first: numbers given for the item (estimated or not; only
+// those without `estimated` are saved as facts); the food's saved facts; its history
+// (food_stats); the bundled USDA table (nutrition.js). Details, and the order at a restaurant, in fillMeal(). Nothing copies last time's calories: nutrition is kept per unit and scaled to the
 // amount said, or to the usual amount when none was said (reported as assumed).
 import { ToolError } from '../../core/tools.js';
 import { fold } from '../../core/search.js';
@@ -25,6 +25,7 @@ import { usdaFood } from './nutrition.js';
 
 export const FOOD = 'food';
 export const NUTRIENTS = ['calories', 'protein_g', 'carbs_g', 'fat_g', 'fiber_g', 'sugar_g', 'sat_fat_g', 'sodium_mg'];
+const MAIN_MACROS = ['protein_g', 'carbs_g', 'fat_g'];
 const PORTIONS_KEPT = 20;
 
 // ---------- names ----------
@@ -371,6 +372,17 @@ function closest(mem, key, name, unsure, { askOnly = false } = {}) {
   return null;
 }
 
+/**
+ * Whether a name is two foods, one with its own amount ("half bagel with 1 tbsp peanut butter",
+ * "toast and 2 eggs"), rather than one dish ("mac and cheese", "chicken with rice").
+ */
+export function looksCombined(name) {
+  return fold(name).split(/\s+(?:with|and|plus|&|\+)\s+|\s*[,;]\s*/).slice(1).some((part) => {
+    const q = parseQuantity(part);
+    return !!q && !q.rel;
+  });
+}
+
 /** What memory knows about one food: per-unit nutrition, its unit and where it came from. */
 export function knowledge(food, stats, key) {
   if (food?.per_unit && food.unit) return { per_unit: food.per_unit, unit: food.unit, source: food.nutrition_source || 'owner' };
@@ -422,12 +434,15 @@ const unitLabel = (u) => (u === 'piece' ? 'pieces' : u);
  * Fills a meal's items from memory and works out what the meal teaches it. Synchronous: `mem`
  * comes from loadMemory() and is updated in place (new foods, new stats), so a backfill can run
  * many meals against one load. Per item, best first:
- *   - numbers the owner gave (estimated not set): kept, and saved on the food as facts;
+ *   - numbers given: kept as given, estimated or not (the owner's "about 170" is often an
+ *     estimate); without estimated they are saved on the food as facts, keeping nutrients the
+ *     food had that were left out when its calories agree. When memory had different numbers
+ *     the notes say so (`kept`);
  *   - the food's saved facts, then its history (the latest log's nutrition per unit), scaled to
  *     the amount said, or to the usual amount when none was said (reported as assumed);
- *   - Claude's estimate (estimated: true), when memory has nothing for this food;
- *   - the USDA table, when there is no estimate either. At a restaurant, the dish's own memory
- *     comes first, then Claude's estimate, then what is known about the food in general.
+ *   - the USDA table. At a restaurant, the dish's own memory comes first, then what is known
+ *     about the food in general.
+ *   Notes also flag calories with no protein, carbs or fat (`bare`) and a name that is two foods (`combined`).
  *   - The recipe cooked (`recipe`, with `mem.recipe` its nutrition from its ingredients): a
  *     serving of it, when nothing above but the USDA table knows the food and no estimate was given.
  * `keep`: leave every item's numbers as they are (backfill); an item's own `keep` does that for it. `previous`: the meal before an edit,
@@ -435,7 +450,7 @@ const unitLabel = (u) => (u === 'piece' ? 'pieces' : u);
  * memory can't supply them. Returns { items, foods (records to save), stats (rows), notes }.
  */
 export function fillMeal(mem, plan, { date, mealId, placeId, recipe, previous, keep = false } = {}) {
-  const notes = { reused: [], usda: [], unusual: [], recipe: [], unsure: [] };
+  const notes = { reused: [], usda: [], unusual: [], recipe: [], unsure: [], kept: [], bare: [], combined: [] };
   const changed = new Map();
   const rn = mem.recipe;
   const fromRecipe = rn?.per_serving && !rn.servings_unknown ? { per_unit: rn.per_serving, unit: 'piece', source: 'recipe' } : null;
@@ -450,21 +465,29 @@ export function fillMeal(mem, plan, { date, mealId, placeId, recipe, previous, k
     const fact = given && !it.estimated;
     let k = null;
     let like = null;
+    let had = null; // what memory knows about a food given numbers for, to say when they differ
+    if (!keep && !kept && looksCombined(name)) notes.combined.push(name);
     if (!keep && !kept && !fact) {
       let own = knowledge(food, st, p.dish ? null : p.key);
+      let near = null;
       // Not known by this name: the owner's own food with these words and more, before USDA's or Claude's guess.
       if ((!own || own.source === 'usda') && !p.dish && !p.isRecipe && !p.it.food) {
-        const near = closest(mem, p.key, name, notes.unsure);
+        near = closest(mem, p.key, name, notes.unsure);
+        if (near) own = knowledge(near, mem.stats.get(near.id), null);
+      } else if (own?.source === 'log' && !p.dish && !p.isRecipe && !p.it.food) closest(mem, p.key, name, notes.unsure, { askOnly: true });
+      if (given) {
+        // Numbers given win, estimated or not ("2 tenders, about 170"): memory only says what it had.
+        if (own && own.source !== 'usda') had = { k: own, food: near ?? food, st: near ? mem.stats.get(near.id) : st, like: near?.name };
+      } else {
         if (near) {
           food = near;
           st = mem.stats.get(near.id);
-          own = knowledge(near, st, null);
           like = near.name;
         }
-      } else if (own?.source === 'log' && !p.dish && !p.isRecipe && !p.it.food) closest(mem, p.key, name, notes.unsure, { askOnly: true });
-      k = own && (!given || own.source !== 'usda') ? own : null;
-      if (!k && !given && p.dish) k = knowledge(generic, generic && mem.stats.get(generic.id), p.key);
-      if (p.isRecipe && fromRecipe && !given && (!own || own.source === 'usda')) k = fromRecipe;
+        k = own;
+        if (!k && p.dish) k = knowledge(generic, generic && mem.stats.get(generic.id), p.key);
+        if (p.isRecipe && fromRecipe && (!own || own.source === 'usda')) k = fromRecipe;
+      }
     }
     const unit = food?.unit ?? k?.unit ?? baseUnitFor(q, name);
     const typical = st && st.unit === unit ? st.typical : undefined;
@@ -478,11 +501,8 @@ export function fillMeal(mem, plan, { date, mealId, placeId, recipe, previous, k
         assumed = true;
       }
       if (amount === null) {
-        if (!given) {
-          const u = k.source === 'recipe' ? 'servings' : unitLabel(k.unit);
-          throw new ToolError(`can't tell how much "${it.quantity}" of ${name} is in ${u}, which is how the hub knows it: give the amount in ${u}${k.source === 'recipe' ? '' : ' or grams'}, or estimate calories (estimated: true)`);
-        }
-        k = null; // keep Claude's estimate
+        const u = k.source === 'recipe' ? 'servings' : unitLabel(k.unit);
+        throw new ToolError(`can't tell how much "${it.quantity}" of ${name} is in ${u}, which is how the hub knows it: give the amount in ${u}${k.source === 'recipe' ? '' : ' or grams'}, or estimate calories (estimated: true)`);
       } else {
         for (const n of NUTRIENTS) delete it[n];
         Object.assign(it, scale(k.per_unit, amount));
@@ -513,6 +533,27 @@ export function fillMeal(mem, plan, { date, mealId, placeId, recipe, previous, k
         it.unit = unit;
       }
     }
+    if (had) {
+      const kt = had.st && had.st.unit === had.k.unit ? had.st.typical : undefined;
+      let a = amountIn(q, { unit: had.k.unit, perUnit: (had.k.unit === had.food?.unit && had.food?.grams_per_unit) || had.k.grams, name, typical: kt, grams: it.grams });
+      if (a === null && !q && !it.grams) a = kt || 1;
+      const kcal = a > 0 && typeof had.k.per_unit.calories === 'number' ? Math.round(had.k.per_unit.calories * a) : null;
+      if (kcal !== null && Math.abs(kcal - it.calories) > Math.max(10, 0.05 * kcal)) {
+        const was = had.like ? `your ${had.like} is ${kcal}: name it to use that`
+          : had.k.source === 'log' ? `your history had ${kcal}` : `your saved numbers had ${kcal}: give them without estimated to replace those`;
+        notes.kept.push(`${name} ${it.calories} kcal (${was})`);
+      }
+    }
+    // Nutrients the owner left out stay as the food had them, when its calories agree ("190 cal" off the same label).
+    if (fact && !keep && !kept && it.amount > 0) {
+      const before = knowledge(food, st, null);
+      const perCal = it.calories / it.amount;
+      if (before && before.unit === it.unit && before.per_unit.calories > 0 && Math.abs(perCal - before.per_unit.calories) <= 0.05 * before.per_unit.calories) {
+        for (const n of NUTRIENTS) if (it[n] === undefined && typeof before.per_unit[n] === 'number') Object.assign(it, scale({ [n]: before.per_unit[n] }, it.amount));
+      }
+    }
+    // Calories with no protein, carbs or fat would count as 0 g every time: say so until they're given.
+    if ((fact || k) && !keep && !kept && it.calories > 0 && MAIN_MACROS.every((n) => it[n] === undefined)) notes.bare.push(name);
     if (st && !assumed && st.unit === it.unit) {
       const odd = unusual(st, it.amount);
       if (odd) notes.unusual.push(`${name}, ${odd} than your usual ${fmtAmount(st.typical, st.unit)}`);
@@ -611,8 +652,11 @@ export function memoryMessage(notes) {
   if (notes.reused.length) parts.push(`From your history: ${notes.reused.join(', ')}.`);
   if (notes.usda.length) parts.push(`USDA values: ${notes.usda.join(', ')}.`);
   if (notes.recipe?.length) parts.push(`From the recipe's ingredients (estimated): ${notes.recipe.join(', ')}.`);
+  if (notes.kept?.length) parts.push(`Kept the numbers given: ${notes.kept.join('; ')}.`);
   if (notes.unusual.length) parts.push(`Check: ${notes.unusual.join('; ')}.`);
   if (notes.unsure?.length) parts.push(`Which one? ${notes.unsure.join('; ')}: name it to reuse its numbers.`);
+  if (notes.combined?.length) parts.push(`${notes.combined.map((n) => `"${n}"`).join(', ')} looks like more than one food: log each as its own item with its quantity, so each is remembered and repeats exactly.`);
+  if (notes.bare?.length) parts.push(`No protein, carbs or fat for ${notes.bare.join(', ')}: give them (from the label) with fitness_update_entry item, and later logs use them.`);
   return parts.join(' ');
 }
 

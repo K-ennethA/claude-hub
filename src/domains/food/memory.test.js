@@ -132,17 +132,21 @@ test('log meal: USDA table for common foods, the owner\'s numbers beat everythin
   await run('fitness_log_meal', { meal: 'snack', items: [{ name: 'protein bar', quantity: '1', calories: 210, protein_g: 20, carbs_g: 22, fat_g: 7 }] }, ctx);
   const m = await memoryOf(ctx, 'protein bar');
   assert.deepEqual([m.food.nutrition_source, m.food.per_unit.calories], ['owner', 210]);
-  const again = await run('fitness_log_meal', { meal: 'snack', items: [{ name: 'protein bars', quantity: '2', calories: 500, estimated: true }] }, ctx);
+  const again = await run('fitness_log_meal', { meal: 'snack', items: [{ name: 'protein bars', quantity: '2' }] }, ctx);
   assert.equal(again.entry.items[0].calories, 420);
   assert.equal(again.entry.items[0].estimated, undefined);
+  // Numbers given still win, estimated or not; the answer says what memory had.
+  const given = await run('fitness_log_meal', { meal: 'snack', items: [{ name: 'protein bars', quantity: '2', calories: 500, estimated: true }] }, ctx);
+  assert.equal(given.entry.items[0].calories, 500);
+  assert.match(given.message, /Kept the numbers given: protein bars 500 kcal \(your saved numbers had 420/);
 });
 
 test('log meal: a shorter name finds the owner\'s own food ("bagel" is their Sara Lee bagel), never a guess between two', async () => {
   const ctx = testContext();
   await run('fitness_log_meal', { meal: 'breakfast', items: [{ name: 'Sara Lee toaster-size bagel', quantity: '1/2 bagel', calories: 85, protein_g: 3, carbs_g: 17, fat_g: 0.3 }] }, ctx);
-  // Next day, said shorter: the owner's numbers, not USDA's bagel or Claude's estimate.
+  // Next day, said shorter: the owner's numbers, not USDA's bagel.
   for (const name of ['bagel', 'toasted bagel', 'Sara Lee bagel']) {
-    const r = await run('fitness_log_meal', { meal: 'breakfast', items: [{ name, quantity: '1', calories: 280, estimated: true }] }, ctx);
+    const r = await run('fitness_log_meal', { meal: 'breakfast', items: [{ name, quantity: '1' }] }, ctx);
     assert.deepEqual([r.entry.items[0].calories, r.entry.items[0].estimated], [170, undefined], name);
     assert.match(r.message, new RegExp(`From your history: ${name} as your Sara Lee toaster-size bagel`));
     const [saved] = (await saved_(ctx, r)).items;
@@ -171,14 +175,14 @@ test('log meal: a shorter name finds the owner\'s own food ("bagel" is their Sar
   // Only foods that are the same thing: "milk" is the 2% milk, not the smoothie with milk.
   assert.deepEqual(['Sara Lee toaster-size bagel', 'protein smoothie with milk', 'Chicken katsu (breaded cutlet)'].map(headWord), ['bagel', 'smoothy', 'katsu']);
   await run('fitness_log_meal', { items: [{ name: 'protein smoothie with milk', quantity: '1', calories: 450 }, { name: '2% milk', quantity: '1 cup', calories: 120 }] }, ctx);
-  const milk = await run('fitness_log_meal', { items: [{ name: 'milk', quantity: '1/2 cup', calories: 75, estimated: true }] }, ctx);
+  const milk = await run('fitness_log_meal', { items: [{ name: 'milk', quantity: '1/2 cup' }] }, ctx);
   assert.equal(milk.entry.items[0].calories, 60);
   assert.doesNotMatch(milk.message, /Which one/);
 
   // A wrong match corrected with the owner's numbers: those go to a food of its own, not the Sara Lee bagel.
   const rice = await run('fitness_log_meal', { meal: 'lunch', items: [{ name: 'chicken fried rice', quantity: '1 cup', calories: 340 }] }, ctx);
   assert.ok(rice.entry.id);
-  const plain = await run('fitness_log_meal', { meal: 'lunch', items: [{ name: 'rice', quantity: '1 cup', calories: 200, estimated: true }] }, ctx);
+  const plain = await run('fitness_log_meal', { meal: 'lunch', items: [{ name: 'rice', quantity: '1 cup' }] }, ctx);
   assert.equal((await saved_(ctx, plain)).items[0].matched, 'chicken fried rice');
   const fixed = await run('fitness_update_entry', { id: plain.entry.id, item: { name: 'rice', calories: 205 } }, ctx);
   const [f] = (await saved_(ctx, fixed)).items;
@@ -258,7 +262,7 @@ test('update: fixing one item\'s calories is remembered; a new quantity rescales
   let m = await memoryOf(ctx, 'burrito bowl');
   assert.deepEqual([m.food.per_unit.calories, m.food.nutrition_source, m.stats.times], [820, 'owner', 1]);
   // Future logs use the corrected numbers.
-  const next = await run('fitness_log_meal', { meal: 'lunch', items: [{ name: 'burrito bowl', calories: 600, estimated: true }] }, ctx);
+  const next = await run('fitness_log_meal', { meal: 'lunch', items: [{ name: 'burrito bowl' }] }, ctx);
   assert.equal(next.entry.items[0].calories, 820);
   // Quantity alone: rescaled from memory.
   const half = await run('fitness_update_entry', { id: next.entry.id, item: { index: 1, quantity: '0.5 bowl' } }, ctx);

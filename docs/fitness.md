@@ -237,8 +237,10 @@ vary by iOS version (**verify** whether your version offers a workout-logging ac
 - Food memory: every food you log is remembered (a `food` record in the food domain, plus stats
   rebuilt from your meals: your usual portion, range, and nutrition per unit). Next time, leave the
   numbers out: they are scaled from your own history to the amount you say ("2 cups", "a double",
-  "half"), or to your usual portion when you say none (the message says so). Numbers you give
-  ("the label says 210") are kept as facts for that food. Common foods you have never logged use
+  "half"), or to your usual portion when you say none (the message says so). Numbers you give are
+  always what gets logged, even rough ones ("about 170"), and the message says when memory had
+  different ones; exact ones ("the label says 210") are kept as facts for that food. A food saved
+  with calories but no protein, carbs or fat is flagged each time until you give them. Common foods you have never logged use
   USDA values (414 foods, FoodData Central SR Legacy, public domain); for anything else Claude
   estimates. A dish at a restaurant is its own food, separate from the same name at home. A portion
   far outside your usual range is flagged, and an amount the hub can't convert ("1 jar" of

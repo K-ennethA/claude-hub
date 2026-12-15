@@ -5,6 +5,7 @@ import { runTool } from '../../core/tools.js';
 import domain from './index.js';
 import { runBackfills } from '../../core/backfill.js';
 import { parseTime, parseDate, exerciseKey, muscleGroupsFor, normalizeExercise, workoutKind, addDays, emaTrend, epley, bestSet, weekdayList, round } from './lib.js';
+import { foodKey } from '../food/memory.js';
 
 const tool = (n) => {
   const t = domain.tools.find((x) => x.name === n);
@@ -875,4 +876,83 @@ test('timeline: measurements are a line on their day, like weigh-ins', async () 
   const [m] = await ctx.store.list('fitness', { type: 'measurement', limit: 1 });
   assert.equal(entry.line(m), 'Measured waist 34.5 in, hips 40 in, body fat 18%');
   assert.equal(entry.suggest, false);
+});
+// ---------- meal logging fixes (found logging from the phone, 2026-12-14) ----------
+
+const foodRec = (ctx, name) => ctx.store.get('food', `fd_${foodKey(name)}`);
+
+test('numbers given for an item win over food memory, estimated or not, and the answer says what memory had', async () => {
+  const ctx = testContext();
+  await run('fitness_log_meal', { meal: 'snack', date: '2026-11-29', items: [{ name: 'chicken tenders', quantity: '2', calories: 260, protein_g: 16, estimated: true }] }, ctx);
+  // "2 chicken tenders, about 170": the owner's estimate, sent as estimated, is what gets logged.
+  const r = await run('fitness_log_meal', { meal: 'snack', items: [{ name: 'chicken tenders', quantity: '2', calories: 170, protein_g: 12, estimated: true }] }, ctx);
+  assert.deepEqual([r.entry.items[0].calories, r.entry.items[0].protein_g, r.entry.totals.calories], [170, 12, 170]);
+  assert.match(r.message, /Kept the numbers given: chicken tenders 170 kcal \(your history had 260\)/);
+  // History follows the newest log: next time without numbers, 85 a tender.
+  const next = await run('fitness_log_meal', { meal: 'snack', items: [{ name: 'chicken tenders', quantity: '3' }] }, ctx);
+  assert.equal(next.entry.items[0].calories, 255);
+  // Over the owner's saved numbers too; those stay, and the answer says how to replace them.
+  await run('fitness_log_meal', { meal: 'snack', items: [{ name: 'protein bar', quantity: '1', calories: 210, protein_g: 20 }] }, ctx);
+  const est = await run('fitness_log_meal', { meal: 'snack', items: [{ name: 'protein bar', quantity: '1', calories: 250, estimated: true }] }, ctx);
+  assert.deepEqual([est.entry.items[0].calories, est.entry.items[0].estimated], [250, true]);
+  assert.match(est.message, /protein bar 250 kcal \(your saved numbers had 210: give them without estimated to replace those\)/);
+  assert.equal((await foodRec(ctx, 'protein bar')).per_unit.calories, 210);
+  // Close enough to what memory had: nothing to say.
+  const close = await run('fitness_log_meal', { meal: 'snack', items: [{ name: 'protein bar', quantity: '1', calories: 212, estimated: true }] }, ctx);
+  assert.doesNotMatch(close.message, /Kept the numbers given/);
+});
+
+test('update entry: one item\'s new calories stick, estimated or not, by item or the full list', async () => {
+  const ctx = testContext();
+  await run('fitness_log_meal', { meal: 'breakfast', date: '2026-11-29', items: [{ name: 'bagel', quantity: '1', calories: 262, protein_g: 10 }] }, ctx);
+  const m = await run('fitness_log_meal', { meal: 'breakfast', items: [{ name: 'bagel', quantity: '1/2' }, { name: 'peanut butter', quantity: '1 tbsp', calories: 95, estimated: true }] }, ctx);
+  assert.equal(m.entry.items[0].calories, 131);
+  const u = await run('fitness_update_entry', { id: m.entry.id, item: { name: 'bagel', calories: 115, estimated: true } }, ctx);
+  assert.deepEqual(u.entry.items.map((i) => i.calories), [115, 95]);
+  let saved = await ctx.store.get('fitness', m.entry.id);
+  assert.deepEqual([saved.items[0].calories, saved.totals.calories], [115, 210]);
+  const v = await run('fitness_update_entry', { id: m.entry.id, items: [{ name: 'bagel', quantity: '1/2', calories: 120, estimated: true }, { name: 'peanut butter', quantity: '1 tbsp', calories: 95, estimated: true }] }, ctx);
+  saved = await ctx.store.get('fitness', v.entry.id);
+  assert.deepEqual([saved.items[0].calories, saved.totals.calories], [120, 215]);
+  // The owner's own numbers for the bagel stay until they give new ones.
+  assert.equal((await foodRec(ctx, 'bagel')).per_unit.calories, 262);
+});
+
+test('food macros: calories alone don\'t drop the protein a food had; a food with calories only is flagged until fixed', async () => {
+  const ctx = testContext();
+  const bar = 'Nature Valley Protein Peanut Butter Dark Chocolate chewy bar';
+  await run('fitness_log_meal', { meal: 'snack', date: '2026-11-28', items: [{ name: bar, quantity: '1', calories: 190, protein_g: 10, carbs_g: 14, fat_g: 12 }] }, ctx);
+  // Later the label's calories alone: the protein, carbs and fat the food had are kept.
+  const again = await run('fitness_log_meal', { meal: 'snack', date: '2026-11-29', items: [{ name: bar, quantity: '1', calories: 190 }] }, ctx);
+  assert.equal(again.entry.items[0].protein_g, 10);
+  assert.deepEqual((await foodRec(ctx, bar)).per_unit, { calories: 190, protein_g: 10, carbs_g: 14, fat_g: 12 });
+  const r = await run('fitness_log_meal', { meal: 'snack', items: [{ name: bar, quantity: '1' }] }, ctx);
+  assert.deepEqual([r.entry.items[0].calories, r.entry.items[0].protein_g], [190, 10]);
+
+  // A food saved with calories only: each log says so, instead of quietly counting 0 g protein.
+  const other = 'Kirkland protein bar';
+  const first = await run('fitness_log_meal', { meal: 'snack', items: [{ name: other, quantity: '1', calories: 190 }] }, ctx);
+  assert.match(first.message, /No protein, carbs or fat for Kirkland protein bar/);
+  const reused = await run('fitness_log_meal', { meal: 'snack', items: [{ name: other, quantity: '1' }] }, ctx);
+  assert.match(reused.message, /No protein, carbs or fat for Kirkland protein bar/);
+  // Fixed with the protein alone: the calories stay, the food keeps both, and later logs use them.
+  const fixed = await run('fitness_update_entry', { id: reused.entry.id, item: { name: other, protein_g: 15 } }, ctx);
+  assert.deepEqual([fixed.entry.items[0].calories, fixed.entry.items[0].protein_g], [190, 15]);
+  assert.deepEqual((await foodRec(ctx, other)).per_unit, { calories: 190, protein_g: 15 });
+  const later = await run('fitness_log_meal', { meal: 'snack', items: [{ name: other, quantity: '1' }] }, ctx);
+  assert.equal(later.entry.items[0].protein_g, 15);
+  assert.doesNotMatch(later.message, /No protein/);
+});
+
+test('combined items: one item naming two foods is flagged; repeat copies the numbers that were logged', async () => {
+  const ctx = testContext();
+  const combo = await run('fitness_log_meal', { meal: 'breakfast', date: '2026-11-29', items: [{ name: 'half bagel with 1 tbsp peanut butter', calories: 210, estimated: true }] }, ctx);
+  assert.match(combo.message, /"half bagel with 1 tbsp peanut butter" looks like more than one food/);
+  const dish = await run('fitness_log_meal', { meal: 'lunch', date: '2026-11-29', items: [{ name: 'mac and cheese', calories: 400, estimated: true }, { name: 'chicken with rice', calories: 500, estimated: true }] }, ctx);
+  assert.doesNotMatch(dish.message, /more than one food/);
+  // Yesterday's half bagel was given as 115, though the owner's bagel says 131 for a half.
+  await run('fitness_log_meal', { meal: 'snack', date: '2026-11-29', items: [{ name: 'bagel', quantity: '1', calories: 262 }] }, ctx);
+  await run('fitness_log_meal', { meal: 'breakfast', date: '2026-11-30', items: [{ name: 'bagel', quantity: '1/2', calories: 115, estimated: true }, { name: 'peanut butter', quantity: '1 tbsp', calories: 95, estimated: true }] }, ctx);
+  const same = await run('fitness_log_meal', { repeat: 'yesterday', meal: 'breakfast' }, ctx);
+  assert.deepEqual([same.entry.items.map((i) => i.calories), same.entry.totals.calories], [[115, 95], 210]);
 });

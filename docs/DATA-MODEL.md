@@ -478,17 +478,30 @@ Each phase is shippable on its own and leaves every hub working.
 - `food_stats` as above, written in the same batch as the meal: the latest log's nutrition per
   unit, the last 20 portions, the usual portion (median), range and count. Edits and deletes
   take a meal back out. Store: `foodStats`, `listFoodStats`, `commit({ foodStats })`.
-- `fitness_log_meal`: calories are optional. Per item: the owner's numbers (remembered as
-  facts), else the food's saved facts or its history scaled to the amount said (the usual
-  amount when none, reported as assumed), else Claude's estimate, else the bundled table. At a
-  restaurant the dish's own memory comes first. Units convert within mass and volume, and
-  between them and pieces when a weight per unit is known; otherwise the hub asks for numbers.
-  A portion outside the usual range (after 3 logs) is flagged. The answer's message says what
-  came from history, what from USDA, and what looks unusual.
+- `fitness_log_meal`: calories are optional. Per item: numbers given are logged as given,
+  estimated or not (the owner's "about 170" is often sent as an estimate); without `estimated`
+  they are remembered as the food's facts. When memory had something more than 5% (and 10 kcal)
+  different, the answer says so ("Kept the numbers given: chicken tenders 170 kcal (your history
+  had 260)"); an estimate never replaces saved facts, and the answer says how to. Numbers left
+  out come from the food's saved facts or its history scaled to the amount said (the usual
+  amount when none, reported as assumed), else the bundled table; with none of those the hub
+  asks for an estimate. At a restaurant the dish's own memory comes first. Units convert within
+  mass and volume, and between them and pieces when a weight per unit is known; otherwise the
+  hub asks for numbers. A portion outside the usual range (after 3 logs) is flagged. The
+  answer's message says what came from history, what from USDA, and what looks unusual.
+- Facts given with calories but without some nutrients keep the ones the food already had,
+  when its calories per unit agree within 5% ("190 cal" off the same label keeps its 10 g
+  protein). An item whose calories come from the owner or memory with no protein, carbs or fat
+  is flagged in the answer each time, since it would count as 0 g; `fitness_update_entry` with
+  `item: {name, protein_g}` adds macros to the item's calories and saves them for the food.
+- An item named like two foods with an amount ("half bagel with 1 tbsp peanut butter", not
+  "mac and cheese") is flagged: one food per item, so each is remembered and `repeat` copies
+  each one's numbers.
 - A name the owner hasn't logged with numbers finds their own food named with the same words and
   more, when the main word agrees ("bagel" and "toasted bagel" are their "Sara Lee toaster-size
   bagel"; "milk" is their "2% milk", not their "smoothie with milk"). It comes before USDA's
-  values and Claude's estimate, and the item keeps `matched` (that food's name). Two candidates
+  values, and the item keeps `matched` (that food's name); an item given numbers is never matched,
+  but the answer says what that food has when it differs. Two candidates
   with different numbers are never guessed between: the answer asks which. A name's own history
   wins over a similar food; when that history is only estimates and two or more of the owner's
   foods with their own numbers differ, the answer still asks which, so a plain "bagel" logged
@@ -502,9 +515,11 @@ Each phase is shippable on its own and leaves every hub working.
   `food_log_visit`, and `recipe` (`new_recipe`) the cook through `food_log_cooked`, in the same
   batch as the meal, linked `same_event`. `Store.stage()` collects the writes of several handlers
   for one commit. `repeat` logs an earlier meal again: "usual" (the most frequent set of foods
-  for that meal over 30 days), "last", a day or a meal id.
-- `fitness_update_entry` takes `item` to fix one item: nutrition the owner gives is saved on the
-  food (later logs use it), a new quantity alone rescales. `fitness_delete_entry` takes a meal
+  for that meal over 30 days), "last", a day or a meal id; its items keep the numbers they were
+  logged with.
+- `fitness_update_entry` takes `item` to fix one item: nutrition given replaces the item's and
+  sticks, estimated or not (without `estimated` it is saved on the food, so later logs use it);
+  macros alone are added to the item's calories; a new quantity alone rescales. `fitness_delete_entry` takes a meal
   out of its foods' stats.
 - Bundled table (`src/domains/food/nutrition.js`): 414 common foods from USDA FoodData Central
   SR Legacy (public domain), per household portion with grams, with sugar, saturated fat and

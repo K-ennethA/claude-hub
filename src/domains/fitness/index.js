@@ -946,7 +946,7 @@ const ITEM_SCHEMA = {
   properties: {
     name: { type: 'string', description: 'Food, e.g. "scrambled eggs"' },
     quantity: { type: 'string', description: 'Amount as said, e.g. "2", "1 cup", "2 slices", "8 oz"; omit for the usual portion' },
-    calories: { type: 'number', description: 'kcal for this quantity. Omit to use the hub\'s food memory (the owner\'s history, then USDA values for common foods); give it when the owner did, or estimate it for a food the hub may not know' },
+    calories: { type: 'number', description: 'kcal for this quantity. Omit to use the hub\'s food memory (the owner\'s history, then USDA values for common foods); give it when the owner did, or estimate it for a food the hub may not know. Numbers given are always logged as given' },
     protein_g: { type: 'number' },
     carbs_g: { type: 'number' },
     fat_g: { type: 'number' },
@@ -1053,9 +1053,9 @@ const logMeal = defineTool({
   name: 'fitness_log_meal',
   echo: ['entry', 'day'],
   description:
-    'Log food the owner ate, for calorie/macro tracking ("log 2 eggs and toast for breakfast"). Split it into items. ' +
+    'Log food the owner ate, for calorie/macro tracking ("log 2 eggs and toast for breakfast"). Split it into items, one food each ("half bagel with 1 tbsp peanut butter" is two items). ' +
     'Calories and macros come from the hub\'s food memory when left out: the owner\'s own history of that food scaled to the quantity (or their usual portion), then USDA values for common foods. ' +
-    'Give numbers the owner said; for a food the hub may not know (a new dish), ESTIMATE calories (and protein_g, carbs_g, fat_g) and set estimated: true; if memory lacks a food it says so in an error. ' +
+    'Give numbers the owner said (they are logged as given, even with estimated: true); for a food the hub may not know (a new dish), ESTIMATE calories (and protein_g, carbs_g, fat_g) and set estimated: true; if memory lacks a food it says so in an error. ' +
     'place: food from a restaurant (logs the visit in food too, items as its dishes); recipe: home cooking (logs the cook too). repeat: the same food as an earlier meal ("same breakfast as yesterday", "my usual lunch"). ' +
     'meal is inferred from the local time when omitted. Returns a message (what was logged, what memory filled in or flagged, the day\'s totals vs goals, anything notable) and the entry id for fixes.',
   input: {
@@ -2029,8 +2029,16 @@ function fixItem(items, fix) {
   }
   if (!items[i]) throw new ToolError(`which item? this meal has: ${items.map((it, n) => `${n + 1}. ${it.name}`).join(', ')}; pass item.name or item.index`);
   const { name, index, ...rest } = fix;
-  const [given] = normalizeItems([{ name: items[i].name, ...rest }]);
   const cur = items[i];
+  // Macros alone ("that bar has 10 g protein"): added to the calories and nutrients the item has.
+  const has = (n, aliases = []) => [n, ...aliases].some((a) => rest[a] !== undefined && rest[a] !== null);
+  const kept = {};
+  if (!has('calories', ['kcal', 'cal']) && NUTRIENT_ALIASES.some(([n, al]) => has(n, al)) && cur.calories !== undefined) {
+    kept.calories = cur.calories;
+    for (const [n, al] of NUTRIENT_ALIASES) if (!has(n, al) && cur[n] !== undefined) kept[n] = cur[n];
+    if (cur.estimated && rest.estimated === undefined) kept.estimated = true;
+  }
+  const [given] = normalizeItems([{ name: cur.name, ...kept, ...rest }]);
   // An item matched to a similar food (`matched`) that gets its own numbers is its own food after all.
   const own = given.calories !== undefined && cur.matched;
   const next = { name: cur.name, ...(cur.food && !own ? { food: cur.food, ...(cur.matched ? { matched: cur.matched } : {}) } : {}), quantity: given.quantity ?? cur.quantity };
@@ -2054,7 +2062,7 @@ const UPDATE_INPUT = {
   items: { type: 'array', items: ITEM_SCHEMA, description: 'Meal: the FULL corrected item list (replaces all items)' },
   item: {
     type: 'object',
-    description: 'Meal: fix ONE item and keep the rest. name (or index from 1) picks it; give its new quantity and/or the nutrition the owner gave (saved for that food, so later logs use it too). A new quantity alone rescales its nutrition',
+    description: 'Meal: fix ONE item and keep the rest. name (or index from 1) picks it; give its new quantity and/or nutrition (kept as given; without estimated, saved for that food so later logs use it too). Macros alone (protein_g...) are added to its calories. A new quantity alone rescales its nutrition',
     properties: { name: { type: 'string' }, index: { type: 'integer' }, ...Object.fromEntries(Object.entries(ITEM_SCHEMA.properties).filter(([k]) => k !== 'name' && k !== 'rating')) },
   },
   meal: { type: 'string', description: 'Meal: breakfast, lunch, dinner or snack' },
